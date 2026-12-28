@@ -219,7 +219,7 @@ impl AppState {
     }
 
     pub fn publish_config(&self, cfg: Config) {
-        let _ = self.config_tx.send(cfg);
+        self.config_tx.send_replace(cfg);
     }
 
     pub fn log_rx(&self) -> broadcast::Receiver<String> {
@@ -297,5 +297,15 @@ mod tests {
         assert_eq!(logs.len(), 200);
         assert_eq!(logs.first().unwrap(), "line-50");
         assert_eq!(logs.last().unwrap(), "line-249");
+    }
+
+    #[test]
+    fn app_state_publish_config_updates_without_subscribers() {
+        let dir = tempdir().unwrap();
+        let state = AppState::new(Config::default(), dir.path().join("stats.json"));
+        let mut updated = Config::default();
+        updated.voice.push_to_talk = "F10".to_string();
+        state.publish_config(updated);
+        assert_eq!(state.current_config().voice.push_to_talk, "F10");
     }
 }
