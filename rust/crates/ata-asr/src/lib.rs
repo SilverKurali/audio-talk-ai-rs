@@ -1,3 +1,5 @@
+pub mod doubao;
+pub mod mimo;
 pub mod openai_realtime;
 pub mod openai_whisper;
 pub mod util;
@@ -25,6 +27,13 @@ impl BuiltinAsrRegistry {
     pub fn new() -> Self {
         let mut entries = BTreeMap::new();
         entries.insert(
+            "doubao".to_string(),
+            ProviderEntry {
+                meta: doubao::meta(),
+                factory: doubao::create,
+            },
+        );
+        entries.insert(
             "openai-realtime".to_string(),
             ProviderEntry {
                 meta: openai_realtime::meta(),
@@ -36,6 +45,20 @@ impl BuiltinAsrRegistry {
             ProviderEntry {
                 meta: openai_whisper::meta(),
                 factory: openai_whisper::create,
+            },
+        );
+        entries.insert(
+            "xiaomi-mimo-asr".to_string(),
+            ProviderEntry {
+                meta: mimo::meta(),
+                factory: mimo::create,
+            },
+        );
+        entries.insert(
+            "xiaomi-mimo-asr-TokenPlan".to_string(),
+            ProviderEntry {
+                meta: mimo::token_plan_meta(),
+                factory: mimo::create_token_plan,
             },
         );
         Self { entries }
