@@ -3,6 +3,12 @@ pub mod mimo;
 pub mod openai_realtime;
 pub mod openai_whisper;
 pub mod util;
+pub mod xfyun_common;
+pub mod xfyun_iat;
+pub mod xfyun_lfasr;
+pub mod xfyun_rtasr;
+pub mod xfyun_rtasr_std;
+pub mod xfyun_spark;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -26,41 +32,51 @@ pub struct BuiltinAsrRegistry {
 impl BuiltinAsrRegistry {
     pub fn new() -> Self {
         let mut entries = BTreeMap::new();
-        entries.insert(
-            "doubao".to_string(),
-            ProviderEntry {
-                meta: doubao::meta(),
-                factory: doubao::create,
-            },
-        );
-        entries.insert(
-            "openai-realtime".to_string(),
-            ProviderEntry {
-                meta: openai_realtime::meta(),
-                factory: openai_realtime::create,
-            },
-        );
-        entries.insert(
-            "openai-whisper".to_string(),
-            ProviderEntry {
-                meta: openai_whisper::meta(),
-                factory: openai_whisper::create,
-            },
-        );
-        entries.insert(
-            "xiaomi-mimo-asr".to_string(),
-            ProviderEntry {
-                meta: mimo::meta(),
-                factory: mimo::create,
-            },
-        );
-        entries.insert(
-            "xiaomi-mimo-asr-TokenPlan".to_string(),
-            ProviderEntry {
-                meta: mimo::token_plan_meta(),
-                factory: mimo::create_token_plan,
-            },
-        );
+        let all: [(&str, ProviderMeta, ProviderFactory); 12] = [
+            ("doubao", doubao::meta(), doubao::create),
+            (
+                "openai-realtime",
+                openai_realtime::meta(),
+                openai_realtime::create,
+            ),
+            (
+                "openai-whisper",
+                openai_whisper::meta(),
+                openai_whisper::create,
+            ),
+            ("xfyun-iat", xfyun_iat::meta(), xfyun_iat::create),
+            (
+                "xfyun-lfasr",
+                xfyun_lfasr::meta_standard(),
+                xfyun_lfasr::create_standard,
+            ),
+            (
+                "xfyun-lfasr-fast",
+                xfyun_lfasr::meta_fast(),
+                xfyun_lfasr::create_fast,
+            ),
+            (
+                "xfyun-lfasr-llm",
+                xfyun_lfasr::meta_llm(),
+                xfyun_lfasr::create_llm,
+            ),
+            ("xfyun-rtasr", xfyun_rtasr::meta(), xfyun_rtasr::create),
+            (
+                "xfyun-rtasr-std",
+                xfyun_rtasr_std::meta(),
+                xfyun_rtasr_std::create,
+            ),
+            ("xfyun-spark", xfyun_spark::meta(), xfyun_spark::create),
+            ("xiaomi-mimo-asr", mimo::meta(), mimo::create),
+            (
+                "xiaomi-mimo-asr-TokenPlan",
+                mimo::token_plan_meta(),
+                mimo::create_token_plan,
+            ),
+        ];
+        for (id, meta, factory) in all {
+            entries.insert(id.to_string(), ProviderEntry { meta, factory });
+        }
         Self { entries }
     }
 }
@@ -94,5 +110,38 @@ impl AsrRegistry for BuiltinAsrRegistry {
             .get(provider_type)
             .ok_or_else(|| AsrError::UnknownProvider(provider_type.to_string()))?;
         (entry.factory)(common, cfg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_registry_exposes_all_12_provider_types() {
+        let reg = BuiltinAsrRegistry::new();
+        let types = reg.provider_types();
+        let expected = vec![
+            "doubao",
+            "openai-realtime",
+            "openai-whisper",
+            "xfyun-iat",
+            "xfyun-lfasr",
+            "xfyun-lfasr-fast",
+            "xfyun-lfasr-llm",
+            "xfyun-rtasr",
+            "xfyun-rtasr-std",
+            "xfyun-spark",
+            "xiaomi-mimo-asr",
+            "xiaomi-mimo-asr-TokenPlan",
+        ];
+        assert_eq!(types, expected);
+        let metas = reg.all_meta();
+        assert_eq!(metas.len(), 12);
+        for id in expected {
+            let m = metas.get(id).unwrap();
+            assert!(!m.display_name.is_empty(), "empty display_name for {id}");
+            assert!(!m.fields.is_empty(), "empty fields for {id}");
+        }
     }
 }
