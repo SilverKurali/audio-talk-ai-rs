@@ -5,6 +5,7 @@ members = [
     "crates/ata-wayland",
     "crates/ata-asr",
     "crates/ata-ui",
+    "crates/ata-cli",
 ]
 
 [workspace.package]
@@ -15,18 +16,22 @@ license = "GPL-3.0-only"
 [workspace.dependencies]
 ata-asr = { path = "crates/ata-asr" }
 ata-core = { path = "crates/ata-core" }
+ata-ui = { path = "crates/ata-ui" }
+ata-wayland = { path = "crates/ata-wayland" }
 aes-gcm = "0.10"
 async-trait = "0.1"
 axum = "0.8"
 base64 = "0.22"
 bitflags = "2"
 chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
 crossterm = { version = "0.28", features = ["event-stream"] }
 flate2 = "1"
 futures-util = "0.3"
 hmac = "0.12"
 libc = "0.2"
 md-5 = "0.10"
+notify = "8"
 rand = "0.8"
 ratatui = "0.29"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "multipart"] }
@@ -43,5 +48,6 @@ tokio-util = "0.7"
 toml = "0.8"
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wayland-client = "0.31"
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }
