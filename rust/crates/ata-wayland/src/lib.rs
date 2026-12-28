@@ -1,5 +1,6 @@
 pub mod autotype;
 pub mod clipboard;
+pub mod doctor;
 pub mod env;
 pub mod hotkey;
 pub mod recorder;
@@ -9,6 +10,7 @@ pub use autotype::{
     select_paste_strategy_for_desktop,
 };
 pub use clipboard::{clipboard_read, clipboard_write};
+pub use doctor::{Check, DoctorReport, Severity, run_doctor};
 pub use env::{desktop_info, is_gnome, is_kde_plasma, is_wayland_session};
 pub use hotkey::{
     EvdevHotkeyBackend, EvdevHotkeyHandle, EvdevProcessor, evdev_code_to_keycode,

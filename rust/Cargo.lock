@@ -74,6 +74,7 @@ dependencies = [
  "async-trait",
  "ata-core",
  "libc",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
