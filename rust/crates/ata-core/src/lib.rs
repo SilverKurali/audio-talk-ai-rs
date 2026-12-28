@@ -1,6 +1,8 @@
 pub mod config;
 pub mod crypto;
 pub mod hotkey;
+pub mod state;
+pub mod tracker;
 
 pub use config::{
     AsrProviderConfig, Config, ConfigError, DebugConfig, OverlayConfig, VoiceConfig, WebConfig,
@@ -14,3 +16,8 @@ pub use hotkey::{
     Combo, HotkeyEvent, HotkeyEventKind, HotkeyParseError, KeyCode, Modifier, parse_hotkey,
     parse_hotkeys, validate_voice_hotkey,
 };
+pub use state::{
+    AppState, TranscriptionEvent, VoiceState, VoiceStats, VoiceStatus, count_non_whitespace_chars,
+    state_dir, stats_file_path,
+};
+pub use tracker::KeyStateTracker;
