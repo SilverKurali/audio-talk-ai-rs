@@ -75,6 +75,7 @@ dependencies = [
  "ata-core",
  "libc",
  "tokio",
+ "tokio-util",
  "tracing",
 ]
 
