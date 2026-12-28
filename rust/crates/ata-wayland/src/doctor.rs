@@ -4,8 +4,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use ata_core::{
-    Config, default_config_path, find_config, has_encrypted_secrets, has_plaintext_secrets,
-    key_file_path, load_config_raw,
+    Config, find_config, has_encrypted_secrets, has_plaintext_secrets, key_file_path,
+    load_config_raw,
 };
 
 use crate::env::{desktop_info, find_in_path, is_gnome, is_kde_plasma, is_wayland_session};
@@ -341,7 +341,27 @@ fn uinput_permission_fix(desktop: &str) -> String {
 }
 
 pub fn check_secret_encryption(config_path: Option<&Path>, key_path: &Path) -> Check {
-    let raw = match load_config_raw(config_path) {
+    let resolved = config_path.map(Path::to_path_buf).or_else(find_config);
+    check_secret_encryption_resolved(resolved.as_deref(), key_path, load_config_raw)
+}
+
+fn check_secret_encryption_resolved(
+    resolved: Option<&Path>,
+    key_path: &Path,
+    loader: impl FnOnce(Option<&Path>) -> Result<Config, ata_core::ConfigError>,
+) -> Check {
+    let Some(display_cfg) = resolved.filter(|p| p.exists()) else {
+        return Check {
+            name: "密钥加密".to_string(),
+            ok: true,
+            severity: Severity::Warning,
+            detail: "未配置密钥（无需加密）".to_string(),
+            notes: Vec::new(),
+            fix: String::new(),
+        };
+    };
+
+    let raw = match loader(Some(display_cfg)) {
         Ok(c) => c,
         Err(err) => {
             return Check {
@@ -354,11 +374,6 @@ pub fn check_secret_encryption(config_path: Option<&Path>, key_path: &Path) -> C
             };
         }
     };
-
-    let display_cfg = config_path
-        .map(Path::to_path_buf)
-        .or_else(find_config)
-        .unwrap_or_else(default_config_path);
 
     if has_plaintext_secrets(&raw) {
         return Check {
@@ -425,17 +440,17 @@ pub fn check_secret_encryption(config_path: Option<&Path>, key_path: &Path) -> C
     }
 }
 
-fn required_fields_for_provider(provider_type: &str) -> &'static [&'static str] {
+fn required_fields_for_provider(provider_type: &str) -> Option<&'static [&'static str]> {
     match provider_type {
-        "doubao" => &["app_key", "access_key"],
+        "doubao" => Some(&["app_key", "access_key"]),
         "openai-realtime"
         | "openai-whisper"
         | "xiaomi-mimo-asr"
-        | "xiaomi-mimo-asr-TokenPlan" => &["api_key"],
-        "xfyun-rtasr-std" => &["app_id", "api_key"],
+        | "xiaomi-mimo-asr-TokenPlan" => Some(&["api_key"]),
+        "xfyun-rtasr-std" => Some(&["app_id", "api_key"]),
         "xfyun-spark" | "xfyun-iat" | "xfyun-rtasr" | "xfyun-lfasr" | "xfyun-lfasr-llm"
-        | "xfyun-lfasr-fast" => &["app_id", "api_key", "api_secret"],
-        _ => &[],
+        | "xfyun-lfasr-fast" => Some(&["app_id", "api_key", "api_secret"]),
+        _ => None,
     }
 }
 
@@ -457,7 +472,21 @@ pub fn check_asr_config(cfg: &Config) -> Check {
         .find(|p| p.default)
         .unwrap_or(&providers[0]);
 
-    let required = required_fields_for_provider(&active.provider_type);
+    let Some(required) = required_fields_for_provider(&active.provider_type) else {
+        return Check {
+            name: "ASR 配置".to_string(),
+            ok: false,
+            severity: Severity::Warning,
+            detail: format!(
+                "默认服务商 {} 使用了未知类型：{}",
+                active.name, active.provider_type
+            ),
+            notes: Vec::new(),
+            fix: "请在 TUI、WebUI 或 config.toml 中将 type 修改为支持的 ASR 服务商类型。"
+                .to_string(),
+        };
+    };
+
     let missing: Vec<&str> = required
         .iter()
         .copied()
@@ -606,5 +635,51 @@ mod tests {
         fs::set_permissions(&key_path, fs::Permissions::from_mode(0o600)).unwrap();
         let chk_good = check_secret_encryption(Some(&cfg_path), &key_path);
         assert!(chk_good.ok);
+    }
+
+    #[test]
+    fn secret_encryption_check_passes_when_config_file_does_not_exist() {
+        let dir = tempdir().unwrap();
+        let missing_cfg = dir.path().join("does-not-exist.toml");
+        let missing_key = dir.path().join("does-not-exist.key");
+
+        let chk = check_secret_encryption(Some(&missing_cfg), &missing_key);
+        assert!(chk.ok, "expected ok for missing config, got: {}", chk.detail);
+        assert_eq!(chk.detail, "未配置密钥（无需加密）");
+        assert!(chk.notes.is_empty());
+
+        let chk_missing = check_secret_encryption_resolved(
+            Some(&missing_cfg),
+            &missing_key,
+            |_| panic!("must not call load_config_raw when config file does not exist"),
+        );
+        assert!(chk_missing.ok);
+        assert_eq!(chk_missing.detail, "未配置密钥（无需加密）");
+
+        let chk_none = check_secret_encryption_resolved(
+            None,
+            &missing_key,
+            |_| panic!("must not call load_config_raw when no config path resolved"),
+        );
+        assert!(chk_none.ok);
+        assert_eq!(chk_none.detail, "未配置密钥（无需加密）");
+    }
+
+    #[test]
+    fn asr_check_flags_unknown_provider_type() {
+        let mut cfg = Config::default();
+        cfg.asr_providers.push(AsrProviderConfig {
+            name: "typo".to_string(),
+            provider_type: "doubao-typo".to_string(),
+            default: true,
+            ..Default::default()
+        });
+        let chk = check_asr_config(&cfg);
+        assert!(
+            !chk.ok,
+            "unknown provider_type must fail check instead of silently passing"
+        );
+        assert_eq!(chk.severity, Severity::Warning);
+        assert!(chk.detail.contains("doubao-typo"));
     }
 }

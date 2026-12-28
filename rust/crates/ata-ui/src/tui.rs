@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -24,6 +24,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 use tokio::sync::{broadcast, mpsc};
+use tokio_util::sync::CancellationToken;
 
 const DEVICE_DEFAULT: &str = "系统默认";
 const MAX_LOCAL_LOGS: usize = 200;
@@ -140,6 +141,10 @@ impl TuiState {
         &self.local_logs
     }
 
+    pub fn drain_local_logs(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.local_logs)
+    }
+
     pub fn push_log(&mut self, msg: impl Into<String>) {
         if self.local_logs.len() >= MAX_LOCAL_LOGS {
             self.local_logs.remove(0);
@@ -149,8 +154,29 @@ impl TuiState {
 
     pub fn set_devices(&mut self, devices: Vec<String>) {
         self.devices = devices;
-        self.rebuild_fields();
-        self.clamp_cursor();
+        let current_device = self.current_device_field_value();
+        let updated = self.build_device_field(&current_device);
+        if let Some(slot) = self.fields.iter_mut().find(|f| f.key == "device") {
+            *slot = updated;
+        }
+    }
+
+    fn current_device_field_value(&self) -> String {
+        let Some(field) = self.fields.iter().find(|f| f.key == "device") else {
+            return self.config.voice.device.clone();
+        };
+        match &field.kind {
+            FieldKind::Text { value, .. } => value.trim().to_string(),
+            FieldKind::Select { options, idx } => {
+                let selected = options.get(*idx).map(String::as_str).unwrap_or("");
+                if selected == DEVICE_DEFAULT {
+                    String::new()
+                } else {
+                    selected.to_string()
+                }
+            }
+            _ => self.config.voice.device.clone(),
+        }
     }
 
     pub fn apply_external_config(&mut self, cfg: Config) {
@@ -386,6 +412,7 @@ impl TuiState {
         match key.code {
             TermKeyCode::Char('q') => Some(TuiAction::Exit(TuiExitReason::Quit)),
             TermKeyCode::Char('b') => {
+                let _ = self.commit_fields();
                 if self.detach_mode {
                     Some(TuiAction::Exit(TuiExitReason::Detach))
                 } else {
@@ -719,10 +746,18 @@ impl TuiState {
                 },
             };
         }
-        let mut opts = Vec::with_capacity(self.devices.len() + 1);
+        let mut opts = Vec::with_capacity(self.devices.len() + 2);
         opts.push(DEVICE_DEFAULT.to_string());
         opts.extend(self.devices.iter().cloned());
-        let idx = opts.iter().position(|o| o == current_device).unwrap_or(0);
+        let current_trimmed = current_device.trim();
+        let idx = if current_trimmed.is_empty() || current_trimmed == DEVICE_DEFAULT {
+            0
+        } else if let Some(pos) = opts.iter().position(|o| o == current_trimmed) {
+            pos
+        } else {
+            opts.push(current_trimmed.to_string());
+            opts.len() - 1
+        };
         FormField {
             key: "device".to_string(),
             label: "输入设备".to_string(),
@@ -1237,6 +1272,47 @@ impl Drop for TerminalGuard {
     }
 }
 
+fn flush_local_logs(
+    ui: &mut TuiState,
+    state: &AppState,
+    log_rx: &mut broadcast::Receiver<String>,
+    shared_logs: &mut Vec<String>,
+) {
+    for line in ui.drain_local_logs() {
+        state.push_log(line);
+    }
+    loop {
+        match log_rx.try_recv() {
+            Ok(line) => {
+                if shared_logs.len() >= MAX_LOCAL_LOGS {
+                    shared_logs.remove(0);
+                }
+                shared_logs.push(line);
+            }
+            Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                *shared_logs = state.recent_logs();
+            }
+            Err(
+                broadcast::error::TryRecvError::Empty | broadcast::error::TryRecvError::Closed,
+            ) => break,
+        }
+    }
+}
+
+fn persist_tui_exit_config(state: &AppState, ui: &mut TuiState, config_path: Option<&Path>) {
+    let cfg = ui.config().clone();
+    match save_config(&cfg, config_path, None) {
+        Ok(()) => {
+            if cfg != state.current_config() {
+                state.publish_config(cfg);
+            }
+        }
+        Err(err) => {
+            ui.push_log(format!("❌ 保存失败: {err}"));
+        }
+    }
+}
+
 pub async fn run_tui(
     state: Arc<AppState>,
     asr_registry: Arc<dyn AsrRegistry>,
@@ -1245,6 +1321,31 @@ pub async fn run_tui(
     detach_mode: bool,
     config_path: Option<PathBuf>,
 ) -> io::Result<TuiExitReason> {
+    run_tui_with_shutdown(
+        state,
+        asr_registry,
+        recorder_factory,
+        debug,
+        detach_mode,
+        config_path,
+        CancellationToken::new(),
+    )
+    .await
+}
+
+pub async fn run_tui_with_shutdown(
+    state: Arc<AppState>,
+    asr_registry: Arc<dyn AsrRegistry>,
+    recorder_factory: Arc<dyn AudioRecorderFactory>,
+    debug: bool,
+    detach_mode: bool,
+    config_path: Option<PathBuf>,
+    shutdown: CancellationToken,
+) -> io::Result<TuiExitReason> {
+    if shutdown.is_cancelled() {
+        return Ok(TuiExitReason::Quit);
+    }
+
     let _guard = TerminalGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
@@ -1270,11 +1371,15 @@ pub async fn run_tui(
     let mut tick = tokio::time::interval(Duration::from_millis(100));
 
     let exit_reason = loop {
+        flush_local_logs(&mut ui, &state, &mut log_rx, &mut shared_logs);
         let status_snapshot = state.current_status();
         let stats_snapshot = *stats_rx.borrow();
         terminal.draw(|frame| ui.render(frame, &status_snapshot, stats_snapshot, &shared_logs))?;
 
         tokio::select! {
+            _ = shutdown.cancelled() => {
+                break TuiExitReason::Quit;
+            }
             _ = tick.tick() => {}
             _ = status_rx.changed() => {}
             _ = stats_rx.changed() => {}
@@ -1336,9 +1441,10 @@ pub async fn run_tui(
                             spawn_device_fetch(Arc::clone(&recorder_factory), dev_tx.clone());
                         }
                         TuiAction::Exit(reason) => {
-                            if reason == TuiExitReason::Background {
-                                let _ = save_config(ui.config(), config_path.as_deref(), None);
+                            if matches!(reason, TuiExitReason::Background | TuiExitReason::Detach) {
+                                persist_tui_exit_config(&state, &mut ui, config_path.as_deref());
                             }
+                            flush_local_logs(&mut ui, &state, &mut log_rx, &mut shared_logs);
                             if reason == TuiExitReason::Quit
                                 && detach_mode
                                 && let Ok(sock) = std::env::var("AUDIO_TALK_SOCK")
@@ -1664,5 +1770,248 @@ mod tests {
             detach_ui.handle_key(key(TermKeyCode::Char('q'))),
             Some(TuiAction::Exit(TuiExitReason::Quit))
         );
+    }
+
+    #[test]
+    fn tui_b_key_commits_uncommitted_edits_for_background_and_detach() {
+        let registry = BuiltinAsrRegistry::new();
+
+        // Background mode (detach_mode = false)
+        let mut cfg = Config::default();
+        cfg.voice.auto_submit = false;
+        cfg.voice.hotwords = vec![];
+        let mut ui = TuiState::new(cfg, registry.all_meta(), vec![], false, false);
+
+        // Edit hotwords then exit edit mode with Esc (uncommitted!)
+        move_cursor_to(&mut ui, "hotwords");
+        ui.handle_key(key(TermKeyCode::Char('e')));
+        for c in "Wayland, Fedora".chars() {
+            ui.handle_key(key(TermKeyCode::Char(c)));
+        }
+        ui.handle_key(key(TermKeyCode::Esc));
+
+        // Toggle auto_submit then move down with j (uncommitted!)
+        move_cursor_to(&mut ui, "auto_submit");
+        ui.handle_key(key(TermKeyCode::Char('e')));
+        ui.handle_key(key(TermKeyCode::Char(' ')));
+        ui.handle_key(key(TermKeyCode::Char('j')));
+
+        assert_eq!(
+            ui.handle_key(key(TermKeyCode::Char('b'))),
+            Some(TuiAction::Exit(TuiExitReason::Background))
+        );
+        assert_eq!(ui.config().voice.hotwords, vec!["Wayland", "Fedora"]);
+        assert!(ui.config().voice.auto_submit);
+
+        // Detach mode (detach_mode = true) also commits uncommitted edits before returning Detach
+        let mut cfg2 = Config::default();
+        cfg2.voice.stop_delay_ms = 200;
+        let mut detach_ui = TuiState::new(cfg2, registry.all_meta(), vec![], false, true);
+        move_cursor_to(&mut detach_ui, "stop_delay_ms");
+        detach_ui.handle_key(key(TermKeyCode::Char('e')));
+        for _ in 0..3 {
+            detach_ui.handle_key(key(TermKeyCode::Backspace));
+        }
+        for c in "450".chars() {
+            detach_ui.handle_key(key(TermKeyCode::Char(c)));
+        }
+        detach_ui.handle_key(key(TermKeyCode::Esc));
+
+        assert_eq!(
+            detach_ui.handle_key(key(TermKeyCode::Char('b'))),
+            Some(TuiAction::Exit(TuiExitReason::Detach))
+        );
+        assert_eq!(detach_ui.config().voice.stop_delay_ms, 450);
+
+        // Invalid uncommitted hotkey must NOT corrupt ui.config() on 'b'
+        let mut cfg3 = Config::default();
+        cfg3.voice.push_to_talk = "F8".to_string();
+        let mut bad_ui = TuiState::new(cfg3, registry.all_meta(), vec![], false, false);
+        move_cursor_to(&mut bad_ui, "push_to_talk");
+        bad_ui.handle_key(key(TermKeyCode::Char('e')));
+        for _ in 0..2 {
+            bad_ui.handle_key(key(TermKeyCode::Backspace));
+        }
+        bad_ui.handle_key(key(TermKeyCode::Char('A')));
+        bad_ui.handle_key(key(TermKeyCode::Esc));
+
+        assert_eq!(
+            bad_ui.handle_key(key(TermKeyCode::Char('b'))),
+            Some(TuiAction::Exit(TuiExitReason::Background))
+        );
+        assert_eq!(bad_ui.config().voice.push_to_talk, "F8");
+    }
+
+    #[test]
+    fn tui_set_devices_updates_only_device_field_and_preserves_edits_and_unknown_device() {
+        let registry = BuiltinAsrRegistry::new();
+        let mut cfg = Config::default();
+        cfg.voice.device = "alsa_input.usb-CustomMic".to_string();
+        let mut ui = TuiState::new(cfg, registry.all_meta(), vec![], false, false);
+
+        // Open add_provider preview fields
+        move_cursor_to(&mut ui, "add_provider");
+        ui.handle_key(key(TermKeyCode::Enter));
+        ui.handle_key(key(TermKeyCode::Enter));
+        assert!(ui.fields().iter().any(|f| f.key.starts_with("new_")));
+
+        // Start actively editing hotwords (do not commit yet)
+        move_cursor_to(&mut ui, "hotwords");
+        ui.handle_key(key(TermKeyCode::Char('e')));
+        for c in "PipeWire".chars() {
+            ui.handle_key(key(TermKeyCode::Char(c)));
+        }
+        assert!(ui.is_editing());
+
+        // Async device enumeration completes with devices that do NOT contain the custom device
+        ui.set_devices(vec!["pw-mic-1".to_string(), "pw-mic-2".to_string()]);
+
+        // Active edit and preview fields must remain intact
+        assert!(ui.is_editing());
+        assert!(ui.fields().iter().any(|f| f.key.starts_with("new_")));
+        assert!(ui.fields().iter().any(|f| f.key == "confirm_add"));
+        let hotwords_field = ui.fields().iter().find(|f| f.key == "hotwords").unwrap();
+        assert_eq!(
+            hotwords_field.kind,
+            FieldKind::Text {
+                value: "PipeWire".to_string(),
+                secret: false,
+            }
+        );
+
+        // Device field switched to Select and preserves the unknown custom device
+        let dev_field = ui.fields().iter().find(|f| f.key == "device").unwrap();
+        match &dev_field.kind {
+            FieldKind::Select { options, idx } => {
+                assert_eq!(options[*idx], "alsa_input.usb-CustomMic");
+                assert!(options.iter().any(|o| o == "pw-mic-1"));
+                assert!(options.iter().any(|o| o == "pw-mic-2"));
+            }
+            other => panic!("expected Select for device, got {other:?}"),
+        }
+
+        // Saving unrelated edit must NOT clobber the custom voice.device
+        let act = ui.handle_key(key(TermKeyCode::Enter));
+        match act {
+            Some(TuiAction::SaveConfig(saved)) => {
+                assert_eq!(saved.voice.hotwords, vec!["PipeWire"]);
+                assert_eq!(saved.voice.device, "alsa_input.usb-CustomMic");
+            }
+            other => panic!("expected SaveConfig, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tui_local_logs_drained_to_state_do_not_hide_subsequent_live_logs() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(Config::default(), dir.path().join("stats.json"));
+        let mut log_rx = state.log_rx();
+        let mut shared_logs = state.recent_logs();
+        let registry = BuiltinAsrRegistry::new();
+        let mut ui = TuiState::new(Config::default(), registry.all_meta(), vec![], false, false);
+
+        // Emit 6 local TUI logs (more than the default 5-line log panel height).
+        for i in 1..=6 {
+            ui.push_log(format!("local-action-{i}"));
+        }
+        flush_local_logs(&mut ui, &state, &mut log_rx, &mut shared_logs);
+        assert!(ui.local_logs().is_empty());
+
+        // Emit a live AppState voice/ASR log afterwards.
+        state.push_log("LIVE_VOICE_EVENT_42".to_string());
+        flush_local_logs(&mut ui, &state, &mut log_rx, &mut shared_logs);
+
+        // Render into a TestBackend (default log panel has 5 inner lines).
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let status = state.current_status();
+        let stats = *state.stats_rx().borrow();
+        terminal
+            .draw(|frame| ui.render(frame, &status, stats, &shared_logs))
+            .unwrap();
+
+        let buf = terminal.backend().buffer();
+        let mut rendered = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                rendered.push_str(buf[(x, y)].symbol());
+            }
+            rendered.push('\n');
+        }
+        assert!(
+            rendered.contains("LIVE_VOICE_EVENT_42"),
+            "live AppState log must be visible in log panel after 6 local TUI logs; rendered:\n{rendered}"
+        );
+        let pos_local6 = rendered
+            .find("local-action-6")
+            .expect("expected local-action-6 before live log");
+        let pos_live = rendered.find("LIVE_VOICE_EVENT_42").unwrap();
+        assert!(
+            pos_local6 < pos_live,
+            "logs must remain in chronological order"
+        );
+    }
+
+    #[tokio::test]
+    async fn tui_exit_persist_saves_committed_edits_and_publishes_to_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let state = AppState::new(Config::default(), dir.path().join("stats.json"));
+        let mut cfg_rx = state.config_rx();
+        let registry = BuiltinAsrRegistry::new();
+        let mut ui = TuiState::new(state.current_config(), registry.all_meta(), vec![], false, false);
+
+        move_cursor_to(&mut ui, "hotwords");
+        ui.handle_key(key(TermKeyCode::Char('e')));
+        for c in "Hyprland".chars() {
+            ui.handle_key(key(TermKeyCode::Char(c)));
+        }
+        ui.handle_key(key(TermKeyCode::Esc));
+
+        assert_eq!(
+            ui.handle_key(key(TermKeyCode::Char('b'))),
+            Some(TuiAction::Exit(TuiExitReason::Background))
+        );
+        persist_tui_exit_config(&state, &mut ui, Some(&cfg_path));
+
+        cfg_rx.changed().await.unwrap();
+        assert_eq!(state.current_config().voice.hotwords, vec!["Hyprland"]);
+        let on_disk = ata_core::load_config(Some(&cfg_path), None).unwrap();
+        assert_eq!(on_disk.voice.hotwords, vec!["Hyprland"]);
+    }
+
+    #[tokio::test]
+    async fn run_tui_with_shutdown_returns_quit_when_cancelled() {
+        struct StubFactory;
+        impl AudioRecorderFactory for StubFactory {
+            fn start(
+                &self,
+                _device: Option<&str>,
+                _gain: i32,
+            ) -> std::io::Result<Box<dyn ata_core::AudioRecorder>> {
+                Err(std::io::Error::other("stub"))
+            }
+            fn list_devices(&self) -> std::io::Result<Vec<String>> {
+                Ok(Vec::new())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(Config::default(), dir.path().join("stats.json"));
+        let shutdown = CancellationToken::new();
+        shutdown.cancel();
+
+        let res = run_tui_with_shutdown(
+            state,
+            Arc::new(BuiltinAsrRegistry::new()),
+            Arc::new(StubFactory),
+            false,
+            false,
+            None,
+            shutdown,
+        )
+        .await
+        .unwrap();
+        assert_eq!(res, TuiExitReason::Quit);
     }
 }

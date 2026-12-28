@@ -13,7 +13,9 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info};
 
-use crate::util::{CompletionLatch, WsStream, connect_ws_with_headers, random_uuid_v4};
+use crate::util::{
+    BackgroundTask, CompletionLatch, WsStream, connect_ws_with_headers, random_uuid_v4,
+};
 
 const DOUBAO_URL: &str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
 const DEFAULT_RESOURCE_ID: &str = "volc.bigasr.sauc.duration";
@@ -138,11 +140,11 @@ struct ServerUtterance {
 }
 
 pub fn parse_server_response(data: &[u8]) -> Option<(String, bool)> {
-    if data.len() < 12 {
+    if data.len() < 8 {
         return None;
     }
     let header_size = ((data[0] & 0x0F) as usize) * 4;
-    if header_size < 4 || data.len() < header_size + 8 {
+    if header_size < 4 || data.len() < header_size + 4 {
         return None;
     }
     let flags = data[1] & 0x0F;
@@ -153,16 +155,21 @@ pub fn parse_server_response(data: &[u8]) -> Option<(String, bool)> {
     let compression = data[2] & 0x0F;
 
     // 4-byte sequence number precedes 4-byte payload size when flags has bit 0 or bit 1 set.
-    let size_offset = header_size + 4;
+    let size_offset = if flags & 0x03 != 0 {
+        header_size + 4
+    } else {
+        header_size
+    };
     let payload_offset = size_offset + 4;
     if data.len() < payload_offset {
         return None;
     }
     let payload_size = u32::from_be_bytes(data[size_offset..payload_offset].try_into().ok()?) as usize;
-    if data.len() < payload_offset + payload_size {
+    let payload_end = payload_offset.checked_add(payload_size)?;
+    if data.len() < payload_end {
         return None;
     }
-    let raw_payload = &data[payload_offset..payload_offset + payload_size];
+    let raw_payload = &data[payload_offset..payload_end];
 
     let decoded_bytes: Vec<u8>;
     let json_slice = if compression == COMPRESS_GZIP {
@@ -213,6 +220,7 @@ pub fn create(
         last_text: Arc::new(Mutex::new(String::new())),
         results_tx,
         latch: CompletionLatch::new(),
+        bg_task: BackgroundTask::new(),
     }))
 }
 
@@ -225,6 +233,7 @@ struct DoubaoClient {
     last_text: Arc<Mutex<String>>,
     results_tx: broadcast::Sender<AsrResult>,
     latch: CompletionLatch,
+    bg_task: BackgroundTask,
 }
 
 #[async_trait]
@@ -258,7 +267,7 @@ impl AsrClient for DoubaoClient {
         let results_tx = self.results_tx.clone();
         let latch = self.latch.clone();
 
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             while let Some(msg_res) = stream.next().await {
                 let msg = match msg_res {
                     Ok(m) => m,
@@ -287,6 +296,7 @@ impl AsrClient for DoubaoClient {
             }
             latch.mark_done();
         });
+        self.bg_task.set(handle);
 
         Ok(())
     }
@@ -316,6 +326,7 @@ impl AsrClient for DoubaoClient {
     }
 
     async fn close(&self) -> Result<(), AsrError> {
+        self.bg_task.abort();
         let mut guard = self.sink.lock().await;
         if let Some(mut sink) = guard.take() {
             let _ = sink.send(Message::Close(None)).await;
@@ -391,5 +402,23 @@ mod tests {
             parse_server_response(&gz_frame),
             Some(("你好世界".to_string(), true))
         );
+    }
+
+    #[test]
+    fn doubao_parse_server_response_handles_flags_without_sequence() {
+        // flags == 0x00 => no 4-byte sequence number before payload size
+        let json_body =
+            r#"{"result":{"text":"无序号帧","utterances":[{"text":"无序号帧","definite":false}]}}"#
+                .as_bytes();
+        let mut frame = vec![0x11, 0x90, 0x10, 0x00];
+        frame.extend_from_slice(&(json_body.len() as u32).to_be_bytes());
+        frame.extend_from_slice(json_body);
+        assert_eq!(
+            parse_server_response(&frame),
+            Some(("无序号帧".to_string(), false))
+        );
+
+        // Truncated header / payload must safely return None
+        assert_eq!(parse_server_response(&[0x11, 0x90, 0x10, 0x00, 0, 0, 0, 5]), None);
     }
 }

@@ -76,13 +76,24 @@ pub fn visual_for_status(state: VoiceState, idle_visible: bool) -> OverlayVisual
     }
 }
 
+const MIN_OVERLAY_SCALE: f64 = 0.5;
+const MAX_OVERLAY_SCALE: f64 = 4.0;
+
+fn clamp_overlay_scale(scale: f64) -> f64 {
+    if scale.is_finite() && scale > 0.0 {
+        scale.clamp(MIN_OVERLAY_SCALE, MAX_OVERLAY_SCALE)
+    } else {
+        1.0
+    }
+}
+
 fn scaled_u32(v: u32, scale: f64) -> u32 {
-    let s = if scale <= 0.0 { 1.0 } else { scale };
+    let s = clamp_overlay_scale(scale);
     ((f64::from(v) * s + 0.5) as u32).max(1)
 }
 
 fn scaled_i32(v: i32, scale: f64) -> i32 {
-    let s = if scale <= 0.0 { 1.0 } else { scale };
+    let s = clamp_overlay_scale(scale);
     ((f64::from(v) * s + 0.5) as i32).max(1)
 }
 
@@ -325,6 +336,46 @@ struct ShmBuffer {
 // and is only moved once into the dedicated overlay OS thread (never accessed concurrently).
 unsafe impl Send for ShmBuffer {}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ShmBufferLayout {
+    len: usize,
+    pool_size: i32,
+    width: i32,
+    height: i32,
+    stride: i32,
+}
+
+fn compute_shm_buffer_layout(w: u32, h: u32) -> Result<ShmBufferLayout, OverlayError> {
+    if w == 0 || h == 0 {
+        return Err(OverlayError::Protocol(format!(
+            "invalid zero shm buffer dimensions: {w}x{h}"
+        )));
+    }
+    let width = i32::try_from(w)
+        .map_err(|_| OverlayError::Protocol(format!("shm buffer width overflow: {w}")))?;
+    let height = i32::try_from(h)
+        .map_err(|_| OverlayError::Protocol(format!("shm buffer height overflow: {h}")))?;
+    let stride_u32 = w
+        .checked_mul(4)
+        .ok_or_else(|| OverlayError::Protocol(format!("shm buffer stride overflow: {w}")))?;
+    let stride = i32::try_from(stride_u32)
+        .map_err(|_| OverlayError::Protocol(format!("shm buffer stride overflow: {stride_u32}")))?;
+    let len_u32 = stride_u32
+        .checked_mul(h)
+        .ok_or_else(|| OverlayError::Protocol(format!("shm buffer size overflow: {w}x{h}")))?;
+    let pool_size = i32::try_from(len_u32)
+        .map_err(|_| OverlayError::Protocol(format!("shm buffer pool size overflow: {len_u32}")))?;
+    let len = usize::try_from(len_u32)
+        .map_err(|_| OverlayError::Protocol(format!("shm buffer size overflow: {len_u32}")))?;
+    Ok(ShmBufferLayout {
+        len,
+        pool_size,
+        width,
+        height,
+        stride,
+    })
+}
+
 impl ShmBuffer {
     fn new(
         shm: &wl_shm::WlShm,
@@ -332,7 +383,10 @@ impl ShmBuffer {
         w: u32,
         h: u32,
     ) -> Result<Self, OverlayError> {
-        let len = (w * h * 4) as usize;
+        let layout = compute_shm_buffer_layout(w, h)?;
+        let ftruncate_len = libc::off_t::try_from(layout.len).map_err(|_| {
+            OverlayError::Protocol(format!("shm buffer off_t overflow: {}", layout.len))
+        })?;
         let name = CString::new("ata-overlay").unwrap();
         // SAFETY: Valid NUL-terminated name passed to Linux `memfd_create`.
         let raw_fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
@@ -342,14 +396,14 @@ impl ShmBuffer {
         // SAFETY: `raw_fd` is a newly created open file descriptor owned by this struct.
         let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
         // SAFETY: Setting memfd length before mmap.
-        if unsafe { libc::ftruncate(fd.as_raw_fd(), len as libc::off_t) } < 0 {
+        if unsafe { libc::ftruncate(fd.as_raw_fd(), ftruncate_len) } < 0 {
             return Err(OverlayError::Io(io::Error::last_os_error()));
         }
         // SAFETY: Mapping the freshly sized memfd read/write shared.
         let mapped = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
-                len,
+                layout.len,
                 libc::PROT_READ | libc::PROT_WRITE,
                 libc::MAP_SHARED,
                 fd.as_raw_fd(),
@@ -362,12 +416,12 @@ impl ShmBuffer {
         let ptr = NonNull::new(mapped.cast::<u8>())
             .ok_or_else(|| OverlayError::Protocol("mmap returned null".to_string()))?;
 
-        let pool = shm.create_pool(fd.as_fd(), len as i32, qh, ());
+        let pool = shm.create_pool(fd.as_fd(), layout.pool_size, qh, ());
         let buffer = pool.create_buffer(
             0,
-            w as i32,
-            h as i32,
-            (w * 4) as i32,
+            layout.width,
+            layout.height,
+            layout.stride,
             wl_shm::Format::Argb8888,
             qh,
             (),
@@ -375,7 +429,7 @@ impl ShmBuffer {
         Ok(Self {
             _fd: fd,
             ptr,
-            len,
+            len: layout.len,
             pool,
             buffer,
         })
@@ -588,7 +642,7 @@ impl ActiveSurface {
             .ok_or(OverlayError::LayerShellUnsupported)?
             .clone();
 
-        let scale = if cfg.scale <= 0.0 { 1.0 } else { cfg.scale };
+        let scale = clamp_overlay_scale(cfg.scale);
         let w = scaled_u32(BASE_PILL_W, scale);
         let h = scaled_u32(BASE_PILL_H, scale);
         let margin = scaled_i32(BASE_MARGIN, scale);
@@ -618,6 +672,7 @@ impl ActiveSurface {
         region.destroy();
 
         state.configured = false;
+        state.closed = false;
         surface.commit();
         eq.roundtrip(state)
             .map_err(|e| OverlayError::Protocol(format!("layer configure roundtrip: {e}")))?;
@@ -755,6 +810,10 @@ pub(crate) fn connect_wayland_overlay_with_display(
         .spawn(move || {
             let mut active = Some(initial_surface);
             loop {
+                if let Err(err) = poll_and_dispatch_wayland(&conn, &mut eq, &mut state) {
+                    debug!("overlay wayland connection closed: {err}");
+                    break;
+                }
                 if state.closed {
                     debug!("overlay layer surface closed by compositor");
                     break;
@@ -783,8 +842,6 @@ pub(crate) fn connect_wayland_overlay_with_display(
                     Ok(OverlayCmd::Close) | Err(std_mpsc::RecvTimeoutError::Disconnected) => break,
                     Err(std_mpsc::RecvTimeoutError::Timeout) => {}
                 }
-                let _ = eq.dispatch_pending(&mut state);
-                let _ = conn.flush();
             }
             drop(active);
             let _ = conn.flush();
@@ -796,6 +853,57 @@ pub(crate) fn connect_wayland_overlay_with_display(
         tx,
         thread: Some(thread),
     })
+}
+
+fn poll_and_dispatch_wayland(
+    conn: &Connection,
+    eq: &mut EventQueue<WaylandState>,
+    state: &mut WaylandState,
+) -> Result<(), OverlayError> {
+    eq.dispatch_pending(state)
+        .map_err(|e| OverlayError::Protocol(format!("dispatch_pending: {e}")))?;
+
+    match conn.flush() {
+        Ok(()) => {}
+        Err(wayland_client::backend::WaylandError::Io(e))
+            if e.kind() == io::ErrorKind::WouldBlock => {}
+        Err(e) => return Err(OverlayError::Protocol(format!("wayland flush: {e}"))),
+    }
+
+    if let Some(guard) = conn.prepare_read() {
+        let mut pfd = libc::pollfd {
+            fd: guard.connection_fd().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: `pfd` references a valid open Wayland socket fd held by `guard`.
+        let rc = unsafe { libc::poll(&mut pfd, 1, 0) };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() != io::ErrorKind::Interrupted {
+                return Err(OverlayError::Io(err));
+            }
+        } else if rc > 0 && (pfd.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {
+            match guard.read() {
+                Ok(_) => {}
+                Err(wayland_client::backend::WaylandError::Io(e))
+                    if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(OverlayError::Protocol(format!("wayland read: {e}"))),
+            }
+        }
+    }
+
+    eq.dispatch_pending(state)
+        .map_err(|e| OverlayError::Protocol(format!("dispatch_pending: {e}")))?;
+
+    match conn.flush() {
+        Ok(()) => {}
+        Err(wayland_client::backend::WaylandError::Io(e))
+            if e.kind() == io::ErrorKind::WouldBlock => {}
+        Err(e) => return Err(OverlayError::Protocol(format!("wayland flush: {e}"))),
+    }
+
+    Ok(())
 }
 
 pub fn spawn_overlay_task(
@@ -856,8 +964,11 @@ pub fn spawn_overlay_task(
                     if new_cfg == overlay_cfg {
                         continue;
                     }
-                    let geometry_changed =
-                        new_cfg.position != overlay_cfg.position || (new_cfg.scale - overlay_cfg.scale).abs() > f64::EPSILON;
+                    let geometry_changed = new_cfg.position != overlay_cfg.position
+                        || (clamp_overlay_scale(new_cfg.scale)
+                            - clamp_overlay_scale(overlay_cfg.scale))
+                        .abs()
+                            > f64::EPSILON;
                     overlay_cfg = new_cfg;
 
                     if !overlay_cfg.enabled {
@@ -982,5 +1093,267 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         shutdown.cancel();
         handle.await.unwrap();
+    }
+
+    #[test]
+    fn overlay_scale_clamps_extremes_and_non_finite_values() {
+        // Non-finite and non-positive scales fall back to 1.0.
+        assert_eq!(scaled_u32(BASE_PILL_W, f64::NAN), BASE_PILL_W);
+        assert_eq!(scaled_u32(BASE_PILL_W, f64::INFINITY), BASE_PILL_W);
+        assert_eq!(scaled_u32(BASE_PILL_W, f64::NEG_INFINITY), BASE_PILL_W);
+        assert_eq!(scaled_u32(BASE_PILL_W, 0.0), BASE_PILL_W);
+        assert_eq!(scaled_u32(BASE_PILL_W, -2.5), BASE_PILL_W);
+
+        // Extreme scales clamp to [0.5, 4.0].
+        assert_eq!(scaled_u32(BASE_PILL_W, 0.01), BASE_PILL_W / 2);
+        assert_eq!(scaled_u32(BASE_PILL_W, 1e9), BASE_PILL_W * 4);
+        assert_eq!(scaled_u32(BASE_PILL_H, 100.0), BASE_PILL_H * 4);
+
+        assert_eq!(scaled_i32(BASE_MARGIN, f64::NAN), BASE_MARGIN);
+        assert_eq!(scaled_i32(BASE_MARGIN, f64::INFINITY), BASE_MARGIN);
+        assert_eq!(scaled_i32(BASE_MARGIN, 0.1), BASE_MARGIN / 2);
+        assert_eq!(scaled_i32(BASE_MARGIN, 999.0), BASE_MARGIN * 4);
+    }
+
+    #[test]
+    fn overlay_event_loop_reads_configure_and_closed_from_compositor_socket() {
+        use std::io::{Read, Write};
+        use std::os::unix::net::UnixListener;
+
+        fn push_u32(buf: &mut Vec<u8>, v: u32) {
+            buf.extend_from_slice(&v.to_le_bytes());
+        }
+
+        fn encode_msg(obj_id: u32, opcode: u16, payload: &[u8]) -> Vec<u8> {
+            let size = (8 + payload.len()) as u32;
+            let mut out = Vec::with_capacity(size as usize);
+            push_u32(&mut out, obj_id);
+            push_u32(&mut out, (size << 16) | u32::from(opcode));
+            out.extend_from_slice(payload);
+            out
+        }
+
+        fn encode_global(reg_id: u32, name: u32, iface: &str, version: u32) -> Vec<u8> {
+            let mut payload = Vec::new();
+            push_u32(&mut payload, name);
+            let bytes = iface.as_bytes();
+            let str_len = (bytes.len() + 1) as u32;
+            push_u32(&mut payload, str_len);
+            payload.extend_from_slice(bytes);
+            payload.push(0);
+            while payload.len() % 4 != 0 {
+                payload.push(0);
+            }
+            push_u32(&mut payload, version);
+            encode_msg(reg_id, 0, &payload)
+        }
+
+        fn encode_callback_done(cb_id: u32, data: u32) -> Vec<u8> {
+            let mut payload = Vec::new();
+            push_u32(&mut payload, data);
+            encode_msg(cb_id, 0, &payload)
+        }
+
+        fn encode_layer_configure(layer_surf_id: u32, serial: u32, w: u32, h: u32) -> Vec<u8> {
+            let mut payload = Vec::new();
+            push_u32(&mut payload, serial);
+            push_u32(&mut payload, w);
+            push_u32(&mut payload, h);
+            encode_msg(layer_surf_id, 0, &payload)
+        }
+
+        fn encode_layer_closed(layer_surf_id: u32) -> Vec<u8> {
+            encode_msg(layer_surf_id, 1, &[])
+        }
+
+        fn read_msg(stream: &mut UnixStream) -> io::Result<(u32, u16, Vec<u8>)> {
+            let mut hdr = [0u8; 8];
+            stream.read_exact(&mut hdr)?;
+            let obj_id = u32::from_le_bytes(hdr[0..4].try_into().unwrap());
+            let word1 = u32::from_le_bytes(hdr[4..8].try_into().unwrap());
+            let size = (word1 >> 16) as usize;
+            let opcode = (word1 & 0xffff) as u16;
+            let mut payload = vec![0u8; size.saturating_sub(8)];
+            stream.read_exact(&mut payload)?;
+            Ok((obj_id, opcode, payload))
+        }
+
+        let dir = tempdir().unwrap();
+        let sock_path = dir.path().join("mock-wayland.sock");
+        let listener = UnixListener::bind(&sock_path).unwrap();
+
+        let (ready_tx, ready_rx) = std_mpsc::channel::<()>();
+        let (ack_tx, ack_rx) = std_mpsc::channel::<u32>();
+        let (closed_ack_tx, closed_ack_rx) = std_mpsc::channel::<bool>();
+
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_millis(600)))
+                .unwrap();
+
+            let mut reg_id = 0u32;
+            let mut layer_shell_id = 0u32;
+            let mut layer_surf_id = 0u32;
+
+            // Phase 1: registry roundtrip
+            loop {
+                let (obj, op, payload) = read_msg(&mut stream).unwrap();
+                if obj == 1 && op == 1 {
+                    // wl_display.get_registry(new_id)
+                    reg_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                } else if obj == 1 && op == 0 {
+                    // wl_display.sync(new_id)
+                    let cb_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                    stream
+                        .write_all(&encode_global(reg_id, 1, "wl_compositor", 4))
+                        .unwrap();
+                    stream
+                        .write_all(&encode_global(reg_id, 2, "wl_shm", 1))
+                        .unwrap();
+                    stream
+                        .write_all(&encode_global(reg_id, 3, "zwlr_layer_shell_v1", 4))
+                        .unwrap();
+                    stream.write_all(&encode_callback_done(cb_id, 0)).unwrap();
+                    break;
+                }
+            }
+
+            // Phase 2: bind globals + create layer surface + configure roundtrip
+            loop {
+                let (obj, op, payload) = read_msg(&mut stream).unwrap();
+                if obj == reg_id && op == 0 {
+                    // wl_registry.bind(name: u32, iface: str, version: u32, new_id: u32)
+                    let global_name = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                    let new_id =
+                        u32::from_le_bytes(payload[payload.len() - 4..].try_into().unwrap());
+                    if global_name == 3 {
+                        layer_shell_id = new_id;
+                    }
+                } else if obj == layer_shell_id && op == 0 {
+                    // zwlr_layer_shell_v1.get_layer_surface(new_id, ...)
+                    layer_surf_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                } else if obj == 1 && op == 0 {
+                    // Initial configure roundtrip sync
+                    let cb_id = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                    stream
+                        .write_all(&encode_layer_configure(layer_surf_id, 42, 122, 42))
+                        .unwrap();
+                    stream.write_all(&encode_callback_done(cb_id, 1)).unwrap();
+                    break;
+                }
+            }
+
+            // Wait until connect_wayland_overlay_with_display has spawned the overlay thread.
+            ready_rx.recv_timeout(Duration::from_millis(800)).unwrap();
+
+            // Phase 3: send a post-startup Configure event and verify the overlay thread reads
+            // it from the socket and replies with ack_configure(99).
+            stream
+                .write_all(&encode_layer_configure(layer_surf_id, 99, 122, 42))
+                .unwrap();
+
+            let mut saw_ack_99 = false;
+            for _ in 0..32 {
+                match read_msg(&mut stream) {
+                    Ok((obj, op, payload)) if obj == layer_surf_id && op == 6 => {
+                        let serial = u32::from_le_bytes(payload[0..4].try_into().unwrap());
+                        if serial == 99 {
+                            saw_ack_99 = true;
+                            let _ = ack_tx.send(serial);
+                            break;
+                        }
+                    }
+                    Ok(_) => continue,
+                    Err(_) => break,
+                }
+            }
+            if !saw_ack_99 {
+                let _ = ack_tx.send(0);
+                return;
+            }
+
+            // Phase 4: send Closed event; overlay thread must observe state.closed and destroy the layer surface.
+            stream
+                .write_all(&encode_layer_closed(layer_surf_id))
+                .unwrap();
+
+            let mut saw_destroy = false;
+            for _ in 0..32 {
+                match read_msg(&mut stream) {
+                    Ok((obj, op, _)) if obj == layer_surf_id && op == 7 => {
+                        saw_destroy = true;
+                        break;
+                    }
+                    Ok(_) => continue,
+                    Err(_) => break,
+                }
+            }
+            let _ = closed_ack_tx.send(saw_destroy);
+        });
+
+        let cfg = OverlayConfig::default();
+        let mut handle = connect_wayland_overlay_with_display(&cfg, Some(sock_path.to_str().unwrap()))
+            .expect("mock compositor handshake should succeed");
+        ready_tx.send(()).unwrap();
+
+        let acked_serial = ack_rx
+            .recv_timeout(Duration::from_millis(800))
+            .expect("timed out waiting for server to receive ack_configure(99)");
+        assert_eq!(
+            acked_serial, 99,
+            "overlay thread must read Configure from socket and ack serial 99"
+        );
+
+        let saw_destroy = closed_ack_rx
+            .recv_timeout(Duration::from_millis(800))
+            .expect("timed out waiting for overlay thread to react to Closed");
+        assert!(
+            saw_destroy,
+            "overlay thread must exit and destroy layer surface upon Closed event"
+        );
+
+        // Thread should have already exited on Closed without needing OverlayCmd::Close.
+        if let Some(t) = handle.thread.take() {
+            t.join().unwrap();
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn shm_buffer_layout_rejects_overflow_and_zero_dimensions() {
+        let ok = compute_shm_buffer_layout(BASE_PILL_W, BASE_PILL_H).unwrap();
+        assert_eq!(ok.width, BASE_PILL_W as i32);
+        assert_eq!(ok.height, BASE_PILL_H as i32);
+        assert_eq!(ok.stride, (BASE_PILL_W * 4) as i32);
+        assert_eq!(ok.pool_size, (BASE_PILL_W * BASE_PILL_H * 4) as i32);
+        assert_eq!(ok.len, (BASE_PILL_W * BASE_PILL_H * 4) as usize);
+
+        assert!(compute_shm_buffer_layout(0, 42).is_err());
+        assert!(compute_shm_buffer_layout(122, 0).is_err());
+        assert!(compute_shm_buffer_layout(u32::MAX, 1).is_err());
+        assert!(compute_shm_buffer_layout(u32::MAX, u32::MAX).is_err());
+        assert!(compute_shm_buffer_layout(65_536, 65_536).is_err());
+        assert!(compute_shm_buffer_layout(i32::MAX as u32, 1).is_err());
+        // 32768 * 32768 * 4 = 4 GiB > i32::MAX (would wrap to negative i32 pool_size)
+        assert!(compute_shm_buffer_layout(32_768, 16_384).is_err());
+    }
+
+    #[test]
+    fn poll_and_dispatch_wayland_detects_compositor_disconnect() {
+        let (client_sock, server_sock) = UnixStream::pair().unwrap();
+        let conn = Connection::from_socket(client_sock).unwrap();
+        let mut eq = conn.new_event_queue::<WaylandState>();
+        let mut state = WaylandState::default();
+
+        // Idle live socket succeeds without blocking.
+        poll_and_dispatch_wayland(&conn, &mut eq, &mut state).unwrap();
+
+        // Dropping the compositor side causes poll_and_dispatch_wayland to report an error.
+        drop(server_sock);
+        assert!(
+            poll_and_dispatch_wayland(&conn, &mut eq, &mut state).is_err(),
+            "disconnected compositor socket must return Err so overlay thread exits"
+        );
     }
 }

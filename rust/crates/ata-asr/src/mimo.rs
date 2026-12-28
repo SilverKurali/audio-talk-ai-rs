@@ -11,10 +11,22 @@ use serde_json::json;
 use tokio::sync::broadcast;
 use tracing::info;
 
-use crate::util::{CompletionLatch, build_http_client, encode_wav_16k_mono_s16le};
+use crate::util::{
+    BackgroundTask, CompletionLatch, build_http_client, encode_wav_16k_mono_s16le,
+};
 
 pub const DEFAULT_ENDPOINT: &str = "https://api.xiaomimimo.com/v1/chat/completions";
 pub const TOKEN_PLAN_ENDPOINT: &str = "https://token-plan-cn.xiaomimimo.com/v1/chat/completions";
+
+pub fn resolve_endpoint(cfg: &BTreeMap<String, String>, fallback_endpoint: &str) -> String {
+    if let Some(ep) = cfg.get("endpoint").filter(|s| !s.trim().is_empty()) {
+        return ep.trim().to_string();
+    }
+    if let Some(base) = cfg.get("base_url").filter(|s| !s.trim().is_empty()) {
+        return base.trim().to_string();
+    }
+    fallback_endpoint.to_string()
+}
 
 fn mimo_fields() -> Vec<FieldDef> {
     vec![
@@ -153,12 +165,7 @@ fn create_with_fallback(
         .filter(|s| !s.trim().is_empty())
         .cloned()
         .unwrap_or_else(|| "mimo-v2.5-asr".to_string());
-    let endpoint = cfg
-        .get("endpoint")
-        .or_else(|| cfg.get("base_url"))
-        .filter(|s| !s.trim().is_empty())
-        .cloned()
-        .unwrap_or_else(|| fallback_endpoint.to_string());
+    let endpoint = resolve_endpoint(&cfg, fallback_endpoint);
 
     let (results_tx, _) = broadcast::channel(64);
     Ok(Arc::new(MimoClient {
@@ -170,6 +177,7 @@ fn create_with_fallback(
         last_text: Arc::new(Mutex::new(String::new())),
         results_tx,
         latch: CompletionLatch::new(),
+        bg_task: BackgroundTask::new(),
     }))
 }
 
@@ -182,6 +190,7 @@ struct MimoClient {
     last_text: Arc<Mutex<String>>,
     results_tx: broadcast::Sender<AsrResult>,
     latch: CompletionLatch,
+    bg_task: BackgroundTask,
 }
 
 #[async_trait]
@@ -192,6 +201,9 @@ impl AsrClient for MimoClient {
     }
 
     async fn send_audio(&self, pcm: &[u8], is_last: bool) -> Result<(), AsrError> {
+        if self.bg_task.is_closed() {
+            return Err(AsrError::Closed);
+        }
         if !pcm.is_empty() {
             self.pcm_buf.lock().unwrap().extend_from_slice(pcm);
         }
@@ -208,7 +220,7 @@ impl AsrClient for MimoClient {
         let results_tx = self.results_tx.clone();
         let latch = self.latch.clone();
 
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             if all_pcm.is_empty() {
                 latch.mark_done();
                 return;
@@ -235,6 +247,7 @@ impl AsrClient for MimoClient {
             }
             latch.mark_done();
         });
+        self.bg_task.set(handle);
 
         Ok(())
     }
@@ -253,6 +266,7 @@ impl AsrClient for MimoClient {
     }
 
     async fn close(&self) -> Result<(), AsrError> {
+        self.bg_task.abort();
         self.latch.mark_done();
         Ok(())
     }
@@ -330,5 +344,81 @@ mod tests {
             TOKEN_PLAN_ENDPOINT,
             "https://token-plan-cn.xiaomimimo.com/v1/chat/completions"
         );
+    }
+
+    #[tokio::test]
+    async fn mimo_empty_endpoint_falls_back_to_base_url_and_close_aborts_inflight_http() {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let (accepted_tx, accepted_rx) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            // Read request headers so we know the client actually dialed `base_url`
+            let n = sock.read(&mut buf).await.unwrap();
+            assert!(n > 0);
+            let _ = accepted_tx.send(());
+            // Hold open without responding until client drops/aborts the connection
+            loop {
+                match sock.read(&mut buf).await {
+                    Ok(0) | Err(_) => return true,
+                    Ok(_) => {}
+                }
+            }
+        });
+
+        let mut cfg = BTreeMap::new();
+        cfg.insert("api_key".to_string(), "test-key".to_string());
+        // Empty endpoint must fall back to base_url (Minor #1)
+        cfg.insert("endpoint".to_string(), String::new());
+        cfg.insert(
+            "base_url".to_string(),
+            format!("http://{addr}/v1/chat/completions"),
+        );
+
+        let client = create(AsrCommon::default(), cfg).unwrap();
+        client.connect().await.unwrap();
+        client.send_audio(&[1, 2, 3, 4], true).await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), accepted_rx)
+            .await
+            .expect("empty endpoint should fall back to base_url and hit local server")
+            .unwrap();
+
+        client.close().await.unwrap();
+        tokio::time::timeout(Duration::from_millis(200), client.wait_final())
+            .await
+            .unwrap()
+            .unwrap();
+
+        let peer_closed = tokio::time::timeout(Duration::from_millis(500), server)
+            .await
+            .expect("close() must abort in-flight HTTP task promptly")
+            .unwrap();
+        assert!(peer_closed);
+    }
+
+    #[test]
+    fn mimo_resolve_endpoint_filters_endpoint_and_base_url_individually() {
+        let mut cfg = BTreeMap::new();
+        assert_eq!(resolve_endpoint(&cfg, DEFAULT_ENDPOINT), DEFAULT_ENDPOINT);
+
+        cfg.insert("endpoint".to_string(), String::new());
+        cfg.insert("base_url".to_string(), "https://custom/v1".to_string());
+        assert_eq!(resolve_endpoint(&cfg, DEFAULT_ENDPOINT), "https://custom/v1");
+
+        cfg.insert("endpoint".to_string(), "   ".to_string());
+        assert_eq!(resolve_endpoint(&cfg, TOKEN_PLAN_ENDPOINT), "https://custom/v1");
+
+        cfg.insert("endpoint".to_string(), " https://override/v1 ".to_string());
+        assert_eq!(resolve_endpoint(&cfg, DEFAULT_ENDPOINT), "https://override/v1");
+
+        cfg.insert("endpoint".to_string(), String::new());
+        cfg.insert("base_url".to_string(), "  ".to_string());
+        assert_eq!(resolve_endpoint(&cfg, TOKEN_PLAN_ENDPOINT), TOKEN_PLAN_ENDPOINT);
     }
 }

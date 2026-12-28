@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use ata_core::{AudioRecorder, AudioRecorderFactory};
 use async_trait::async_trait;
-use tokio::io::AsyncReadExt;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, ChildStdout, Command};
 use tracing::{debug, info};
 
@@ -140,8 +140,8 @@ pub fn parse_pactl_sources(output: &str) -> Vec<String> {
     out
 }
 
-/// Parses WirePlumber `wpctl status` output (default on Fedora Workstation) to extract
-/// audio source node IDs/names under the `Sources:` section.
+/// Parses WirePlumber `wpctl status -n` (or fallback `wpctl status`) output (default on Fedora Workstation)
+/// to extract audio source `node.name` entries under the `Sources:` section, skipping `.monitor` sources.
 pub fn parse_wpctl_sources(output: &str) -> Vec<String> {
     let mut in_audio = false;
     let mut in_sources = false;
@@ -160,7 +160,7 @@ pub fn parse_wpctl_sources(output: &str) -> Vec<String> {
         if !in_audio {
             continue;
         }
-        let cleaned = trimmed.trim_start_matches(['│', '├', '└', '─', ' ']);
+        let cleaned = trimmed.trim_start_matches(['│', '├', '└', '─', '|', '`', '-', ' ']);
         if cleaned.ends_with("Sources:") {
             in_sources = true;
             continue;
@@ -178,15 +178,59 @@ pub fn parse_wpctl_sources(output: &str) -> Vec<String> {
                 continue;
             }
             let item = cleaned.trim_start_matches('*').trim();
-            if let Some((id_part, _rest)) = item.split_once('.') {
+            if let Some((id_part, rest)) = item.split_once('.') {
                 let id = id_part.trim();
                 if !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) {
-                    out.push(id.to_string());
+                    let name = rest.split('[').next().unwrap_or(rest).trim();
+                    if !name.is_empty() && !name.ends_with(".monitor") {
+                        out.push(name.to_string());
+                    }
                 }
             }
         }
     }
     out
+}
+
+async fn read_aligned_chunk<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    pending_byte: &mut Option<u8>,
+    gain: i32,
+    buf: &mut [u8],
+) -> io::Result<usize> {
+    if buf.len() < 2 {
+        return Ok(0);
+    }
+    loop {
+        // Cancel-safe: leave `pending_byte` untouched until `reader.read().await` completes
+        // so cancelling a read before `stop()` never drops the carried byte.
+        let (offset, dst) = if let Some(carry) = *pending_byte {
+            buf[0] = carry;
+            (1, &mut buf[1..])
+        } else {
+            (0, &mut buf[..])
+        };
+
+        let n = reader.read(dst).await?;
+        if n == 0 {
+            return Ok(0);
+        }
+        if offset == 1 {
+            *pending_byte = None;
+        }
+
+        let mut total = offset + n;
+        if total % 2 == 1 {
+            *pending_byte = Some(buf[total - 1]);
+            total -= 1;
+        }
+        if total > 0 {
+            apply_gain_s16le(&mut buf[..total], gain);
+            return Ok(total);
+        }
+        // Only happens when `pending_byte` was None and `n == 1`; loop for another byte
+        // so `Ok(0)` exclusively represents true pipe EOF.
+    }
 }
 
 struct SubprocessRecorder {
@@ -195,39 +239,6 @@ struct SubprocessRecorder {
     child: Child,
     stdout: Option<ChildStdout>,
     pending_byte: Option<u8>,
-}
-
-impl SubprocessRecorder {
-    fn align_and_apply_gain(&mut self, buf: &mut [u8], read_len: usize) -> usize {
-        if read_len == 0 {
-            return 0;
-        }
-        let mut total = read_len;
-        if let Some(carry) = self.pending_byte.take() {
-            if total < buf.len() {
-                buf.copy_within(0..total, 1);
-                buf[0] = carry;
-                total += 1;
-            } else {
-                // Buffer completely full; shift last byte into pending_byte.
-                let last = buf[total - 1];
-                buf.copy_within(0..total - 1, 1);
-                buf[0] = carry;
-                self.pending_byte = Some(last);
-            }
-        }
-
-        if total % 2 == 1 {
-            let last = buf[total - 1];
-            if self.pending_byte.is_none() {
-                self.pending_byte = Some(last);
-                total -= 1;
-            }
-        }
-
-        apply_gain_s16le(&mut buf[..total], self.gain);
-        total
-    }
 }
 
 #[async_trait]
@@ -240,20 +251,7 @@ impl AudioRecorder for SubprocessRecorder {
         let Some(stdout) = self.stdout.as_mut() else {
             return Ok(0);
         };
-        if buf.len() < 2 {
-            return Ok(0);
-        }
-        // Leave 1 byte headroom when we hold a carry byte so we never drop it.
-        let max_read = if self.pending_byte.is_some() {
-            buf.len() - 1
-        } else {
-            buf.len()
-        };
-        let n = stdout.read(&mut buf[..max_read]).await?;
-        if n == 0 {
-            return Ok(0);
-        }
-        Ok(self.align_and_apply_gain(buf, n))
+        read_aligned_chunk(stdout, &mut self.pending_byte, self.gain, buf).await
     }
 
     async fn stop(mut self: Box<Self>) -> io::Result<Vec<u8>> {
@@ -357,14 +355,26 @@ impl AudioRecorderFactory for WaylandRecorderFactory {
 
         if devices.is_empty()
             && let Some(wpctl) = find_in_path("wpctl")
-            && let Ok(out) = std::process::Command::new(wpctl).arg("status").output()
-            && out.status.success()
         {
-            push_unique(
-                &mut seen,
-                &mut devices,
-                parse_wpctl_sources(&String::from_utf8_lossy(&out.stdout)),
-            );
+            let wpctl_out = std::process::Command::new(&wpctl)
+                .args(["status", "-n"])
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .or_else(|| {
+                    std::process::Command::new(&wpctl)
+                        .arg("status")
+                        .output()
+                        .ok()
+                        .filter(|o| o.status.success())
+                });
+            if let Some(out) = wpctl_out {
+                push_unique(
+                    &mut seen,
+                    &mut devices,
+                    parse_wpctl_sources(&String::from_utf8_lossy(&out.stdout)),
+                );
+            }
         }
 
         if let Some(arecord) = find_in_path("arecord")
@@ -459,13 +469,297 @@ plughw:CARD=USB,DEV=0
         let wpctl_out = "\
 Audio
  ├─ Sinks:
- │  *   48. Built-in Audio Analog Stereo        [vol: 0.70]
+ │  *   48. alsa_output.pci-0000_00_1f.3.analog-stereo [vol: 0.70]
  ├─ Sources:
- │  *   52. Built-in Audio Analog Stereo        [vol: 1.00]
- │      61. USB Condenser Microphone            [vol: 0.85]
+ │  *   52. alsa_input.pci-0000_00_1f.3.analog-stereo  [vol: 1.00]
+ │      61. alsa_input.usb-Blue_Microphones-00.mono-fallback [vol: 0.85 MUTED]
+ │      62. alsa_output.pci-0000_00_1f.3.analog-stereo.monitor [vol: 1.00]
  └─ Streams:
 Video
 ";
-        assert_eq!(parse_wpctl_sources(wpctl_out), vec!["52", "61"]);
+        assert_eq!(
+            parse_wpctl_sources(wpctl_out),
+            vec![
+                "alsa_input.pci-0000_00_1f.3.analog-stereo",
+                "alsa_input.usb-Blue_Microphones-00.mono-fallback",
+            ]
+        );
+
+        let wpctl_ascii = "\
+Audio
+ |- Sources:
+ |  *   52. alsa_input.pci-0000_00_1f.3.analog-stereo [vol: 1.00]
+ |      61. alsa_input.usb-Mic_One.mono
+ `- Streams:
+Video
+";
+        assert_eq!(
+            parse_wpctl_sources(wpctl_ascii),
+            vec![
+                "alsa_input.pci-0000_00_1f.3.analog-stereo",
+                "alsa_input.usb-Mic_One.mono",
+            ]
+        );
+    }
+
+    fn spawn_cat_recorder(gain: i32) -> (Box<SubprocessRecorder>, tokio::process::ChildStdin) {
+        let mut child = Command::new("cat")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn cat for recorder test");
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take();
+        let rec = Box::new(SubprocessRecorder {
+            backend: "cat-test".to_string(),
+            gain,
+            child,
+            stdout,
+            pending_byte: None,
+        });
+        (rec, stdin)
+    }
+
+    #[tokio::test]
+    async fn read_chunk_loops_across_one_byte_reads_instead_of_returning_false_eof() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut rec, mut stdin) = spawn_cat_recorder(2);
+
+        // Write 1 byte first, then the second byte shortly after.
+        stdin.write_all(&[0x00]).await.unwrap();
+        stdin.flush().await.unwrap();
+
+        let writer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            stdin.write_all(&[0x01]).await.unwrap();
+            stdin.flush().await.unwrap();
+            // Keep stdin open briefly so read_chunk sees data, not EOF.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            drop(stdin);
+        });
+
+        let mut buf = [0u8; 64];
+        let n = rec.read_chunk(&mut buf).await.unwrap();
+        assert_eq!(
+            n, 2,
+            "1-byte read must loop for next byte instead of returning Ok(0) EOF"
+        );
+        // Sample 0x0100 (256) * gain 2 = 0x0200 (512).
+        assert_eq!(&buf[..2], &[0x00, 0x02]);
+
+        let _ = rec.stop().await.unwrap();
+        writer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn read_chunk_preserves_alignment_with_odd_buffer_len_and_carry() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut rec, mut stdin) = spawn_cat_recorder(2);
+
+        // 4 samples = 8 bytes: 100, 200, 300, 400
+        let samples: [i16; 4] = [100, 200, 300, 400];
+        let mut raw = Vec::new();
+        for s in samples {
+            raw.extend_from_slice(&s.to_le_bytes());
+        }
+        // Write 3 bytes (creates carry), then remaining 5 bytes.
+        stdin.write_all(&raw[..3]).await.unwrap();
+        stdin.flush().await.unwrap();
+
+        let mut out = Vec::new();
+        // Odd buffer size 5 triggers the carry + full odd-len buffer case!
+        let mut odd_buf = [0u8; 5];
+        let n1 = rec.read_chunk(&mut odd_buf).await.unwrap();
+        assert_eq!(n1 % 2, 0, "returned chunk length must always be even");
+        assert_eq!(n1, 2);
+        out.extend_from_slice(&odd_buf[..n1]);
+
+        stdin.write_all(&raw[3..]).await.unwrap();
+        stdin.shutdown().await.unwrap();
+        drop(stdin);
+
+        loop {
+            let n = rec.read_chunk(&mut odd_buf).await.unwrap();
+            assert_eq!(n % 2, 0, "returned chunk length must always be even");
+            if n == 0 {
+                break;
+            }
+            out.extend_from_slice(&odd_buf[..n]);
+        }
+
+        let got: Vec<i16> = out
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| i16::from_le_bytes(*c))
+            .collect();
+        assert_eq!(got, vec![200, 400, 600, 800]);
+        let _ = rec.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn stop_combines_pending_carry_byte_with_drained_stdout_and_trims_odd_tail() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut rec, mut stdin) = spawn_cat_recorder(3);
+
+        // Write all 5 bytes atomically (<= PIPE_BUF) and close stdin so `cat` writes
+        // all 5 bytes to the stdout pipe before exiting.
+        let s0 = 100i16.to_le_bytes();
+        let s1 = 200i16.to_le_bytes();
+        stdin
+            .write_all(&[s0[0], s0[1], s1[0], s1[1], 0xAA])
+            .await
+            .unwrap();
+        stdin.shutdown().await.unwrap();
+        drop(stdin);
+
+        // Read with a 3-byte buffer so read_chunk gets [s0[0], s0[1], s1[0]], returns 2 bytes,
+        // and leaves s1[0] in pending_byte while [s1[1], 0xAA] remain buffered in stdout.
+        let mut buf = [0u8; 3];
+        let n = rec.read_chunk(&mut buf).await.unwrap();
+        assert_eq!(n, 2);
+        assert_eq!(i16::from_le_bytes([buf[0], buf[1]]), 300);
+        assert_eq!(rec.pending_byte, Some(s1[0]));
+
+        let rem = rec.stop().await.unwrap();
+        assert_eq!(
+            rem.len(),
+            2,
+            "must combine carried byte + s1[1] and drop odd tail"
+        );
+        assert_eq!(i16::from_le_bytes([rem[0], rem[1]]), 600);
+    }
+
+    #[tokio::test]
+    async fn read_chunk_returns_eof_after_lone_trailing_byte() {
+        use tokio::io::AsyncWriteExt;
+
+        let (mut rec, mut stdin) = spawn_cat_recorder(2);
+        stdin.write_all(&[0x42]).await.unwrap();
+        stdin.shutdown().await.unwrap();
+        drop(stdin);
+
+        let mut buf = [0u8; 64];
+        let n = rec.read_chunk(&mut buf).await.unwrap();
+        assert_eq!(n, 0, "true pipe EOF after lone byte must return Ok(0)");
+        let rem = rec.stop().await.unwrap();
+        assert!(rem.is_empty());
+    }
+
+    #[tokio::test]
+    async fn read_aligned_chunk_handles_arbitrary_odd_splits_min_buf_and_cancel_safety() {
+        use std::collections::VecDeque;
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Waker};
+        use tokio::io::ReadBuf;
+
+        struct ChunkedReader {
+            chunks: VecDeque<Vec<u8>>,
+            pend_on_empty: bool,
+        }
+
+        impl AsyncRead for ChunkedReader {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                _cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<io::Result<()>> {
+                let Some(mut front) = self.chunks.pop_front() else {
+                    return if self.pend_on_empty {
+                        Poll::Pending
+                    } else {
+                        Poll::Ready(Ok(()))
+                    };
+                };
+                let take = front.len().min(buf.remaining());
+                buf.put_slice(&front[..take]);
+                if take < front.len() {
+                    self.chunks.push_front(front.split_off(take));
+                }
+                Poll::Ready(Ok(()))
+            }
+        }
+
+        // 5 samples including extremes to verify gain clamping across split sample bytes:
+        let samples: [i16; 5] = [100, 20000, -20000, 300, -400];
+        let mut raw = Vec::new();
+        for s in samples {
+            raw.extend_from_slice(&s.to_le_bytes());
+        }
+
+        // Split 10 bytes into awkward chunks: [1, 1, 3, 1, 1, 3]
+        let mut reader = ChunkedReader {
+            chunks: VecDeque::from(vec![
+                raw[0..1].to_vec(),
+                raw[1..2].to_vec(),
+                raw[2..5].to_vec(),
+                raw[5..6].to_vec(),
+                raw[6..7].to_vec(),
+                raw[7..10].to_vec(),
+            ]),
+            pend_on_empty: false,
+        };
+        let mut pending = None;
+        let mut out = Vec::new();
+        // Minimum 2-byte buffer and odd 5-byte buffer interleaved
+        let mut use_odd = false;
+        loop {
+            let n = if use_odd {
+                let mut buf = [0u8; 5];
+                let n = read_aligned_chunk(&mut reader, &mut pending, 4, &mut buf)
+                    .await
+                    .unwrap();
+                assert_eq!(n % 2, 0);
+                out.extend_from_slice(&buf[..n]);
+                n
+            } else {
+                let mut buf = [0u8; 2];
+                let n = read_aligned_chunk(&mut reader, &mut pending, 4, &mut buf)
+                    .await
+                    .unwrap();
+                assert_eq!(n % 2, 0);
+                out.extend_from_slice(&buf[..n]);
+                n
+            };
+            use_odd = !use_odd;
+            if n == 0 {
+                break;
+            }
+        }
+
+        let got: Vec<i16> = out
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| i16::from_le_bytes(*c))
+            .collect();
+        assert_eq!(got, vec![400, i16::MAX, i16::MIN, 1200, -1600]);
+        assert_eq!(pending, None);
+
+        // Verify cancel safety: dropping an in-flight read_aligned_chunk preserves `pending_byte`.
+        let mut pending_reader = ChunkedReader {
+            chunks: VecDeque::new(),
+            pend_on_empty: true,
+        };
+        let mut pending_carry = Some(0x7Bu8);
+        let mut buf = [0u8; 8];
+        {
+            let fut = read_aligned_chunk(&mut pending_reader, &mut pending_carry, 2, &mut buf);
+            let mut fut = std::pin::pin!(fut);
+            let waker = Waker::noop();
+            let mut cx = Context::from_waker(waker);
+            assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+        }
+        assert_eq!(
+            pending_carry,
+            Some(0x7B),
+            "cancelling read_aligned_chunk while awaiting next read must preserve pending_byte"
+        );
     }
 }

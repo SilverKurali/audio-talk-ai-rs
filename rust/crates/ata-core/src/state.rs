@@ -1,9 +1,12 @@
 use std::collections::VecDeque;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use rand::RngCore;
+use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{broadcast, watch};
 
@@ -118,19 +121,54 @@ fn load_persisted_stats(path: &Path) -> VoiceStats {
     }
 }
 
-fn save_persisted_stats(path: &Path, stats: VoiceStats) {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        let _ = fs::create_dir_all(parent);
+fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    if !parent.as_os_str().is_empty() {
+        fs::create_dir_all(parent)?;
     }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("stats.json");
+    let (tmp_path, mut file) = loop {
+        let mut rnd = [0u8; 8];
+        OsRng.fill_bytes(&mut rnd);
+        let suffix = u64::from_le_bytes(rnd);
+        let candidate = parent.join(format!(
+            ".{file_name}.tmp.{}.{suffix:016x}",
+            std::process::id()
+        ));
+        match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&candidate)
+        {
+            Ok(f) => break (candidate, f),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    };
+    let write_res = (|| -> Result<(), std::io::Error> {
+        file.write_all(bytes)?;
+        file.flush()?;
+        drop(file);
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
+fn save_persisted_stats(path: &Path, stats: VoiceStats) {
     let ps = PersistedStats {
         sessions: stats.sessions,
         chars: stats.chars,
         audio_duration_ms: stats.audio_duration_ms,
     };
     if let Ok(json) = serde_json::to_string_pretty(&ps) {
-        let _ = fs::write(path, json);
+        let _ = write_file_atomic(path, json.as_bytes());
     }
 }
 
@@ -307,5 +345,90 @@ mod tests {
         updated.voice.push_to_talk = "F10".to_string();
         state.publish_config(updated);
         assert_eq!(state.current_config().voice.push_to_talk, "F10");
+    }
+
+    #[test]
+    fn concurrent_stats_writes_are_atomic_and_leave_no_temp_files() {
+        let dir = tempdir().unwrap();
+        let stats_path = dir.path().join("stats.json");
+        let state = AppState::new(Config::default(), stats_path.clone());
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let st = state.clone();
+            handles.push(std::thread::spawn(move || {
+                for _ in 0..20 {
+                    st.record_transcription_stats("测试", Duration::from_millis(500));
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&stats_path).unwrap()).unwrap();
+        assert!(raw["sessions"].as_u64().unwrap() >= 1);
+        assert!(raw["sessions"].as_u64().unwrap() <= 160);
+        assert_eq!(state.stats_rx().borrow().sessions, 160);
+        assert_eq!(state.stats_rx().borrow().chars, 320);
+
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+    }
+
+    #[test]
+    fn save_persisted_stats_uses_atomic_rename_and_cleans_up_temp_on_error() {
+        use std::os::unix::fs::MetadataExt;
+
+        let dir = tempdir().unwrap();
+        let stats_path = dir.path().join("stats.json");
+        save_persisted_stats(
+            &stats_path,
+            VoiceStats {
+                sessions: 1,
+                chars: 2,
+                audio_duration_ms: 300,
+                ..Default::default()
+            },
+        );
+        // Keep an open handle to the first file so the filesystem cannot reuse its inode immediately.
+        let _pinned = std::fs::File::open(&stats_path).unwrap();
+        let ino1 = std::fs::metadata(&stats_path).unwrap().ino();
+
+        save_persisted_stats(
+            &stats_path,
+            VoiceStats {
+                sessions: 2,
+                chars: 5,
+                audio_duration_ms: 900,
+                ..Default::default()
+            },
+        );
+        let ino2 = std::fs::metadata(&stats_path).unwrap().ino();
+        assert_ne!(ino1, ino2, "atomic rename should replace stats.json inode");
+
+        let target_as_dir = dir.path().join("stats_dir.json");
+        std::fs::create_dir(&target_as_dir).unwrap();
+        save_persisted_stats(
+            &target_as_dir,
+            VoiceStats {
+                sessions: 1,
+                chars: 2,
+                audio_duration_ms: 300,
+                ..Default::default()
+            },
+        );
+
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
     }
 }

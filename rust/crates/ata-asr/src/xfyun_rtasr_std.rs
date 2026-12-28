@@ -11,7 +11,7 @@ use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info};
 
-use crate::util::{CompletionLatch, WsStream, connect_ws_with_headers};
+use crate::util::{BackgroundTask, CompletionLatch, WsStream, connect_ws_with_headers};
 use crate::xfyun_common::{
     WsItem, XFYUN_FRAME_SIZE, attenuate_pcm_for_xfyun, concat_ws_words, encode_query_params,
     sign_md5_hmac_sha1,
@@ -102,6 +102,7 @@ pub fn create(
         last_text: Arc::new(Mutex::new(String::new())),
         results_tx,
         latch: CompletionLatch::new(),
+        bg_task: BackgroundTask::new(),
     }))
 }
 
@@ -115,6 +116,7 @@ struct XfyunRtasrStdClient {
     last_text: Arc<Mutex<String>>,
     results_tx: broadcast::Sender<AsrResult>,
     latch: CompletionLatch,
+    bg_task: BackgroundTask,
 }
 
 #[derive(Deserialize)]
@@ -190,7 +192,7 @@ impl AsrClient for XfyunRtasrStdClient {
         let results_tx = self.results_tx.clone();
         let latch = self.latch.clone();
 
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             while let Some(msg_res) = stream.next().await {
                 let msg = match msg_res {
                     Ok(m) => m,
@@ -244,6 +246,7 @@ impl AsrClient for XfyunRtasrStdClient {
             }
             latch.mark_done();
         });
+        self.bg_task.set(handle);
 
         Ok(())
     }
@@ -281,6 +284,7 @@ impl AsrClient for XfyunRtasrStdClient {
     }
 
     async fn close(&self) -> Result<(), AsrError> {
+        self.bg_task.abort();
         if let Some(mut sink) = self.sink.lock().await.take() {
             let _ = sink.send(Message::Close(None)).await;
             let _ = sink.close().await;

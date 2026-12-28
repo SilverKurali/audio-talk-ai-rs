@@ -14,7 +14,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info};
 
 use crate::util::{
-    CompletionLatch, WsStream, connect_ws_with_headers, normalize_lang, resample_16k_to_24k_s16le,
+    BackgroundTask, CompletionLatch, WsStream, connect_ws_with_headers, normalize_lang,
+    resample_16k_to_24k_s16le,
 };
 
 const DEFAULT_URL: &str = "wss://api.openai.com/v1/realtime";
@@ -78,6 +79,7 @@ pub fn create(
         last_text: Arc::new(Mutex::new(String::new())),
         results_tx,
         latch: CompletionLatch::new(),
+        bg_task: BackgroundTask::new(),
     }))
 }
 
@@ -90,6 +92,7 @@ struct OpenAiRealtimeClient {
     last_text: Arc<Mutex<String>>,
     results_tx: broadcast::Sender<AsrResult>,
     latch: CompletionLatch,
+    bg_task: BackgroundTask,
 }
 
 #[derive(Deserialize)]
@@ -152,7 +155,7 @@ impl AsrClient for OpenAiRealtimeClient {
         let results_tx = self.results_tx.clone();
         let latch = self.latch.clone();
 
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             while let Some(msg_res) = stream.next().await {
                 let msg = match msg_res {
                     Ok(m) => m,
@@ -215,6 +218,7 @@ impl AsrClient for OpenAiRealtimeClient {
             }
             latch.mark_done();
         });
+        self.bg_task.set(handle);
 
         Ok(())
     }
@@ -260,6 +264,7 @@ impl AsrClient for OpenAiRealtimeClient {
     }
 
     async fn close(&self) -> Result<(), AsrError> {
+        self.bg_task.abort();
         let mut guard = self.sink.lock().await;
         if let Some(mut sink) = guard.take() {
             let _ = sink.send(Message::Close(None)).await;
@@ -267,5 +272,58 @@ impl AsrClient for OpenAiRealtimeClient {
         }
         self.latch.mark_done();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn close_aborts_ws_reader_task_even_when_peer_holds_open() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let _server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(sock).await.unwrap();
+            // Consume initial session.update, then hold connection open without closing
+            let _ = ws.next().await;
+            std::future::pending::<()>().await;
+        });
+
+        let (results_tx, _) = broadcast::channel(64);
+        let client = OpenAiRealtimeClient {
+            common: AsrCommon::default(),
+            api_key: "sk-test".to_string(),
+            model: "gpt-4o-mini-transcribe".to_string(),
+            base_url: format!("ws://{addr}/v1/realtime"),
+            sink: AsyncMutex::new(None),
+            last_text: Arc::new(Mutex::new(String::new())),
+            results_tx,
+            latch: CompletionLatch::new(),
+            bg_task: BackgroundTask::new(),
+        };
+
+        client.connect().await.unwrap();
+        // Background reader task holds a clone of `last_text`
+        assert_eq!(Arc::strong_count(&client.last_text), 2);
+
+        client.close().await.unwrap();
+        for _ in 0..40 {
+            if Arc::strong_count(&client.last_text) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            Arc::strong_count(&client.last_text),
+            1,
+            "close() must abort WS reader task so its Arc clones are dropped immediately"
+        );
     }
 }

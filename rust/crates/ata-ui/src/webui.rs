@@ -74,34 +74,38 @@ pub fn build_webui_router(ctx: WebUiContext) -> Router {
         .with_state(state)
 }
 
+pub fn spawn_history_recorder(
+    state: Arc<AppState>,
+    history: Arc<HistoryStore>,
+    shutdown: CancellationToken,
+) -> tokio::task::JoinHandle<()> {
+    let mut rx = state.transcription_rx();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                res = rx.recv() => match res {
+                    Ok(evt) => {
+                        if !evt.text.trim().is_empty() {
+                            history.add(evt.text, evt.provider, evt.duration_secs, None);
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                        warn!(skipped, "history subscriber lagged behind transcription events");
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        }
+    })
+}
+
 pub fn spawn_webui_server(
     ctx: WebUiContext,
     port: u16,
     shutdown: CancellationToken,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut rx = ctx.state.transcription_rx();
-        let history = Arc::clone(&ctx.history);
-        let sub_shutdown = shutdown.clone();
-        let history_task = tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = sub_shutdown.cancelled() => break,
-                    res = rx.recv() => match res {
-                        Ok(evt) => {
-                            if !evt.text.trim().is_empty() {
-                                history.add(evt.text, evt.provider, evt.duration_secs, None);
-                            }
-                        }
-                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
-                            warn!(skipped, "history subscriber lagged behind transcription events");
-                        }
-                        Err(broadcast::error::RecvError::Closed) => break,
-                    }
-                }
-            }
-        });
-
         let bind_addr = format!("127.0.0.1:{port}");
         let listener = match tokio::net::TcpListener::bind(&bind_addr).await {
             Ok(l) => l,
@@ -109,7 +113,6 @@ pub fn spawn_webui_server(
                 error!(addr = %bind_addr, error = %err, "failed to bind WebUI server");
                 ctx.state
                     .push_log(format!("WebUI 启动失败 ({bind_addr}): {err}"));
-                let _ = history_task.await;
                 return;
             }
         };
@@ -124,7 +127,6 @@ pub fn spawn_webui_server(
         {
             error!(error = %err, "WebUI server exited with error");
         }
-        let _ = history_task.await;
     })
 }
 
@@ -734,5 +736,104 @@ mod tests {
             .to_str()
             .unwrap();
         assert!(ct.contains("text/html"), "got {ct}");
+    }
+
+    #[tokio::test]
+    async fn index_html_excludes_macos_option_command_preset() {
+        let dir = tempdir().unwrap();
+        let ctx = make_test_ctx(&dir, Config::default());
+        let app = build_webui_router(ctx);
+
+        let resp = app
+            .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = String::from_utf8(
+            to_bytes(resp.into_body(), 256 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(body.contains("Alt+Super"), "expected Linux Alt+Super preset");
+        assert!(
+            !body.contains("Option+Command"),
+            "macOS Option+Command preset should be removed"
+        );
+        assert!(
+            !body.contains("(macOS)"),
+            "macOS label should be removed from index.html"
+        );
+    }
+
+    #[tokio::test]
+    async fn spawn_history_recorder_persists_without_webui_and_webui_does_not_duplicate() {
+        let dir = tempdir().unwrap();
+        let ctx = make_test_ctx(&dir, Config::default());
+        let shutdown = CancellationToken::new();
+
+        // 1. Recorder alone (WebUI disabled) persists non-empty transcriptions and skips blank ones.
+        let rec_task = spawn_history_recorder(
+            Arc::clone(&ctx.state),
+            Arc::clone(&ctx.history),
+            shutdown.clone(),
+        );
+        ctx.state.emit_transcription(ata_core::TranscriptionEvent {
+            text: "   ".to_string(),
+            provider: "doubao".to_string(),
+            duration_secs: 0.5,
+        });
+        ctx.state.emit_transcription(ata_core::TranscriptionEvent {
+            text: "离线历史记录".to_string(),
+            provider: "doubao".to_string(),
+            duration_secs: 1.5,
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while ctx.history.list(0, 10).1 < 1 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("history recorder did not record first event");
+        assert_eq!(ctx.history.list(0, 10).1, 1);
+
+        // Persisted to disk even without WebUI running.
+        let reloaded = HistoryStore::new(dir.path());
+        let (items, total) = reloaded.list(0, 10);
+        assert_eq!(total, 1);
+        assert_eq!(items[0].text, "离线历史记录");
+
+        // 2. Starting WebUI alongside recorder must NOT duplicate entries.
+        let web_task = spawn_webui_server(ctx.clone(), 0, shutdown.clone());
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        ctx.state.emit_transcription(ata_core::TranscriptionEvent {
+            text: "开启WebUI后的记录".to_string(),
+            provider: "openai-whisper".to_string(),
+            duration_secs: 2.0,
+        });
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            while ctx.history.list(0, 10).1 < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("history recorder did not record second event");
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        assert_eq!(
+            ctx.history.list(0, 10).1,
+            2,
+            "spawn_webui_server must not duplicate transcription history"
+        );
+
+        shutdown.cancel();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            let _ = rec_task.await;
+            let _ = web_task.await;
+        })
+        .await
+        .expect("tasks did not shut down cleanly");
     }
 }

@@ -4,6 +4,8 @@ use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use rand::RngCore;
+use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -16,6 +18,8 @@ use crate::crypto::{
 pub enum ConfigError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("invalid utf-8 in config: {0}")]
+    InvalidUtf8(#[from] std::str::Utf8Error),
     #[error("toml parse error: {0}")]
     TomlDe(#[from] toml::de::Error),
     #[error("toml serialize error: {0}")]
@@ -81,7 +85,7 @@ impl Default for VoiceConfig {
             auto_submit: true,
             app_key: String::new(),
             access_key: String::new(),
-            resource_id: default_resource_id(),
+            resource_id: String::new(),
             hotwords: Vec::new(),
         }
     }
@@ -485,22 +489,19 @@ pub fn load_config(path: Option<&Path>, key_path: Option<&Path>) -> Result<Confi
     Ok(cfg)
 }
 
-fn write_file_0600(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(bytes)?;
-    file.flush()?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    Ok(())
+fn unique_tmp_path(path: &Path) -> PathBuf {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.toml");
+    let mut rnd = [0u8; 8];
+    OsRng.fill_bytes(&mut rnd);
+    let suffix = u64::from_le_bytes(rnd);
+    parent.join(format!(
+        ".{file_name}.tmp.{}.{suffix:016x}",
+        std::process::id()
+    ))
 }
 
 fn write_file_0600_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
@@ -508,14 +509,31 @@ fn write_file_0600_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Erro
     if !parent.as_os_str().is_empty() {
         fs::create_dir_all(parent)?;
     }
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("config.toml");
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{}", std::process::id()));
-    write_file_0600(&tmp_path, bytes)?;
-    fs::rename(&tmp_path, path)?;
-    Ok(())
+    let (tmp_path, mut file) = loop {
+        let candidate = unique_tmp_path(path);
+        match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&candidate)
+        {
+            Ok(f) => break (candidate, f),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    };
+    let write_res = (|| -> Result<(), std::io::Error> {
+        file.write_all(bytes)?;
+        file.flush()?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        drop(file);
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
 }
 
 pub fn save_config(
@@ -545,8 +563,8 @@ pub fn migrate_plaintext_secrets(path: &Path, key_path: &Path) -> Result<bool, C
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(err) => return Err(ConfigError::Io(err)),
     };
-    let raw_str = String::from_utf8_lossy(&raw_bytes);
-    let raw_cfg: Config = toml::from_str(&raw_str)?;
+    let raw_str = std::str::from_utf8(&raw_bytes)?;
+    let raw_cfg: Config = toml::from_str(raw_str)?;
     if !has_plaintext_secrets(&raw_cfg) {
         return Ok(false);
     }
@@ -561,20 +579,22 @@ pub fn migrate_plaintext_secrets(path: &Path, key_path: &Path) -> Result<bool, C
     let mut live = raw_cfg;
     live.decrypt_secrets(&key)?;
 
-    // Encrypt a clone and prove round-trip decryption matches live plaintext.
+    // Encrypt, serialize to TOML, then deserialize and decrypt to prove serialized round-trip.
     let mut encrypted = live.clone();
     encrypted.encrypt_secrets(&key)?;
+    let encoded = toml::to_string_pretty(&encrypted)?;
 
-    let mut verified = encrypted.clone();
+    let mut verified: Config = toml::from_str(&encoded)?;
+    if has_plaintext_secrets(&verified) {
+        return Err(ConfigError::MigrationVerificationFailed);
+    }
     verified.decrypt_secrets(&key)?;
     if !secrets_equal(&live, &verified) {
         return Err(ConfigError::MigrationVerificationFailed);
     }
 
-    let encoded = toml::to_string_pretty(&encrypted)?;
-
     let backup_path = PathBuf::from(format!("{}.bak", path.display()));
-    write_file_0600(&backup_path, &raw_bytes)?;
+    write_file_0600_atomic(&backup_path, &raw_bytes)?;
     write_file_0600_atomic(path, encoded.as_bytes())?;
 
     Ok(true)
@@ -648,7 +668,146 @@ mod tests {
         assert!(providers[0].default);
         assert_eq!(providers[0].app_key, "legacy-app");
         assert_eq!(providers[0].access_key, "legacy-access");
+        assert_eq!(providers[0].resource_id, "volc.bigasr.sauc.duration");
         assert_eq!(cfg.default_asr_provider().as_deref(), Some("doubao"));
+    }
+
+    #[test]
+    fn default_config_and_omitted_voice_section_have_no_plaintext_secrets() {
+        assert!(!has_plaintext_secrets(&Config::default()));
+
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("key");
+        let key = load_or_create_key_at(&key_path).unwrap();
+
+        let enc_api_key = encrypt_string("sk-already-encrypted", &key).unwrap();
+        let raw_toml = format!(
+            r#"[[asr_providers]]
+name = "whisper"
+type = "openai-whisper"
+default = true
+api_key = "{enc_api_key}"
+"#
+        );
+        std::fs::write(&cfg_path, &raw_toml).unwrap();
+
+        let raw = load_config_raw(Some(&cfg_path)).unwrap();
+        assert!(!has_plaintext_secrets(&raw));
+        assert!(has_encrypted_secrets(&raw));
+
+        let migrated = migrate_plaintext_secrets(&cfg_path, &key_path).unwrap();
+        assert!(!migrated);
+        let bak_path = PathBuf::from(format!("{}.bak", cfg_path.display()));
+        assert!(!bak_path.exists());
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), raw_toml);
+    }
+
+    #[test]
+    fn migrate_rejects_invalid_utf8_without_modifying_file() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("key");
+
+        let invalid_bytes = b"[[asr_providers]]\nname = \"x\"\ntype = \"openai-whisper\"\napi_key = \"plain\"\n# bad bytes: \xff\xfe\n";
+        std::fs::write(&cfg_path, invalid_bytes).unwrap();
+
+        let res = migrate_plaintext_secrets(&cfg_path, &key_path);
+        assert!(res.is_err(), "invalid UTF-8 must abort migration");
+        assert_eq!(std::fs::read(&cfg_path).unwrap(), invalid_bytes);
+        let bak_path = PathBuf::from(format!("{}.bak", cfg_path.display()));
+        assert!(!bak_path.exists());
+    }
+
+    #[test]
+    fn migrate_verifies_serialized_toml_roundtrip_with_special_chars() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("key");
+
+        let raw_toml = r#"[[asr_providers]]
+name = "special"
+type = "openai-whisper"
+default = true
+api_key = "sk-\"quoted\"\nline2\\slash\t中文"
+custom_extra = "extra-secret-value"
+"#;
+        std::fs::write(&cfg_path, raw_toml).unwrap();
+
+        assert!(migrate_plaintext_secrets(&cfg_path, &key_path).unwrap());
+        let raw_after = load_config_raw(Some(&cfg_path)).unwrap();
+        assert!(!has_plaintext_secrets(&raw_after));
+        let loaded = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
+        assert_eq!(
+            loaded.asr_providers[0].api_key,
+            "sk-\"quoted\"\nline2\\slash\t中文"
+        );
+        assert_eq!(
+            loaded.asr_providers[0].get("custom_extra"),
+            "extra-secret-value"
+        );
+    }
+
+    #[test]
+    fn concurrent_save_config_has_no_temp_collisions_or_leftovers() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("key");
+        let _ = load_or_create_key_at(&key_path).unwrap();
+
+        let mut handles = Vec::new();
+        for t in 0..16 {
+            let cfg_path = cfg_path.clone();
+            let key_path = key_path.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..10 {
+                    let mut cfg = Config::default();
+                    cfg.asr_providers.push(AsrProviderConfig {
+                        name: format!("p-{t}-{i}"),
+                        provider_type: "openai-whisper".to_string(),
+                        default: true,
+                        api_key: format!("sk-{t}-{i}"),
+                        ..Default::default()
+                    });
+                    save_config(&cfg, Some(&cfg_path), Some(&key_path)).unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let loaded = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
+        assert_eq!(loaded.asr_providers.len(), 1);
+        assert!(loaded.asr_providers[0].api_key.starts_with("sk-"));
+        assert_eq!(
+            std::fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+    }
+
+    #[test]
+    fn write_file_0600_atomic_cleans_up_temp_file_on_rename_error() {
+        let dir = tempdir().unwrap();
+        let target_as_dir = dir.path().join("config.toml");
+        std::fs::create_dir(&target_as_dir).unwrap();
+
+        let err = write_file_0600_atomic(&target_as_dir, b"test = true\n");
+        assert!(err.is_err());
+
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
     }
 
     #[test]

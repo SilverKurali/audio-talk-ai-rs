@@ -1,3 +1,4 @@
+use std::sync::Mutex;
 use std::time::Duration;
 
 use ata_core::AsrError;
@@ -5,11 +6,14 @@ use rand::RngCore;
 use rand::rngs::OsRng;
 use tokio::net::TcpStream;
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 pub type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+pub const WS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn random_uuid_v4() -> String {
     let mut bytes = [0u8; 16];
@@ -40,7 +44,7 @@ impl CompletionLatch {
     }
 
     pub fn mark_done(&self) {
-        let _ = self.tx.send(true);
+        self.tx.send_replace(true);
     }
 
     pub async fn wait(&self) {
@@ -52,6 +56,55 @@ impl CompletionLatch {
 impl Default for CompletionLatch {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Tracks a single spawned background task (batch HTTP/poll or WebSocket reader)
+/// and ensures `abort()` (and `Drop`) immediately cancels any in-flight work.
+#[derive(Default)]
+pub struct BackgroundTask {
+    inner: Mutex<BackgroundTaskInner>,
+}
+
+#[derive(Default)]
+struct BackgroundTaskInner {
+    closed: bool,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl BackgroundTask {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.inner.lock().unwrap().closed
+    }
+
+    pub fn set(&self, handle: JoinHandle<()>) {
+        let mut guard = self.inner.lock().unwrap();
+        if let Some(prev) = guard.handle.take() {
+            prev.abort();
+        }
+        if guard.closed {
+            handle.abort();
+        } else {
+            guard.handle = Some(handle);
+        }
+    }
+
+    pub fn abort(&self) {
+        let mut guard = self.inner.lock().unwrap();
+        guard.closed = true;
+        if let Some(handle) = guard.handle.take() {
+            handle.abort();
+        }
+    }
+}
+
+impl Drop for BackgroundTask {
+    fn drop(&mut self) {
+        self.abort();
     }
 }
 
@@ -122,11 +175,7 @@ pub fn normalize_lang(lang: &str) -> String {
     if lower.starts_with("ja") {
         return "ja".to_string();
     }
-    if lower.len() >= 2 {
-        lower[..2].to_string()
-    } else {
-        lower
-    }
+    lower.chars().take(2).collect()
 }
 
 pub fn build_http_client(timeout: Duration) -> Result<reqwest::Client, AsrError> {
@@ -140,6 +189,14 @@ pub async fn connect_ws_with_headers(
     url: &str,
     headers: &[(&str, &str)],
 ) -> Result<WsStream, AsrError> {
+    connect_ws_with_headers_timeout(url, headers, WS_HANDSHAKE_TIMEOUT).await
+}
+
+pub async fn connect_ws_with_headers_timeout(
+    url: &str,
+    headers: &[(&str, &str)],
+    timeout: Duration,
+) -> Result<WsStream, AsrError> {
     let mut req = url
         .into_client_request()
         .map_err(|e| AsrError::Config(format!("invalid websocket url {url:?}: {e}")))?;
@@ -151,7 +208,15 @@ pub async fn connect_ws_with_headers(
         req.headers_mut().insert(hname, hval);
     }
 
-    match connect_async(req).await {
+    let connect_res = tokio::time::timeout(timeout, connect_async(req))
+        .await
+        .map_err(|_| {
+            AsrError::Timeout(format!(
+                "websocket handshake timed out after {timeout:?}"
+            ))
+        })?;
+
+    match connect_res {
         Ok((stream, _resp)) => Ok(stream),
         Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
             let status = resp.status();
@@ -217,5 +282,54 @@ mod tests {
         assert_eq!(first, 0);
         let second = i16::from_le_bytes([out[2], out[3]]);
         assert!((65..=67).contains(&second), "got {second}");
+    }
+
+    #[test]
+    fn normalize_lang_handles_multibyte_utf8_without_panicking() {
+        assert_eq!(normalize_lang("zh-CN"), "zh");
+        assert_eq!(normalize_lang("EN-us"), "en");
+        assert_eq!(normalize_lang("ja-JP"), "ja");
+        assert_eq!(normalize_lang("fr-FR"), "fr");
+        assert_eq!(normalize_lang("中文"), "中文");
+        assert_eq!(normalize_lang("한국어"), "한국");
+        assert_eq!(normalize_lang("a中"), "a中");
+        assert_eq!(normalize_lang("k"), "k");
+        assert_eq!(normalize_lang(""), "");
+    }
+
+    #[tokio::test]
+    async fn completion_latch_wait_after_mark_done_returns_immediately() {
+        let latch = CompletionLatch::new();
+        latch.mark_done();
+        tokio::time::timeout(Duration::from_millis(100), latch.wait())
+            .await
+            .expect("wait() after mark_done() with zero prior subscribers must not hang");
+    }
+
+    #[tokio::test]
+    async fn connect_ws_times_out_on_blackholed_endpoint() {
+        use tokio::net::TcpListener;
+
+        assert_eq!(WS_HANDSHAKE_TIMEOUT, Duration::from_secs(10));
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _blackhole = tokio::spawn(async move {
+            let (_sock, _) = listener.accept().await.unwrap();
+            std::future::pending::<()>().await;
+        });
+
+        let err = connect_ws_with_headers_timeout(
+            &format!("ws://{addr}/ws"),
+            &[],
+            Duration::from_millis(80),
+        )
+        .await
+        .expect_err("blackholed WS endpoint must time out");
+
+        assert!(
+            matches!(err, AsrError::Timeout(_)),
+            "expected AsrError::Timeout, got {err:?}"
+        );
     }
 }

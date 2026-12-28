@@ -190,6 +190,19 @@ fn emit_key_and_syn(file: &mut std::fs::File, code: u16, value: i32) -> Result<(
     emit_uinput_event(file, EV_SYN, SYN_REPORT, 0)
 }
 
+fn configure_uinput_capabilities(
+    mut apply_ioctl: impl FnMut(libc::c_ulong, libc::c_int) -> Result<(), String>,
+) -> Result<(), String> {
+    apply_ioctl(UI_SET_EVBIT, libc::c_int::from(EV_SYN))?;
+    apply_ioctl(UI_SET_EVBIT, libc::c_int::from(EV_KEY))?;
+    // Register standard keyboard keys 1..=120 (includes 1..=31 plus KEY_LEFTSHIFT=42 and KEY_INSERT=110)
+    // so systemd-udev input_id reliably classifies the virtual device as ID_INPUT_KEYBOARD=1 on Fedora GNOME.
+    for code in 1u16..=120 {
+        apply_ioctl(UI_SET_KEYBIT, libc::c_int::from(code))?;
+    }
+    Ok(())
+}
+
 fn simulate_paste_uinput_blocking() -> Result<(), String> {
     let mut file = OpenOptions::new()
         .write(true)
@@ -198,27 +211,19 @@ fn simulate_paste_uinput_blocking() -> Result<(), String> {
         .map_err(|e| format!("open {UINPUT_DEV}: {e}"))?;
     let fd = file.as_raw_fd();
 
+    configure_uinput_capabilities(|req, val| {
+        // SAFETY: Valid uinput file descriptor and kernel-defined ioctl request/value.
+        if unsafe { libc::ioctl(fd, req, val) } < 0 {
+            return Err(format!(
+                "uinput ioctl({req:#x}, {val}) failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    })?;
+
     // SAFETY: Valid uinput file descriptor and kernel-defined ioctl requests.
     unsafe {
-        if libc::ioctl(fd, UI_SET_EVBIT, libc::c_int::from(EV_KEY)) < 0 {
-            return Err(format!(
-                "UI_SET_EVBIT failed: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        if libc::ioctl(fd, UI_SET_KEYBIT, libc::c_int::from(KEY_LEFTSHIFT)) < 0 {
-            return Err(format!(
-                "UI_SET_KEYBIT(LEFTSHIFT) failed: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-        if libc::ioctl(fd, UI_SET_KEYBIT, libc::c_int::from(KEY_INSERT)) < 0 {
-            return Err(format!(
-                "UI_SET_KEYBIT(INSERT) failed: {}",
-                std::io::Error::last_os_error()
-            ));
-        }
-
         let mut setup = UinputSetup {
             id: InputId {
                 bustype: BUS_VIRTUAL,
@@ -287,5 +292,32 @@ mod tests {
             select_paste_strategy_for_desktop(false, false, true),
             PasteStrategy::Wtype
         );
+    }
+
+    #[test]
+    fn uinput_setup_registers_ev_syn_ev_key_and_standard_keyboard_range() {
+        let mut calls = Vec::new();
+        configure_uinput_capabilities(|req, val| {
+            calls.push((req, val));
+            Ok(())
+        })
+        .unwrap();
+
+        assert!(
+            calls.contains(&(UI_SET_EVBIT, libc::c_int::from(EV_SYN))),
+            "must register EV_SYN"
+        );
+        assert!(
+            calls.contains(&(UI_SET_EVBIT, libc::c_int::from(EV_KEY))),
+            "must register EV_KEY"
+        );
+        for code in 1u16..=120 {
+            assert!(
+                calls.contains(&(UI_SET_KEYBIT, libc::c_int::from(code))),
+                "missing standard keyboard keybit {code} for ID_INPUT_KEYBOARD=1"
+            );
+        }
+        assert!(calls.contains(&(UI_SET_KEYBIT, libc::c_int::from(KEY_LEFTSHIFT))));
+        assert!(calls.contains(&(UI_SET_KEYBIT, libc::c_int::from(KEY_INSERT))));
     }
 }

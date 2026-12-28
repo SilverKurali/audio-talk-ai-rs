@@ -10,7 +10,9 @@ use serde_json::json;
 use tokio::sync::broadcast;
 use tracing::{info, warn};
 
-use crate::util::{CompletionLatch, build_http_client, encode_wav_16k_mono_s16le};
+use crate::util::{
+    BackgroundTask, CompletionLatch, build_http_client, encode_wav_16k_mono_s16le,
+};
 use crate::xfyun_common::{
     beijing_iso8601_now, encode_query_params, hmac_sha256_base64, parse_lattice_result,
     query_escape_go, rfc1123_gmt_now, sha256_digest_header, sign_md5_hmac_sha1,
@@ -156,10 +158,12 @@ fn create_variant(
         api_secret,
         language,
         pd,
+        base_url_override: None,
         pcm_buf: Arc::new(Mutex::new(Vec::new())),
         last_text: Arc::new(Mutex::new(String::new())),
         results_tx,
         latch: CompletionLatch::new(),
+        bg_task: BackgroundTask::new(),
     }))
 }
 
@@ -171,10 +175,12 @@ struct XfyunLfasrClient {
     api_secret: String,
     language: String,
     pd: String,
+    base_url_override: Option<String>,
     pcm_buf: Arc<Mutex<Vec<u8>>>,
     last_text: Arc<Mutex<String>>,
     results_tx: broadcast::Sender<AsrResult>,
     latch: CompletionLatch,
+    bg_task: BackgroundTask,
 }
 
 #[async_trait]
@@ -185,6 +191,9 @@ impl AsrClient for XfyunLfasrClient {
     }
 
     async fn send_audio(&self, pcm: &[u8], is_last: bool) -> Result<(), AsrError> {
+        if self.bg_task.is_closed() {
+            return Err(AsrError::Closed);
+        }
         if !pcm.is_empty() {
             self.pcm_buf.lock().unwrap().extend_from_slice(pcm);
         }
@@ -201,12 +210,13 @@ impl AsrClient for XfyunLfasrClient {
             language: self.language.clone(),
             pd: self.pd.clone(),
             hotwords: self.common.hotwords.clone(),
+            base_url_override: self.base_url_override.clone(),
         };
         let last_text = self.last_text.clone();
         let results_tx = self.results_tx.clone();
         let latch = self.latch.clone();
 
-        tokio::spawn(async move {
+        let handle = tokio::spawn(async move {
             if all_pcm.is_empty() {
                 latch.mark_done();
                 return;
@@ -239,6 +249,7 @@ impl AsrClient for XfyunLfasrClient {
             }
             latch.mark_done();
         });
+        self.bg_task.set(handle);
 
         Ok(())
     }
@@ -257,6 +268,7 @@ impl AsrClient for XfyunLfasrClient {
     }
 
     async fn close(&self) -> Result<(), AsrError> {
+        self.bg_task.abort();
         self.latch.mark_done();
         Ok(())
     }
@@ -270,6 +282,7 @@ struct BatchCtx {
     language: String,
     pd: String,
     hotwords: Vec<String>,
+    base_url_override: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -345,8 +358,13 @@ async fn transcribe_standard(
     let ts = unix_secs_str();
     let signa = sign_md5_hmac_sha1(&ctx.app_id, &ts, &ctx.api_secret);
 
+    let base_url = ctx
+        .base_url_override
+        .as_deref()
+        .unwrap_or("https://raasr.xfyun.cn");
+
     let mut url = format!(
-        "https://raasr.xfyun.cn/v2/api/upload?duration={}&signa={}&fileName=audio.wav&fileSize={}&appId={}&ts={}&language={}&standardWav=1",
+        "{base_url}/v2/api/upload?duration={}&signa={}&fileName=audio.wav&fileSize={}&appId={}&ts={}&language={}&standardWav=1",
         duration_ms / 1000,
         query_escape_go(&signa),
         wav.len(),
@@ -393,7 +411,7 @@ async fn transcribe_standard(
         let ts = unix_secs_str();
         let signa = sign_md5_hmac_sha1(&ctx.app_id, &ts, &ctx.api_secret);
         let qurl = format!(
-            "https://raasr.xfyun.cn/v2/api/getResult?signa={}&orderId={}&appId={}&ts={}",
+            "{base_url}/v2/api/getResult?signa={}&orderId={}&appId={}&ts={}",
             query_escape_go(&signa),
             query_escape_go(&order_id),
             query_escape_go(&ctx.app_id),
@@ -780,5 +798,80 @@ mod tests {
         let lattice = r#"{"lattice":[{"json_1best":"{\"st\":{\"rt\":[{\"ws\":[{\"cw\":[{\"w\":\"极速\"}]}]}]}}"}]}"#;
         assert_eq!(parse_fast_result(lattice), "极速");
         assert_eq!(parse_fast_result("plain text result"), "plain text result");
+    }
+
+    #[tokio::test]
+    async fn close_aborts_polling_task_immediately() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let (upload_replied_tx, upload_replied_rx) = tokio::sync::oneshot::channel();
+        let _server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req_buf = [0u8; 4096];
+            let _ = sock.read(&mut req_buf).await;
+            let body = r#"{"code":"000000","content":{"orderId":"ord-123"}}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            sock.write_all(resp.as_bytes()).await.unwrap();
+            let _ = sock.shutdown().await;
+            let _ = upload_replied_tx.send(());
+        });
+
+        let (results_tx, _) = broadcast::channel(64);
+        let client = XfyunLfasrClient {
+            common: AsrCommon::default(),
+            variant: LfasrVariant::Standard,
+            app_id: "app".to_string(),
+            api_key: "key".to_string(),
+            api_secret: "secret".to_string(),
+            language: "cn".to_string(),
+            pd: String::new(),
+            base_url_override: Some(format!("http://{addr}")),
+            pcm_buf: Arc::new(Mutex::new(Vec::new())),
+            last_text: Arc::new(Mutex::new(String::new())),
+            results_tx,
+            latch: CompletionLatch::new(),
+            bg_task: BackgroundTask::new(),
+        };
+
+        client.connect().await.unwrap();
+        client.send_audio(&[1, 2, 3, 4], true).await.unwrap();
+
+        // Wait until upload finishes and background task enters the 3s/5-min poll loop
+        tokio::time::timeout(Duration::from_secs(2), upload_replied_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(
+            Arc::strong_count(&client.last_text),
+            2,
+            "polling task should still be alive before close()"
+        );
+
+        client.close().await.unwrap();
+        tokio::time::timeout(Duration::from_millis(200), client.wait_final())
+            .await
+            .unwrap()
+            .unwrap();
+
+        for _ in 0..40 {
+            if Arc::strong_count(&client.last_text) == 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert_eq!(
+            Arc::strong_count(&client.last_text),
+            1,
+            "close() must abort LFASR polling task so its Arc clones are dropped immediately"
+        );
     }
 }

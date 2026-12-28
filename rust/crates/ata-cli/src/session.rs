@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 const FRAME_INPUT: u8 = b'i';
 const FRAME_RESIZE: u8 = b'w';
-const FRAME_DETACH_ALL: u8 = b'D';
+pub(crate) const FRAME_DETACH_ALL: u8 = b'D';
 const MAX_FRAME_LEN: usize = 1 << 20;
 const MAX_HISTORY_BYTES: usize = 64 << 10;
 
@@ -260,12 +260,34 @@ pub fn terminate_pid(pid: i32) {
     }
 }
 
+pub const DEFAULT_INTERCEPT_B_DETACH: bool = false;
+
 struct ServerShared {
-    clients: Vec<UnixStream>,
+    next_client_id: u64,
+    clients: Vec<(u64, UnixStream)>,
     history: Vec<u8>,
 }
 
 impl ServerShared {
+    fn new() -> Self {
+        Self {
+            next_client_id: 1,
+            clients: Vec::new(),
+            history: Vec::new(),
+        }
+    }
+
+    fn add_client(&mut self, stream: UnixStream) -> u64 {
+        let id = self.next_client_id;
+        self.next_client_id = self.next_client_id.saturating_add(1);
+        self.clients.push((id, stream));
+        id
+    }
+
+    fn remove_client(&mut self, id: u64) {
+        self.clients.retain(|(cid, _)| *cid != id);
+    }
+
     fn append_history(&mut self, data: &[u8]) {
         self.history.extend_from_slice(data);
         if self.history.len() > MAX_HISTORY_BYTES {
@@ -275,30 +297,13 @@ impl ServerShared {
     }
 
     fn close_all(&mut self) {
-        for client in self.clients.drain(..) {
+        for (_, client) in self.clients.drain(..) {
             let _ = client.shutdown(std::net::Shutdown::Both);
         }
     }
 }
 
-pub fn run_server(sock: &Path, cmd_args: &[String]) -> io::Result<()> {
-    if cmd_args.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "session: no command specified",
-        ));
-    }
-    if let Some(parent) = sock.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-    }
-    let _ = fs::remove_file(sock);
-
-    let listener = UnixListener::bind(sock)?;
-    listener.set_nonblocking(true)?;
-
+fn open_pty_cloexec() -> io::Result<(OwnedFd, OwnedFd)> {
     let mut master_raw: libc::c_int = -1;
     let mut slave_raw: libc::c_int = -1;
     // SAFETY: valid out-pointers for `openpty`; null termios/winsize uses system defaults.
@@ -319,6 +324,55 @@ pub fn run_server(sock: &Path, cmd_args: &[String]) -> io::Result<()> {
     // SAFETY: `openpty` succeeded and returned newly allocated unique file descriptors.
     let slave_fd = unsafe { OwnedFd::from_raw_fd(slave_raw) };
 
+    for fd in [master_fd.as_raw_fd(), slave_fd.as_raw_fd()] {
+        // SAFETY: `fd` is an open file descriptor owned by this process; setting `FD_CLOEXEC`
+        // prevents leaking `master_fd` and the raw `slave_fd` across `exec`.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } == -1 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+
+    Ok((master_fd, slave_fd))
+}
+
+#[allow(dead_code)]
+pub fn run_server(sock: &Path, cmd_args: &[String]) -> io::Result<()> {
+    run_server_with_shutdown(sock, cmd_args, Arc::new(AtomicBool::new(false)))
+}
+
+pub fn run_server_with_shutdown(
+    sock: &Path,
+    cmd_args: &[String],
+    shutdown: Arc<AtomicBool>,
+) -> io::Result<()> {
+    let shared = Arc::new(Mutex::new(ServerShared::new()));
+    run_server_inner(sock, cmd_args, shutdown, shared)
+}
+
+fn run_server_inner(
+    sock: &Path,
+    cmd_args: &[String],
+    shutdown: Arc<AtomicBool>,
+    shared: Arc<Mutex<ServerShared>>,
+) -> io::Result<()> {
+    if cmd_args.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "session: no command specified",
+        ));
+    }
+    if let Some(parent) = sock.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+        let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    }
+    let _ = fs::remove_file(sock);
+
+    let listener = UnixListener::bind(sock)?;
+    listener.set_nonblocking(true)?;
+
+    let (master_fd, slave_fd) = open_pty_cloexec()?;
     let stdin_fd = slave_fd.try_clone()?;
     let stdout_fd = slave_fd.try_clone()?;
 
@@ -345,10 +399,6 @@ pub fn run_server(sock: &Path, cmd_args: &[String]) -> io::Result<()> {
     let mut child = cmd.spawn()?;
     let master_file = File::from(master_fd);
     let master_writer = Arc::new(Mutex::new(master_file.try_clone()?));
-    let shared = Arc::new(Mutex::new(ServerShared {
-        clients: Vec::new(),
-        history: Vec::new(),
-    }));
     let running = Arc::new(AtomicBool::new(true));
 
     // Thread reading PTY master output and broadcasting to all connected clients.
@@ -365,7 +415,9 @@ pub fn run_server(sock: &Path, cmd_args: &[String]) -> io::Result<()> {
                         let chunk = &buf[..n];
                         let mut guard = shared_b.lock().unwrap_or_else(|e| e.into_inner());
                         guard.append_history(chunk);
-                        guard.clients.retain_mut(|c| c.write_all(chunk).is_ok());
+                        guard
+                            .clients
+                            .retain_mut(|(_, c)| c.write_all(chunk).is_ok());
                     }
                 }
             }
@@ -375,27 +427,26 @@ pub fn run_server(sock: &Path, cmd_args: &[String]) -> io::Result<()> {
         });
     }
 
-    // Thread waiting for child exit.
-    {
-        let running_w = Arc::clone(&running);
-        thread::spawn(move || {
-            let _ = child.wait();
-            running_w.store(false, Ordering::SeqCst);
-        });
-    }
-
-    // Accept loop (non-blocking with short sleep so child exit terminates server promptly).
-    while running.load(Ordering::SeqCst) {
+    // Accept loop (non-blocking with short sleep so child exit or shutdown terminates promptly).
+    let mut child_exited = false;
+    while running.load(Ordering::SeqCst) && !shutdown.load(Ordering::SeqCst) {
+        if let Ok(Some(_)) = child.try_wait() {
+            child_exited = true;
+            running.store(false, Ordering::SeqCst);
+            break;
+        }
         match listener.accept() {
             Ok((mut stream, _)) => {
                 let _ = stream.set_nonblocking(false);
-                if let Ok(writer_clone) = stream.try_clone() {
+                let client_id = if let Ok(writer_clone) = stream.try_clone() {
                     let mut guard = shared.lock().unwrap_or_else(|e| e.into_inner());
                     if !guard.history.is_empty() {
                         let _ = stream.write_all(&guard.history);
                     }
-                    guard.clients.push(writer_clone);
-                }
+                    Some(guard.add_client(writer_clone))
+                } else {
+                    None
+                };
 
                 let master_w = Arc::clone(&master_writer);
                 let shared_c = Arc::clone(&shared);
@@ -438,6 +489,10 @@ pub fn run_server(sock: &Path, cmd_args: &[String]) -> io::Result<()> {
                             _ => {}
                         }
                     }
+                    if let Some(id) = client_id {
+                        let mut guard = shared_c.lock().unwrap_or_else(|e| e.into_inner());
+                        guard.remove_client(id);
+                    }
                     let _ = stream.shutdown(std::net::Shutdown::Both);
                 });
             }
@@ -445,6 +500,24 @@ pub fn run_server(sock: &Path, cmd_args: &[String]) -> io::Result<()> {
                 thread::sleep(Duration::from_millis(50));
             }
             Err(_) => break,
+        }
+    }
+
+    if !child_exited {
+        if shutdown.load(Ordering::SeqCst) {
+            terminate_pid(child.id() as i32);
+        }
+        let mut reaped = false;
+        for _ in 0..40 {
+            if let Ok(Some(_)) = child.try_wait() {
+                reaped = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(25));
+        }
+        if !reaped {
+            let _ = child.kill();
+            let _ = child.wait();
         }
     }
 
@@ -466,7 +539,7 @@ impl Drop for RawTermGuard {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
         let mut out = io::stdout();
-        let _ = out.write_all(b"\x1b[?25h\x1b[0m");
+        let _ = out.write_all(b"\x1b[?1049l\x1b[?25h\x1b[0m");
         let _ = out.flush();
     }
 }
@@ -551,8 +624,7 @@ pub fn attach(sock: &Path, intercept_b_detach: bool) -> io::Result<()> {
         let writer_i = Arc::clone(&writer);
         let done_i = Arc::clone(&done);
         let detached_i = Arc::clone(&detached);
-        let env_b = std::env::var("AUDIO_TALK_DETACH").as_deref() == Ok("1");
-        let allow_b = intercept_b_detach || env_b;
+        let allow_b = intercept_b_detach;
         thread::spawn(move || {
             let mut stdin = io::stdin();
             let mut buf = [0u8; 4096];
@@ -606,7 +678,7 @@ pub fn pick_and_attach() -> io::Result<()> {
         ));
     }
     if sessions.len() == 1 {
-        return attach(&sessions[0].sock, true);
+        return attach(&sessions[0].sock, DEFAULT_INTERCEPT_B_DETACH);
     }
 
     // Multiple sessions: try fzf if installed, otherwise attach to first.
@@ -623,7 +695,7 @@ pub fn pick_and_attach() -> io::Result<()> {
         .spawn();
 
     let Ok(mut child) = fzf_res else {
-        return attach(&sessions[0].sock, true);
+        return attach(&sessions[0].sock, DEFAULT_INTERCEPT_B_DETACH);
     };
     if let Some(mut stdin) = child.stdin.take() {
         for s in &sessions {
@@ -642,7 +714,7 @@ pub fn pick_and_attach() -> io::Result<()> {
     if sock_str.is_empty() {
         return Ok(());
     }
-    attach(Path::new(sock_str), true)
+    attach(Path::new(sock_str), DEFAULT_INTERCEPT_B_DETACH)
 }
 
 fn send_window_size(writer: &Arc<Mutex<UnixStream>>) {
@@ -657,7 +729,7 @@ fn send_window_size(writer: &Arc<Mutex<UnixStream>>) {
     }
 }
 
-fn read_frame(r: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
+pub(crate) fn read_frame(r: &mut impl Read) -> io::Result<(u8, Vec<u8>)> {
     let mut header = [0u8; 5];
     r.read_exact(&mut header)?;
     let len = u32::from_be_bytes([header[1], header[2], header[3], header[4]]) as usize;
@@ -685,11 +757,8 @@ fn write_frame(w: &mut impl Write, typ: u8, payload: &[u8]) -> io::Result<()> {
     w.flush()
 }
 
-fn detach_key_byte() -> u8 {
-    let key = std::env::var("D_DETACH")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "^]".to_string());
+fn detach_key_byte_from(raw: Option<&str>) -> u8 {
+    let key = raw.filter(|s| !s.is_empty()).unwrap_or("^]");
     let bytes = key.as_bytes();
     if bytes.len() >= 2 && bytes[0] == b'^' {
         if bytes[1] == b'?' {
@@ -702,8 +771,12 @@ fn detach_key_byte() -> u8 {
     }
 }
 
-fn is_detach_input(chunk: &[u8], allow_b: bool) -> bool {
-    let key = detach_key_byte();
+fn detach_key_byte() -> u8 {
+    let env_val = std::env::var("D_DETACH").ok();
+    detach_key_byte_from(env_val.as_deref())
+}
+
+fn is_detach_input_with_key(chunk: &[u8], key: u8, allow_b: bool) -> bool {
     if chunk.len() == 1 && chunk[0] == key {
         return true;
     }
@@ -712,6 +785,10 @@ fn is_detach_input(chunk: &[u8], allow_b: bool) -> bool {
     }
     // Kitty CSI-u Ctrl+] (\x1b[93;5u)
     chunk == b"\x1b[93;5u"
+}
+
+fn is_detach_input(chunk: &[u8], allow_b: bool) -> bool {
+    is_detach_input_with_key(chunk, detach_key_byte(), allow_b)
 }
 
 fn is_mouse_wheel_input(chunk: &[u8]) -> bool {
@@ -772,5 +849,195 @@ mod tests {
         // Stale socket and metadata were cleaned up
         assert!(!stale_sock.exists());
         assert!(!meta_path(&stale_sock).exists());
+    }
+
+    #[test]
+    fn open_pty_cloexec_sets_cloexec_on_both_fds() {
+        let (master, slave) = open_pty_cloexec().unwrap();
+        for fd in [master.as_raw_fd(), slave.as_raw_fd()] {
+            // SAFETY: querying F_GETFD on a valid open fd owned by this test.
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            assert_ne!(flags, -1);
+            assert_ne!(
+                flags & libc::FD_CLOEXEC,
+                0,
+                "expected FD_CLOEXEC set on pty fd {fd}"
+            );
+        }
+    }
+
+    #[test]
+    fn run_server_does_not_leak_pty_master_fd_into_child() {
+        let dir = tempdir().unwrap();
+        let sock = dir.path().join("cloexec-test.sock");
+        let dump_file = dir.path().join("child_fds.txt");
+        let args = vec![
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            format!("ls -l /proc/self/fd > '{}'", dump_file.display()),
+        ];
+
+        run_server(&sock, &args).unwrap();
+
+        let dump = fs::read_to_string(&dump_file).expect("child should have written fd list");
+        assert!(
+            !dump.contains("/dev/ptmx"),
+            "PTY master fd (/dev/ptmx) leaked into child process:\n{dump}"
+        );
+        // Only stdio fds (0, 2) should reference /dev/pts/*; no extra raw slave_fd should leak.
+        for line in dump.lines() {
+            if line.contains("/dev/pts/") {
+                assert!(
+                    line.contains(" 0 -> ") || line.contains(" 1 -> ") || line.contains(" 2 -> "),
+                    "extra PTY slave fd leaked into child:\n{dump}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn run_server_shutdown_terminates_child_and_removes_disconnected_clients() {
+        let dir = tempdir().unwrap();
+        let sock = dir.path().join("lifecycle-test.sock");
+        let pid_file = dir.path().join("child.pid");
+        let shutdown = Arc::new(AtomicBool::new(false));
+        let shared = Arc::new(Mutex::new(ServerShared::new()));
+
+        let args = vec![
+            "/bin/sh".to_string(),
+            "-c".to_string(),
+            format!("echo $$ > '{}'; exec sleep 30", pid_file.display()),
+        ];
+
+        let sock_t = sock.clone();
+        let shutdown_t = Arc::clone(&shutdown);
+        let shared_t = Arc::clone(&shared);
+        let server_handle =
+            thread::spawn(move || run_server_inner(&sock_t, &args, shutdown_t, shared_t));
+
+        // Wait for socket and child pid file to be ready.
+        for _ in 0..100 {
+            if is_socket(&sock) && pid_file.exists() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(is_socket(&sock), "server socket did not appear");
+        let child_pid: i32 = fs::read_to_string(&pid_file)
+            .expect("child pid file missing")
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(process_alive(child_pid));
+
+        // Simulate multiple reachability probes connecting and disconnecting while PTY output is silent.
+        for _ in 0..4 {
+            let probe = UnixStream::connect(&sock).unwrap();
+            drop(probe);
+        }
+
+        // Disconnected clients must be accepted and then removed promptly without waiting for a PTY write.
+        let mut drained = false;
+        for _ in 0..50 {
+            let guard = shared.lock().unwrap();
+            if guard.next_client_id >= 5 && guard.clients.is_empty() {
+                drained = true;
+                break;
+            }
+            drop(guard);
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            drained,
+            "disconnected probe clients were not accepted and removed from ServerShared::clients"
+        );
+
+        // Connect a live client and verify detach_session closes it without stopping the server/child.
+        let mut live = UnixStream::connect(&sock).unwrap();
+        live.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        for _ in 0..50 {
+            if !shared.lock().unwrap().clients.is_empty() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(shared.lock().unwrap().clients.len(), 1);
+        detach_session(&sock).unwrap();
+        let mut buf = [0u8; 16];
+        let n = live.read(&mut buf).unwrap_or(0);
+        assert_eq!(n, 0, "expected client EOF after FRAME_DETACH_ALL");
+        assert!(
+            process_alive(child_pid),
+            "detach_session must keep PTY child alive"
+        );
+
+        // Shutting down server terminates child and exits cleanly.
+        shutdown.store(true, Ordering::SeqCst);
+        server_handle.join().unwrap().unwrap();
+        assert!(
+            !process_alive(child_pid),
+            "child process should be terminated on server shutdown"
+        );
+    }
+
+    #[test]
+    fn server_shared_monotonic_ids_and_targeted_removal() {
+        let mut shared = ServerShared::new();
+        let (s1, _p1) = UnixStream::pair().unwrap();
+        let (s2, _p2) = UnixStream::pair().unwrap();
+        let id1 = shared.add_client(s1);
+        let id2 = shared.add_client(s2);
+        assert_eq!(id1, 1);
+        assert_eq!(id2, 2);
+        assert_eq!(shared.clients.len(), 2);
+
+        shared.remove_client(id1);
+        assert_eq!(shared.clients.len(), 1);
+        assert_eq!(shared.clients[0].0, id2);
+    }
+
+    #[test]
+    fn detach_input_does_not_steal_raw_b_by_default_but_keeps_ctrl_bracket_d_detach_and_csi_u() {
+        const { assert!(!DEFAULT_INTERCEPT_B_DETACH) };
+        let default_key = detach_key_byte_from(None);
+        assert_eq!(default_key, 0x1d); // Ctrl+]
+
+        // Raw 'b' must NOT detach when allow_b is false (default for --d / --di).
+        assert!(!is_detach_input_with_key(
+            b"b",
+            default_key,
+            DEFAULT_INTERCEPT_B_DETACH
+        ));
+        assert!(!is_detach_input_with_key(
+            b"bar",
+            default_key,
+            DEFAULT_INTERCEPT_B_DETACH
+        ));
+
+        // Ctrl+] and Kitty CSI-u Ctrl+] still detach.
+        assert!(is_detach_input_with_key(
+            &[0x1d],
+            default_key,
+            DEFAULT_INTERCEPT_B_DETACH
+        ));
+        assert!(is_detach_input_with_key(
+            b"\x1b[93;5u",
+            default_key,
+            DEFAULT_INTERCEPT_B_DETACH
+        ));
+
+        // Custom D_DETACH (e.g. ^a -> 0x01) still detaches.
+        let custom_key = detach_key_byte_from(Some("^a"));
+        assert_eq!(custom_key, 0x01);
+        assert!(is_detach_input_with_key(
+            &[0x01],
+            custom_key,
+            DEFAULT_INTERCEPT_B_DETACH
+        ));
+        assert!(!is_detach_input_with_key(
+            b"b",
+            custom_key,
+            DEFAULT_INTERCEPT_B_DETACH
+        ));
     }
 }

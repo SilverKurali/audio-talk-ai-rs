@@ -8,6 +8,7 @@ use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,13 +18,17 @@ use ata_core::{
     find_config, key_file_path, load_config, migrate_plaintext_secrets, parse_hotkeys, state_dir,
     stats_file_path,
 };
-use ata_ui::{HistoryStore, TuiExitReason, WebUiContext, run_tui, spawn_webui_server};
+use ata_ui::{
+    HistoryStore, TuiExitReason, WebUiContext, run_tui_with_shutdown, spawn_history_recorder,
+    spawn_webui_server,
+};
 use ata_wayland::{
     EvdevHotkeyBackend, WaylandOutputDispatcher, WaylandRecorderFactory, run_doctor,
     spawn_overlay_task,
 };
 use clap::Parser;
-use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::event::{AccessKind, AccessMode};
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -168,7 +173,7 @@ async fn main() -> ExitCode {
 
     // Handle internal PTY server daemon first.
     if let Some(sock) = cli.server {
-        return run_server_mode(&sock);
+        return run_server_mode(&sock).await;
     }
 
     // Handle session management and install commands before single-instance lock.
@@ -320,12 +325,19 @@ async fn main() -> ExitCode {
     // Wayland wlr-layer-shell overlay (degrades cleanly on GNOME Mutter).
     let overlay_task = spawn_overlay_task(Arc::clone(&app_state), shutdown.clone());
 
-    // History store & embedded Axum WebUI server.
+    // History store & unconditional transcription recorder (regardless of WebUI enabled state).
     let history = Arc::new(HistoryStore::new(&st_dir));
+    let history_task = spawn_history_recorder(
+        Arc::clone(&app_state),
+        Arc::clone(&history),
+        shutdown.clone(),
+    );
+
+    // Embedded Axum WebUI server (optional).
     let webui_task = if cfg.web.enabled && cfg.web.port > 0 {
         let web_ctx = WebUiContext {
             state: Arc::clone(&app_state),
-            history,
+            history: Arc::clone(&history),
             asr_registry: asr_registry.clone(),
             recorder_factory: recorder_factory.clone(),
             config_path: Some(resolved_config_path.clone()),
@@ -338,27 +350,39 @@ async fn main() -> ExitCode {
 
     let mut exit_code = ExitCode::SUCCESS;
     if use_tui {
-        match run_tui(
-            Arc::clone(&app_state),
-            asr_registry,
-            recorder_factory,
-            cli.debug,
-            cli.detach_mode,
-            Some(resolved_config_path),
+        let sigterm_shutdown = shutdown.clone();
+        let sigterm_task = tokio::spawn(async move {
+            if let Ok(mut sigterm) = signal(SignalKind::terminate()) {
+                tokio::select! {
+                    _ = sigterm_shutdown.cancelled() => {}
+                    _ = sigterm.recv() => {
+                        info!("SIGTERM received in TUI mode");
+                        sigterm_shutdown.cancel();
+                    }
+                }
+            }
+        });
+        let sock_env = std::env::var_os("AUDIO_TALK_SOCK")
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        exit_code = run_tui_loop(
+            sock_env,
+            shutdown.clone(),
+            |tui_shutdown| {
+                run_tui_with_shutdown(
+                    Arc::clone(&app_state),
+                    asr_registry.clone(),
+                    recorder_factory.clone(),
+                    cli.debug,
+                    cli.detach_mode,
+                    Some(resolved_config_path.clone()),
+                    tui_shutdown,
+                )
+            },
+            wait_for_shutdown_signal,
         )
-        .await
-        {
-            Ok(TuiExitReason::Background) => {
-                println!("已切换到后台模式，热键继续工作。Ctrl+C 退出。");
-                wait_for_shutdown_signal().await;
-                println!("\n正在退出...");
-            }
-            Ok(TuiExitReason::Detach) | Ok(TuiExitReason::Quit) => {}
-            Err(err) => {
-                eprintln!("TUI error: {err}");
-                exit_code = ExitCode::FAILURE;
-            }
-        }
+        .await;
+        sigterm_task.abort();
     } else {
         info!("audio-talk-ai started (Fedora Wayland) — press hotkeys, Ctrl+C to quit");
         tokio::select! {
@@ -379,6 +403,7 @@ async fn main() -> ExitCode {
     let _ = tokio::time::timeout(Duration::from_secs(2), async {
         let _ = voice_task.await;
         let _ = overlay_task.await;
+        let _ = history_task.await;
         if let Some(t) = webui_task {
             let _ = t.await;
         }
@@ -386,6 +411,49 @@ async fn main() -> ExitCode {
     .await;
 
     exit_code
+}
+
+async fn run_tui_loop<F, Fut, W, WFut>(
+    sock_env: Option<PathBuf>,
+    shutdown: CancellationToken,
+    mut run_once: F,
+    mut wait_bg_shutdown: W,
+) -> ExitCode
+where
+    F: FnMut(CancellationToken) -> Fut,
+    Fut: std::future::Future<Output = io::Result<TuiExitReason>>,
+    W: FnMut() -> WFut,
+    WFut: std::future::Future<Output = ()>,
+{
+    loop {
+        match run_once(shutdown.clone()).await {
+            Ok(TuiExitReason::Background) => {
+                println!("已切换到后台模式，热键继续工作。Ctrl+C 退出。");
+                tokio::select! {
+                    _ = wait_bg_shutdown() => {}
+                    _ = shutdown.cancelled() => {}
+                }
+                println!("\n正在退出...");
+                return ExitCode::SUCCESS;
+            }
+            Ok(TuiExitReason::Detach) => {
+                if let Some(sock) = sock_env.as_deref()
+                    && !sock.as_os_str().is_empty()
+                {
+                    let _ = session::detach_session(sock);
+                }
+                if shutdown.is_cancelled() {
+                    return ExitCode::SUCCESS;
+                }
+                continue;
+            }
+            Ok(TuiExitReason::Quit) => return ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("TUI error: {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
 }
 
 async fn wire_debug_hotkeys(
@@ -429,6 +497,15 @@ async fn wire_debug_hotkeys(
     fwd_rx
 }
 
+fn is_config_mutation_event(kind: &EventKind) -> bool {
+    matches!(
+        kind,
+        EventKind::Create(_)
+            | EventKind::Modify(_)
+            | EventKind::Access(AccessKind::Close(AccessMode::Write))
+    )
+}
+
 fn spawn_config_watcher(
     config_path: PathBuf,
     state: Arc<AppState>,
@@ -446,6 +523,9 @@ fn spawn_config_watcher(
 
     let mut watcher = match notify::recommended_watcher(move |res: notify::Result<Event>| {
         if let Ok(event) = res {
+            if !is_config_mutation_event(&event.kind) {
+                return;
+            }
             let matches_target = target_name.as_ref().is_none_or(|name| {
                 event
                     .paths
@@ -510,7 +590,7 @@ async fn wait_for_shutdown_signal() {
     }
 }
 
-fn run_server_mode(sock: &Path) -> ExitCode {
+async fn run_server_mode(sock: &Path) -> ExitCode {
     let pid_file = session::pid_path(sock);
     let _ = fs::write(&pid_file, format!("{}", std::process::id()));
 
@@ -519,12 +599,28 @@ fn run_server_mode(sock: &Path) -> ExitCode {
         .unwrap_or_else(|_| "audio-talk-ai".to_string());
     let args = vec![exe, "--tui-direct".to_string(), "--detach-mode".to_string()];
 
-    let res = session::run_server(sock, &args);
+    let server_shutdown = Arc::new(AtomicBool::new(false));
+    let signal_flag = Arc::clone(&server_shutdown);
+    let signal_task = tokio::spawn(async move {
+        wait_for_shutdown_signal().await;
+        signal_flag.store(true, Ordering::SeqCst);
+    });
+
+    let sock_buf = sock.to_path_buf();
+    let res = tokio::task::spawn_blocking(move || {
+        session::run_server_with_shutdown(&sock_buf, &args, server_shutdown)
+    })
+    .await;
+    signal_task.abort();
     session::remove_session_files(sock);
     match res {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(err)) => {
             eprintln!("session server error: {err}");
+            ExitCode::FAILURE
+        }
+        Err(err) => {
+            eprintln!("session server panicked: {err}");
             ExitCode::FAILURE
         }
     }
@@ -540,7 +636,7 @@ fn run_list_sessions() -> ExitCode {
             for (idx, s) in sessions.iter().enumerate() {
                 let name = if s.meta.name.is_empty() {
                     s.sock
-                        .file_name()
+                        .file_stem()
                         .and_then(|n| n.to_str())
                         .unwrap_or("session")
                 } else {
@@ -557,6 +653,71 @@ fn run_list_sessions() -> ExitCode {
     }
 }
 
+fn detach_session_in(dir: &Path, target: &str) -> io::Result<()> {
+    let target = target.trim();
+    if target.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "session target cannot be empty",
+        ));
+    }
+
+    let sock = if let Ok(index) = target.parse::<usize>()
+        && index >= 1
+    {
+        let sessions = session::list_sessions_in(dir)?;
+        if let Some(found) = sessions.get(index - 1) {
+            found.sock.clone()
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("session index {index} not found"),
+            ));
+        }
+    } else {
+        let normalized = target.strip_suffix(".sock").unwrap_or(target);
+        if normalized.is_empty() || normalized.contains('/') || normalized.contains("..") {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("session not found: {target}"),
+            ));
+        }
+        let direct = dir.join(format!("{normalized}.sock"));
+        if direct.exists() || session::pid_path(&direct).exists() {
+            direct
+        } else {
+            let sessions = session::list_sessions_in(dir)?;
+            if let Some(found) = sessions.into_iter().find(|s| {
+                let meta_norm = s.meta.name.strip_suffix(".sock").unwrap_or(&s.meta.name);
+                s.meta.name == target || meta_norm == normalized
+            }) {
+                found.sock
+            } else {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("session not found: {target}"),
+                ));
+            }
+        }
+    };
+
+    if !sock.exists() && !session::pid_path(&sock).exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("session not found: {target}"),
+        ));
+    }
+
+    let _ = session::detach_session(&sock);
+    if let Ok(pid_str) = fs::read_to_string(session::pid_path(&sock))
+        && let Ok(pid) = pid_str.trim().parse::<i32>()
+    {
+        session::terminate_pid(pid);
+    }
+    session::remove_session_files(&sock);
+    Ok(())
+}
+
 fn run_detach_session(target: &str) -> ExitCode {
     let dir = match session::session_dir() {
         Ok(d) => d,
@@ -566,26 +727,16 @@ fn run_detach_session(target: &str) -> ExitCode {
         }
     };
 
-    let mut sock_name = target.to_string();
-    if let Ok(index) = target.parse::<usize>()
-        && index >= 1
-        && let Ok(sessions) = session::all_sessions()
-        && let Some(found) = sessions.get(index - 1)
-        && let Some(stem) = found.sock.file_stem().and_then(|s| s.to_str())
-    {
-        sock_name = stem.to_string();
+    match detach_session_in(&dir, target) {
+        Ok(()) => {
+            println!("detached");
+            ExitCode::SUCCESS
+        }
+        Err(err) => {
+            eprintln!("detach error: {err}");
+            ExitCode::FAILURE
+        }
     }
-
-    let sock = dir.join(format!("{sock_name}.sock"));
-    let _ = session::detach_session(&sock);
-    if let Ok(pid_str) = fs::read_to_string(session::pid_path(&sock))
-        && let Ok(pid) = pid_str.trim().parse::<i32>()
-    {
-        session::terminate_pid(pid);
-    }
-    session::remove_session_files(&sock);
-    println!("detached");
-    ExitCode::SUCCESS
 }
 
 fn run_di_start() -> io::Result<()> {
@@ -612,9 +763,9 @@ fn run_di_start() -> io::Result<()> {
     let sock = session::unique_socket_path(&dir, "audio-talk-ai");
     let mut meta = session::SessionMeta {
         name: sock
-            .file_name()
+            .file_stem()
             .and_then(|n| n.to_str())
-            .unwrap_or("audio-talk-ai.sock")
+            .unwrap_or("audio-talk-ai")
             .to_string(),
         command: vec![
             exe.display().to_string(),
@@ -655,7 +806,7 @@ fn run_di_start() -> io::Result<()> {
 
     println!("  detach: Ctrl+] or b");
     println!("  reattach: audio-talk-ai --di");
-    session::attach(&sock, true)
+    session::attach(&sock, session::DEFAULT_INTERCEPT_B_DETACH)
 }
 
 fn print_troubleshooting(err: &str) {
@@ -664,4 +815,207 @@ fn print_troubleshooting(err: &str) {
     eprintln!("  1. Ensure your user is in the 'input' group: sudo usermod -aG input $USER (then re-login)");
     eprintln!("  2. Verify PipeWire & clipboard tools: sudo dnf install pipewire-utils wl-clipboard");
     eprintln!("  3. For GNOME auto-submit, grant /dev/uinput access via udev rule (run `audio-talk-ai --doctor`)");
+}
+
+#[cfg(test)]
+mod tests {
+    use ata_core::{Config, save_config};
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn config_watcher_ignores_read_only_open_and_reloads_on_write() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+
+        let mut disk_cfg = Config::default();
+        disk_cfg.voice.push_to_talk = "F9".to_string();
+        save_config(&disk_cfg, Some(&cfg_path), None).unwrap();
+
+        // Start AppState with a DIFFERENT hotkey (F8) than disk (F9).
+        let mut initial_cfg = Config::default();
+        initial_cfg.voice.push_to_talk = "F8".to_string();
+        let state = AppState::new(initial_cfg, dir.path().join("stats.json"));
+        let mut cfg_rx = state.config_rx();
+        let shutdown = CancellationToken::new();
+
+        let _watcher = spawn_config_watcher(cfg_path.clone(), Arc::clone(&state), shutdown.clone())
+            .expect("config watcher should initialize");
+
+        // Give inotify a moment to arm, then perform a read-only open/read (emits IN_OPEN).
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let _ = fs::read(&cfg_path).unwrap();
+
+        // Wait well past the 150ms debounce: a read-only open must NOT trigger a reload.
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(
+            state.current_config().voice.push_to_talk,
+            "F8",
+            "read-only open of config.toml must not trigger config hot-reload"
+        );
+
+        // Actual mutation of config.toml MUST trigger hot-reload.
+        let mut updated_cfg = Config::default();
+        updated_cfg.voice.push_to_talk = "F10".to_string();
+        save_config(&updated_cfg, Some(&cfg_path), None).unwrap();
+
+        tokio::time::timeout(Duration::from_secs(2), cfg_rx.changed())
+            .await
+            .expect("timed out waiting for config hot-reload on write")
+            .unwrap();
+        assert_eq!(state.current_config().voice.push_to_talk, "F10");
+
+        shutdown.cancel();
+    }
+
+    #[test]
+    fn config_mutation_event_filter_rejects_reads_and_accepts_writes() {
+        use notify::event::{AccessKind, AccessMode, CreateKind, DataChange, ModifyKind, RemoveKind};
+
+        assert!(!is_config_mutation_event(&EventKind::Access(
+            AccessKind::Open(AccessMode::Any)
+        )));
+        assert!(!is_config_mutation_event(&EventKind::Access(
+            AccessKind::Close(AccessMode::Read)
+        )));
+        assert!(!is_config_mutation_event(&EventKind::Remove(
+            RemoveKind::File
+        )));
+
+        assert!(is_config_mutation_event(&EventKind::Create(
+            CreateKind::File
+        )));
+        assert!(is_config_mutation_event(&EventKind::Modify(
+            ModifyKind::Data(DataChange::Content)
+        )));
+        assert!(is_config_mutation_event(&EventKind::Access(
+            AccessKind::Close(AccessMode::Write)
+        )));
+    }
+
+    #[test]
+    fn detach_session_in_normalizes_sock_suffix_handles_index_and_errors_on_missing() {
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempdir().unwrap();
+
+        // 1. Session targeted by full filename WITH `.sock` suffix (as printed by --list)
+        let sock1 = dir.path().join("audio-talk-ai-111-222.sock");
+        let listener1 = UnixListener::bind(&sock1).unwrap();
+        listener1.set_nonblocking(false).unwrap();
+        let mut meta1 = session::SessionMeta {
+            name: "audio-talk-ai-111-222.sock".to_string(),
+            ..Default::default()
+        };
+        session::write_meta(&sock1, &mut meta1).unwrap();
+        let recv_thread = std::thread::spawn(move || {
+            let (mut stream, _) = listener1.accept().unwrap();
+            session::read_frame(&mut stream).unwrap()
+        });
+
+        detach_session_in(dir.path(), "audio-talk-ai-111-222.sock").unwrap();
+        let (typ, payload) = recv_thread.join().unwrap();
+        assert_eq!(typ, session::FRAME_DETACH_ALL);
+        assert!(payload.is_empty());
+        assert!(!sock1.exists());
+        assert!(!session::meta_path(&sock1).exists());
+
+        // 2. Session targeted by stem WITHOUT `.sock` suffix
+        let sock2 = dir.path().join("audio-talk-ai-333-444.sock");
+        let _listener2 = UnixListener::bind(&sock2).unwrap();
+        detach_session_in(dir.path(), "audio-talk-ai-333-444").unwrap();
+        assert!(!sock2.exists());
+
+        // 3. Session targeted by 1-based index
+        let sock3 = dir.path().join("audio-talk-ai-555-666.sock");
+        let _listener3 = UnixListener::bind(&sock3).unwrap();
+        detach_session_in(dir.path(), "1").unwrap();
+        assert!(!sock3.exists());
+
+        // 4. Non-existent name and out-of-range index return NotFound error
+        let err_name = detach_session_in(dir.path(), "no-such-session.sock").unwrap_err();
+        assert_eq!(err_name.kind(), io::ErrorKind::NotFound);
+        let err_idx = detach_session_in(dir.path(), "99").unwrap_err();
+        assert_eq!(err_idx.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn run_tui_loop_detaches_without_stopping_daemon_and_reopens_until_quit() {
+        use std::os::unix::net::UnixListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempdir().unwrap();
+        let sock = dir.path().join("tui-detach.sock");
+        let listener = UnixListener::bind(&sock).unwrap();
+        let recv_thread = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            session::read_frame(&mut stream).unwrap()
+        });
+
+        let shutdown = CancellationToken::new();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_c = Arc::clone(&calls);
+
+        let code = run_tui_loop(
+            Some(sock.clone()),
+            shutdown.clone(),
+            move |token| {
+                let n = calls_c.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    assert!(
+                        !token.is_cancelled(),
+                        "shutdown token must stay active across Detach"
+                    );
+                    if n == 0 {
+                        Ok(TuiExitReason::Detach)
+                    } else {
+                        Ok(TuiExitReason::Quit)
+                    }
+                }
+            },
+            || async {},
+        )
+        .await;
+
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "TUI must re-open inside PTY after Detach until Quit"
+        );
+        assert!(!shutdown.is_cancelled());
+        let (typ, _) = recv_thread.join().unwrap();
+        assert_eq!(typ, session::FRAME_DETACH_ALL);
+    }
+
+    #[tokio::test]
+    async fn run_tui_loop_background_waits_for_signal_and_err_returns_failure() {
+        let shutdown = CancellationToken::new();
+        let waited = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let waited_c = Arc::clone(&waited);
+        let code = run_tui_loop(
+            None,
+            shutdown.clone(),
+            |_| async { Ok(TuiExitReason::Background) },
+            move || {
+                let w = Arc::clone(&waited_c);
+                async move {
+                    w.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            },
+        )
+        .await;
+        assert_eq!(code, ExitCode::SUCCESS);
+        assert!(waited.load(std::sync::atomic::Ordering::SeqCst));
+
+        let err_code = run_tui_loop(
+            None,
+            shutdown,
+            |_| async { Err(io::Error::other("tty failure")) },
+            || async {},
+        )
+        .await;
+        assert_eq!(err_code, ExitCode::FAILURE);
+    }
 }

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use ata_core::{Combo, HotkeyEvent, HotkeyRegistrar, KeyCode, KeyStateTracker};
 use async_trait::async_trait;
+use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -269,7 +270,11 @@ fn find_keyboard_devices() -> Result<Vec<PathBuf>, String> {
 }
 
 fn is_keyboard_device(path: &Path) -> bool {
-    let Ok(file) = File::open(path) else {
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+    else {
         // Optimistic on permission error so open errors surface with concrete device paths.
         return true;
     };
@@ -287,7 +292,7 @@ fn is_keyboard_device(path: &Path) -> bool {
 }
 
 async fn run_evdev_loop(
-    mut cmd_rx: mpsc::UnboundedReceiver<HotkeyCommand>,
+    cmd_rx: mpsc::UnboundedReceiver<HotkeyCommand>,
     event_tx: mpsc::Sender<HotkeyEvent>,
     shutdown: CancellationToken,
 ) -> Result<(), String> {
@@ -296,7 +301,7 @@ async fn run_evdev_loop(
         return Err("no input event devices found under /dev/input/".to_string());
     }
 
-    let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<(u16, i32, Instant)>();
+    let (raw_tx, raw_rx) = mpsc::unbounded_channel::<(u16, i32, Instant)>();
     let mut reader_tasks = Vec::new();
 
     for path in &devices {
@@ -313,7 +318,7 @@ async fn run_evdev_loop(
             }
         };
         // SAFETY: `file` is an owned non-blocking OS file descriptor whose lifetime is exclusively managed by `AsyncFd`.
-        let async_fd = match unsafe { AsyncFd::register(file) } {
+        let async_fd = match unsafe { AsyncFd::register_with_interest(file, Interest::READABLE) } {
             Ok(afd) => afd,
             Err(err) => {
                 warn!(device = %path.display(), "AsyncFd wrap failed: {err}");
@@ -338,14 +343,29 @@ async fn run_evdev_loop(
     }
 
     info!(count = reader_tasks.len(), "evdev hotkey backend started");
+    run_evdev_event_loop(cmd_rx, raw_rx, event_tx, shutdown).await;
+
+    for task in reader_tasks {
+        task.abort();
+    }
+    Ok(())
+}
+
+async fn run_evdev_event_loop(
+    mut cmd_rx: mpsc::UnboundedReceiver<HotkeyCommand>,
+    mut raw_rx: mpsc::UnboundedReceiver<(u16, i32, Instant)>,
+    event_tx: mpsc::Sender<HotkeyEvent>,
+    shutdown: CancellationToken,
+) {
     let mut processor = EvdevProcessor::new();
+    let mut cmd_open = true;
 
     loop {
         tokio::select! {
             _ = shutdown.cancelled() => {
                 break;
             }
-            maybe_cmd = cmd_rx.recv() => {
+            maybe_cmd = cmd_rx.recv(), if cmd_open => {
                 match maybe_cmd {
                     Some(HotkeyCommand::Register(combo)) => {
                         debug!(%combo, "evdev watch combo");
@@ -355,7 +375,9 @@ async fn run_evdev_loop(
                         debug!(%combo, "evdev unwatch combo");
                         processor.unwatch(combo);
                     }
-                    None => {}
+                    None => {
+                        cmd_open = false;
+                    }
                 }
             }
             maybe_raw = raw_rx.recv() => {
@@ -370,11 +392,6 @@ async fn run_evdev_loop(
             }
         }
     }
-
-    for task in reader_tasks {
-        task.abort();
-    }
-    Ok(())
 }
 
 async fn read_evdev_device(
@@ -414,6 +431,10 @@ async fn read_evdev_device(
                 debug!(device = %dev_path.display(), "evdev read closed: {err}");
                 return;
             }
+            if n == 0 {
+                debug!(device = %dev_path.display(), "evdev device reached EOF");
+                return;
+            }
             let n = n as usize;
             if n < ev_size {
                 guard.clear_ready();
@@ -435,11 +456,30 @@ async fn read_evdev_device(
 
 #[cfg(test)]
 mod tests {
+    use std::future::Future;
+    use std::io::Write;
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::task::{Context, Poll, Wake, Waker};
     use std::time::Duration;
 
     use ata_core::{HotkeyEventKind, parse_hotkey};
 
     use super::*;
+
+    struct CountingWaker(AtomicUsize);
+
+    impl Wake for CountingWaker {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
 
     #[test]
     fn evdev_code_mapping_covers_modifiers_fkeys_escape_and_r() {
@@ -478,5 +518,134 @@ mod tests {
         let evs2 = proc.process_raw_key(67, 1, t0 + Duration::from_millis(10));
         assert_eq!(evs2.len(), 1);
         assert_eq!(evs2[0].kind, HotkeyEventKind::KeyDown);
+    }
+
+    #[test]
+    fn evdev_ignores_kernel_repeat_without_clobbering_dedup_state() {
+        let mut proc = EvdevProcessor::new();
+        let f9 = parse_hotkey("F9").unwrap();
+        proc.watch(f9);
+
+        let t0 = Instant::now();
+        let evs_down = proc.process_raw_key(67, 1, t0);
+        assert_eq!(evs_down.len(), 1);
+        assert_eq!(evs_down[0].kind, HotkeyEventKind::KeyDown);
+        assert_eq!(proc.last_key_code, Some(67));
+        assert_eq!(proc.last_value, 1);
+        assert_eq!(proc.last_event_at, Some(t0));
+
+        // Kernel repeat (value == 2) on same key and another key must be ignored
+        // and must leave the 2ms dedup state completely untouched.
+        assert!(proc.process_raw_key(67, 2, t0 + Duration::from_micros(500)).is_empty());
+        assert!(proc.process_raw_key(30, 2, t0 + Duration::from_micros(800)).is_empty());
+        assert_eq!(proc.last_key_code, Some(67));
+        assert_eq!(proc.last_value, 1);
+        assert_eq!(proc.last_event_at, Some(t0));
+
+        // Duplicate press within 2ms is still suppressed against t0.
+        assert!(proc.process_raw_key(67, 1, t0 + Duration::from_millis(1)).is_empty());
+        assert_eq!(proc.last_event_at, Some(t0));
+
+        // Release works, and a subsequent repeat does not clobber release dedup state.
+        let t_up = t0 + Duration::from_millis(5);
+        let evs_up = proc.process_raw_key(67, 0, t_up);
+        assert_eq!(evs_up.len(), 1);
+        assert_eq!(evs_up[0].kind, HotkeyEventKind::KeyUp);
+        assert!(proc.process_raw_key(67, 2, t_up + Duration::from_micros(500)).is_empty());
+        assert_eq!(proc.last_key_code, Some(67));
+        assert_eq!(proc.last_value, 0);
+        assert_eq!(proc.last_event_at, Some(t_up));
+    }
+
+    #[tokio::test]
+    async fn evdev_event_loop_does_not_busy_spin_after_handle_dropped() {
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (raw_tx, raw_rx) = mpsc::unbounded_channel();
+        let (event_tx, mut event_rx) = mpsc::channel(16);
+        let shutdown = CancellationToken::new();
+
+        let f9 = parse_hotkey("F9").unwrap();
+        cmd_tx.send(HotkeyCommand::Register(f9)).unwrap();
+        drop(cmd_tx);
+
+        let fut = run_evdev_event_loop(cmd_rx, raw_rx, event_tx, shutdown.clone());
+        let mut fut = std::pin::pin!(fut);
+
+        let counter = Arc::new(CountingWaker(AtomicUsize::new(0)));
+        let waker = Waker::from(counter.clone());
+        let mut cx = Context::from_waker(&waker);
+
+        // Must register F9, observe cmd_rx closed, and park Pending without self-waking.
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+        assert_eq!(
+            counter.0.load(Ordering::SeqCst),
+            0,
+            "evdev event loop busy-spun after EvdevHotkeyHandle was dropped"
+        );
+
+        // Raw key events still produce hotkey events while parked.
+        raw_tx.send((67, 1, Instant::now())).unwrap();
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
+        let ev = event_rx.try_recv().expect("expected F9 KeyDown event");
+        assert_eq!(ev.combo, f9);
+        assert_eq!(ev.kind, HotkeyEventKind::KeyDown);
+
+        // Shutdown cleanly terminates the loop.
+        shutdown.cancel();
+        assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Ready(())));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn read_evdev_device_exits_on_eof() {
+        let (read_end, mut write_end) = UnixStream::pair().unwrap();
+        read_end.set_nonblocking(true).unwrap();
+        let read_file = File::from(OwnedFd::from(read_end));
+
+        // SAFETY: `read_file` is an owned non-blocking OS fd exclusively managed by `AsyncFd`.
+        let async_fd =
+            unsafe { AsyncFd::register_with_interest(read_file, Interest::READABLE) }.unwrap();
+        let (raw_tx, mut raw_rx) = mpsc::unbounded_channel();
+        let shutdown = CancellationToken::new();
+
+        let task = tokio::spawn(read_evdev_device(
+            async_fd,
+            PathBuf::from("test-evdev-eof"),
+            raw_tx,
+            shutdown.clone(),
+        ));
+
+        let ev = libc::input_event {
+            time: libc::timeval {
+                tv_sec: 0,
+                tv_usec: 0,
+            },
+            type_: EV_KEY,
+            code: 67,
+            value: 1,
+        };
+        // SAFETY: `libc::input_event` is a POD C ABI struct.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                (&ev as *const libc::input_event).cast::<u8>(),
+                mem::size_of::<libc::input_event>(),
+            )
+        };
+        write_end.write_all(bytes).unwrap();
+
+        let (code, value, _) = tokio::time::timeout(Duration::from_millis(200), raw_rx.recv())
+            .await
+            .expect("timed out waiting for evdev key event")
+            .expect("raw channel closed unexpectedly");
+        assert_eq!((code, value), (67, 1));
+
+        // Closing the writer sends EOF (read returns 0); reader task must exit promptly.
+        drop(write_end);
+        let res = tokio::time::timeout(Duration::from_millis(200), task).await;
+        shutdown.cancel();
+        assert!(
+            res.is_ok(),
+            "read_evdev_device failed to exit on n == 0 EOF"
+        );
+        res.unwrap().unwrap();
     }
 }
