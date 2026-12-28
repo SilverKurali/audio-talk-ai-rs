@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/ata-core",
     "crates/ata-wayland",
+    "crates/ata-asr",
 ]
 
 [workspace.package]
@@ -16,13 +17,16 @@ aes-gcm = "0.10"
 async-trait = "0.1"
 base64 = "0.22"
 bitflags = "2"
+futures-util = "0.3"
 libc = "0.2"
 rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "multipart"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 tokio-util = "0.7"
 toml = "0.8"
 tracing = "0.1"
