@@ -13,6 +13,7 @@ ExclusiveArch:  x86_64 aarch64
 
 BuildRequires:  cargo
 BuildRequires:  rust
+BuildRequires:  gcc
 BuildRequires:  pkgconfig(gtk4)
 BuildRequires:  pkgconfig(libadwaita-1)
 
@@ -93,7 +94,7 @@ update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 
 %files
 %license LICENSE
-%doc README.md README.en.md CHANGELOG.md
+%doc README.md README.en.md CHANGELOG.md config.toml.example
 %{_bindir}/koe
 %{_datadir}/applications/org.silverkurali.Koe.desktop
 %{_datadir}/icons/hicolor/scalable/apps/org.silverkurali.Koe.svg

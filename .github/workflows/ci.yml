@@ -1,73 +1,160 @@
-# Cross-platform build and test CI.
-# Linux: builds without X11 cgo, runs all tests.
-# macOS: builds with cgo (native frameworks), verifies darwin code compiles.
-# Windows: pure Go build (no cgo), verifies windows code compiles.
+# Fedora Linux 44 & 45 CI workflow for Koe.
+# Runs packaging/GNOME extension lint checks on the host runner, then runs
+# cargo test, cargo clippy, RPM build, and RPM install smoke tests inside real
+# Fedora 44 and Fedora 45 containers.
 name: CI
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   pull_request:
-    branches: [master]
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  linux:
-    runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        go: ['1.25']
+  packaging-lint:
+    name: GNOME Extension & Packaging Lint
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version: ${{ matrix.go }}
-      - name: Build (no_x11)
-        run: go build -tags no_x11 ./...
-      - name: Vet
-        run: go vet -tags no_x11 ./...
-      - name: Test
-        run: go test -tags no_x11 ./... -v
+      - uses: actions/checkout@v4
 
-  macos:
-    runs-on: macos-latest
-    strategy:
-      matrix:
-        go: ['1.25']
-    steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
-        with:
-          go-version: ${{ matrix.go }}
-      - name: Install dependencies
+      - name: Validate GNOME Shell 50/51 extension
         run: |
-          # macOS SDK frameworks are pre-installed; just verify Xcode CLI tools
-          xcode-select -p || xcode-select --install
-      - name: Build (darwin cgo)
-        # macOS files require cgo and native frameworks (ApplicationServices,
-        # CoreAudio, AudioToolbox, AppKit, AVFoundation).
-        run: CGO_ENABLED=1 go build ./...
-      - name: Vet (darwin cgo)
-        run: CGO_ENABLED=1 go vet ./...
-      - name: Test (darwin cgo)
-        run: CGO_ENABLED=1 go test ./... -v
+          node --check packaging/gnome-extension/koe@silverkurali.org/extension.js
+          jq -e '.uuid == "koe@silverkurali.org" and (."shell-version" | index("50") != null and index("51") != null)' \
+            packaging/gnome-extension/koe@silverkurali.org/metadata.json
+          ! rg -q 'async\s+disable\b' packaging/gnome-extension/koe@silverkurali.org/
 
-  windows:
-    runs-on: windows-latest
+      - name: Validate RPM script, XML metadata, and version parity
+        run: |
+          bash -n packaging/rpm/build-rpm.sh
+          python3 - <<'PY'
+          import re
+          import tomllib
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          for xml_path in [
+              "packaging/rpm/org.silverkurali.Koe.metainfo.xml",
+              "packaging/rpm/org.silverkurali.Koe.svg",
+              "packaging/rpm/org.silverkurali.Koe-symbolic.svg",
+          ]:
+              ET.parse(xml_path)
+
+          cargo = tomllib.loads(Path("rust/Cargo.toml").read_text(encoding="utf-8"))
+          cargo_ver = cargo["workspace"]["package"]["version"]
+
+          spec_text = Path("packaging/rpm/koe.spec").read_text(encoding="utf-8")
+          m = re.search(r"^Version:\s*(\S+)", spec_text, re.MULTILINE)
+          assert m, "Version not found in packaging/rpm/koe.spec"
+          spec_ver = m.group(1)
+
+          meta_root = ET.parse("packaging/rpm/org.silverkurali.Koe.metainfo.xml").getroot()
+          releases = [el.attrib.get("version") for el in meta_root.findall("./releases/release")]
+          assert cargo_ver == spec_ver, f"Cargo.toml ({cargo_ver}) != koe.spec ({spec_ver})"
+          assert cargo_ver in releases, f"Version {cargo_ver} missing from metainfo releases: {releases}"
+          print(f"Version parity verified: {cargo_ver}")
+          PY
+
+  fedora-build-and-rpm:
+    name: Fedora ${{ matrix.fedora }} (x86_64) Test, Clippy & RPM
+    runs-on: ubuntu-24.04
     strategy:
+      fail-fast: false
       matrix:
-        go: ['1.25']
+        fedora: ['44', '45']
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-go@v6
+      - uses: actions/checkout@v4
+
+      - name: Cache Cargo registry and git dependencies
+        uses: actions/cache@v4
         with:
-          go-version: ${{ matrix.go }}
-      - name: Build (windows pure Go)
-        # Windows files require no cgo; all Win32 calls go through golang.org/x/sys.
-        run: go build ./...
-      - name: Vet
-        # -unsafeptr=false: Win32 API calls legitimately convert between
-        # uintptr and unsafe.Pointer (e.g. GetMessageW, UpdateLayeredWindow).
-        # These are intentional and match the upstream just-talk-go project.
-        run: go vet -unsafeptr=false ./...
-      - name: Test
-        run: go test ./... -v
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: fedora-${{ matrix.fedora }}-x86_64-cargo-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            fedora-${{ matrix.fedora }}-x86_64-cargo-
+
+      - name: Ensure cargo cache directory exists
+        run: mkdir -p "${HOME}/.cargo"
+
+      - name: Build, test, lint, and smoke-test RPM inside Fedora ${{ matrix.fedora }}
+        run: |
+          docker run --rm \
+            -v "${{ github.workspace }}:/workspace" \
+            -v "${HOME}/.cargo:/root/.cargo" \
+            -w /workspace \
+            "quay.io/fedora/fedora:${{ matrix.fedora }}" \
+            bash -euo pipefail -c '
+              echo "==> Installing Fedora build dependencies"
+              dnf install -y --setopt=install_weak_deps=False \
+                cargo rust clippy gcc pkgconf-pkg-config \
+                gtk4-devel libadwaita-devel \
+                rpm-build redhat-rpm-config \
+                tar gzip findutils gawk binutils
+
+              echo "==> Tool versions"
+              cat /etc/os-release
+              rustc --version
+              cargo --version
+              cargo clippy --version
+
+              echo "==> Running workspace tests"
+              cargo test --manifest-path rust/Cargo.toml --workspace --locked
+
+              echo "==> Running workspace clippy"
+              cargo clippy --manifest-path rust/Cargo.toml --workspace --all-targets --locked -- -D warnings
+
+              echo "==> Building Fedora RPM"
+              RPMBUILD_TOPDIR=/workspace/build/rpmbuild ./packaging/rpm/build-rpm.sh
+
+              RPM_FILE="$(find /workspace/build/rpmbuild/RPMS -type f -name "*.rpm" | head -n 1)"
+              test -n "${RPM_FILE}"
+              echo "==> Inspecting RPM: ${RPM_FILE}"
+              rpm -qpi "${RPM_FILE}"
+              rpm -qpl "${RPM_FILE}"
+              rpm -qp --requires "${RPM_FILE}"
+
+              echo "==> Smoke-testing RPM installation in Fedora"
+              dnf install -y --setopt=install_weak_deps=False "${RPM_FILE}"
+              /usr/bin/koe --version
+              /usr/bin/koe --help
+
+              echo "==> Checking dynamic libraries (must exclude OpenSSL and GTK3)"
+              NEEDED="$(readelf -d /usr/bin/koe | grep NEEDED)"
+              echo "${NEEDED}"
+              if echo "${NEEDED}" | grep -Eq "libssl|libcrypto|libgtk-3"; then
+                echo "Error: forbidden dynamic dependency detected!" >&2
+                exit 1
+              fi
+
+              echo "==> Verifying installed system assets"
+              for f in \
+                /usr/share/gnome-shell/extensions/koe@silverkurali.org/metadata.json \
+                /usr/share/gnome-shell/extensions/koe@silverkurali.org/extension.js \
+                /usr/share/gnome-shell/extensions/koe@silverkurali.org/stylesheet.css \
+                /usr/lib/udev/rules.d/70-koe-uinput.rules \
+                /usr/lib/modules-load.d/koe-uinput.conf \
+                /usr/share/applications/org.silverkurali.Koe.desktop \
+                /usr/share/metainfo/org.silverkurali.Koe.metainfo.xml \
+                /usr/share/doc/koe/config.toml.example; do
+                test -f "${f}" || { echo "Missing installed file: ${f}" >&2; exit 1; }
+              done
+            '
+
+      - name: Restore workspace ownership after container run
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" build/ rust/target/ "${HOME}/.cargo" 2>/dev/null || true
+
+      - name: Upload built Fedora ${{ matrix.fedora }} RPM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: koe-rpm-fc${{ matrix.fedora }}-x86_64
+          path: build/rpmbuild/RPMS/*/*.rpm
+          retention-days: 7

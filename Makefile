@@ -1,38 +1,45 @@
-.PHONY: build install test clean run
+.PHONY: build release run doctor test clippy fmt-check check rpm clean
 
-APP_NAME := audio-talk-ai
-CMD_DIR := ./cmd/audio-talk-ai
-BUILD_DIR := ./build
+MANIFEST := rust/Cargo.toml
 
-# Build for current platform
+# Build debug binary
 build:
-	go build -o $(BUILD_DIR)/$(APP_NAME) $(CMD_DIR)
+	cargo build --manifest-path $(MANIFEST)
 
-# Install to ~/.local/bin
-install: build
-	$(BUILD_DIR)/$(APP_NAME) --install
-	chmod +x bin/daudio-talk-ai
-	cp bin/daudio-talk-ai ~/.local/bin/daudio-talk-ai
+# Build optimized release binary (rust/target/release/koe)
+release:
+	cargo build --manifest-path $(MANIFEST) --release --locked
 
-# Run (current platform)
+# Run Koe desktop app
 run:
-	go run $(CMD_DIR)
+	cargo run --manifest-path $(MANIFEST) -p ata-cli
 
-# Test
+# Run Fedora 44-45 GNOME Wayland environment diagnostics
+doctor:
+	cargo run --manifest-path $(MANIFEST) -p ata-cli -- --doctor
+
+# Run all workspace tests
 test:
-	go test ./... -v
+	cargo test --manifest-path $(MANIFEST) --workspace
 
-# CI checks (same as GitHub Actions / Gitee Go)
-ci:
-	go build -tags no_x11 ./...
-	go vet -tags no_x11 ./...
-	go test -tags no_x11 ./... -v
+# Run clippy with warnings denied
+clippy:
+	cargo clippy --manifest-path $(MANIFEST) --workspace --all-targets -- -D warnings
 
-# Clean
+# Verify Rust formatting
+fmt-check:
+	cargo fmt --manifest-path $(MANIFEST) --all -- --check
+
+# Full local verification (tests + clippy + packaging/extension checks)
+check: test clippy
+	node --check packaging/gnome-extension/koe@silverkurali.org/extension.js
+	jq . packaging/gnome-extension/koe@silverkurali.org/metadata.json >/dev/null
+	bash -n packaging/rpm/build-rpm.sh
+
+# Build Fedora RPM package (run on Fedora 44-45 or inside a Fedora container)
+rpm:
+	./packaging/rpm/build-rpm.sh
+
+# Clean build outputs
 clean:
-	rm -rf $(BUILD_DIR)
-
-# Install dependencies
-deps:
-	go mod tidy
-	go mod download
+	rm -rf build rust/target

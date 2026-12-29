@@ -1,9 +1,6 @@
 # Build outputs
 /build/
 /rust/target/
-/audio-talk-ai
-/cmd/audio-talk-ai/audio-talk-ai
-*.exe
 
 # Local runtime files
 *.log
@@ -14,13 +11,9 @@
 config.toml
 .env
 
-# Local reference notes
-/doubao-asr-doc.md
-
 # Editor and OS noise
 .DS_Store
 Thumbs.db
 .mimocode/
-
-# IDE config
 .qoder/
+.superpowers/

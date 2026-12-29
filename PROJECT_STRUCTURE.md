@@ -1,154 +1,79 @@
 # 项目结构
 
-[中文](PROJECT_STRUCTURE.md) | [English](README.md)
+Koe 是专为 **Fedora Linux 44–45（GNOME 50 / 51 Wayland）** 打造的原生 Rust + GTK4 / Libadwaita 语音转文字桌面输入法。
 
-```
-audio-talk-ai/
-├── cmd/audio-talk-ai/
-│   ├── main.go                    # 程序入口，CLI 参数解析，明文密钥安全迁移，启动 TUI/daemon/WebUI
-│   ├── daemon_unix.go             # Unix daemon 分离（setsid）
-│   ├── daemon_windows.go          # Windows daemon 分离（no-op）
-│   ├── lock_unix.go               # Unix 单实例锁（flock）
-│   └── lock_windows.go            # Windows 单实例锁（O_EXCL 原子文件创建）
+```text
+koe/
+├── rust/                                          # Rust Cargo Workspace（版本 0.2.0）
+│   ├── Cargo.toml                                 # Workspace 清单与公共依赖
+│   ├── Cargo.lock                                 # 锁定依赖版本（RPM --locked 构建使用）
+│   └── crates/
+│       ├── ata-core/                              # 核心配置、加密、状态、历史与语音协调器
+│       │   └── src/
+│       │       ├── config.rs                      # ~/.config/koe/config.toml 解析、热重载与豆包配置读写
+│       │       ├── crypto.rs                      # AES-256-GCM 凭据加密与 ~/.config/koe/key (0600)
+│       │       ├── history.rs                     # ~/.local/state/koe/history.json 转写历史持久化
+│       │       ├── hotkey.rs                      # 热键组合解析与合法性校验
+│       │       ├── tracker.rs                     # 按键状态跟踪器（过滤内核连发）
+│       │       ├── state.rs                       # AppState：状态广播、流式 partial_text、统计与日志环形缓冲
+│       │       └── voice.rs                       # VoiceCoordinator：录音、流式 ASR、去重上屏、Esc/R 控制
+│       │
+│       ├── ata-asr/                               # 豆包流式 ASR 客户端（零 OpenSSL）
+│       │   └── src/
+│       │       ├── lib.rs                         # AsrClient trait 与 doubao 注册入口
+│       │       ├── doubao.rs                      # 字节跳动火山引擎豆包 SAUC v3 二进制 WebSocket 客户端
+│       │       └── util.rs                        # 帧打包/解包与 gzip 辅助工具
+│       │
+│       ├── ata-wayland/                           # Fedora 44–45 GNOME Wayland 原生系统层
+│       │   └── src/
+│       │       ├── env.rs                         # Fedora 44/45 OS、GNOME Wayland 会话与扩展状态检测
+│       │       ├── doctor.rs                      # 9 项 Fedora GNOME 环境自检与修复建议
+│       │       ├── hotkey.rs                      # 只读非阻塞 /dev/input/event* evdev 全局热键（2ms 去重）
+│       │       ├── recorder.rs                    # PipeWire (pw-record) 16kHz 录音与设备枚举
+│       │       ├── clipboard.rs                   # wl-copy / wl-paste Wayland 剪贴板读写
+│       │       └── autotype.rs                    # /dev/uinput 虚拟键盘 Shift+Insert 自动上屏
+│       │
+│       ├── ata-app/                               # GTK4 + Libadwaita 桌面 UI 与托盘/D-Bus 桥接
+│       │   └── src/
+│       │       ├── window.rs                      # AdwApplication 单实例主窗口（关闭隐藏至后台）
+│       │       ├── page_voice.rs                  # 语音设置、豆包凭据、热键捕获与实时状态页
+│       │       ├── page_history.rs                # 转写历史搜索、复制、日期清理与导出页
+│       │       ├── page_doctor.rs                 # 环境诊断、一键启用 GNOME 扩展与日志页
+│       │       ├── dbus_shell.rs                  # Session D-Bus (org.silverkurali.Koe.Shell) 扩展桥接
+│       │       ├── tray.rs                        # 纯 Rust ksni 托盘（扩展接入后自动隐藏）
+│       │       ├── tray_icon.rs                   # 状态 ARGB32 托盘图标渲染
+│       │       ├── autostart.rs                   # ~/.config/autostart/koe.desktop 开机静默自启管理
+│       │       └── viewmodel.rs                   # 无头可测试视图模型与筛选/导出逻辑
+│       │
+│       └── ata-cli/                               # koe 主程序入口
+│           └── src/
+│               ├── main.rs                        # CLI 参数解析与 GTK4 主实例启动协调
+│               └── supervisor.rs                  # BackendSupervisor：自检门控、动态恢复与指数退避
 │
-├── asr/                           # ASR（语音识别）抽象层
-│   ├── asr.go                     # Client 接口定义、Common 配置、Result 类型
-│   ├── registry.go                # Provider 注册表（类似 database/sql 驱动机制）
-│   ├── doubao/client.go           # 豆包（火山引擎）流式 ASR，二进制 WebSocket 协议
-│   ├── openairealtime/client.go   # OpenAI Realtime 流式 ASR，JSON WebSocket，24kHz 重采样
-│   ├── openaiwhisper/client.go    # OpenAI Whisper 批量 ASR，REST API，兼容 Ollama
-│   ├── xfyunspark/client.go       # 讯飞星火流式 ASR，JSON WebSocket，HMAC-SHA256 鉴权，支持动态修正
-│   └── mimoasr/client.go          # 小米 MiMo 批量 ASR，REST API，Chat Completions 格式
+├── packaging/                                     # Fedora RPM 与 GNOME Shell 扩展打包资源
+│   ├── gnome-extension/koe@silverkurali.org/      # GNOME Shell 50/51 ESM 伴生扩展
+│   │   ├── metadata.json                          # 扩展元数据（shell-version: 50, 51）
+│   │   ├── extension.js                           # 原生 .osd-window 磨砂语音胶囊与顶栏状态菜单
+│   │   └── stylesheet.css                         # 胶囊与顶栏状态点样式
+│   └── rpm/                                       # Fedora RPM 构建文件
+│       ├── koe.spec                               # RPM spec（含 udev、modules-load 与扩展部署）
+│       ├── build-rpm.sh                           # 本地/容器一键打包 RPM 脚本
+│       ├── 70-koe-uinput.rules                    # /dev/uinput uaccess + input 组规则（编号 < 73）
+│       ├── koe-uinput.conf                        # 开机自动加载 uinput 内核模块配置
+│       ├── org.silverkurali.Koe.desktop           # GNOME 桌面应用入口
+│       ├── org.silverkurali.Koe.metainfo.xml      # AppStream 元数据
+│       ├── org.silverkurali.Koe.svg               # 应用彩色图标
+│       └── org.silverkurali.Koe-symbolic.svg      # 顶栏单色符号图标
 │
-├── config/
-│   ├── config.go                  # 配置加载/保存（TOML），热键解析，ASR 服务商管理，明文密钥安全迁移
-│   ├── crypto.go                  # AES-256-GCM 密钥加密/解密（密文前缀 enc:，nonce 拼入密文），明文密钥自动安全迁移
-│   └── crypto_test.go             # 加密往返单元测试（含空串与密文前缀校验）
+├── .github/workflows/
+│   ├── ci.yml                                     # Fedora 44/45 容器 CI：测试、Clippy、RPM 构建与安装烟测
+│   └── release.yml                                # Tag 发布：构建 Fedora 44/45 (x86_64 + aarch64) RPM 并发布
 │
-├── engine/                        # 插件引擎
-│   ├── engine.go                  # 引擎生命周期：启动/停止/配置热重载/配置变更通知
-│   └── plugin.go                  # Plugin 接口定义，PluginEnv 环境（热键注册/日志/配置）
-│
-├── hotkey/                        # 全局热键系统
-│   ├── hotkey.go                  # Combo/Modifier/KeyCode 类型定义，Event 事件类型
-│   ├── keycodes.go                # 所有键码定义和辅助方法（IsModifier, IsTextKey 等）
-│   ├── tracker.go                 # 按键状态跟踪器，防止重复触发
-│   ├── registry.go                # 热键注册和事件分发
-│   ├── provider.go                # Provider 接口和跨平台选择逻辑
-│   ├── provider_linux.go          # Linux 后端选择（X11/Wayland）
-│   ├── provider_linux_wayland.go  # Wayland 热键：evdev 读取 /dev/input/event*
-│   ├── provider_linux_x11.go      # X11 热键：原生 XGrabKey（cgo）
-│   ├── provider_linux_x11_stub.go # X11 stub（no_x11 构建标签）
-│   ├── provider_darwin.go         # macOS 热键：CGEventTap（cgo）
-│   ├── provider_mock.go           # Mock 后端（内部测试用）
-│   └── provider_windows.go        # Windows 后端：WH_KEYBOARD_LL 低级键盘钩子（无 cgo）
-│
-├── internal/                      # 内部工具包
-│   ├── autotype/                  # 自动上屏（粘贴到当前输入框）
-│   │   ├── autotype.go            # 接口定义
-│   │   ├── autotype_linux.go      # Linux：wtype 或 uinput
-│   │   ├── autotype_darwin.go     # macOS：CGEvent 键盘事件
-│   │   └── autotype_windows.go    # Windows：剪贴板 + SendInput 模拟 Ctrl+V
-│   │
-│   ├── clipboard/                 # 剪贴板操作
-│   │   ├── clipboard.go           # 接口定义
-│   │   ├── clipboard_linux.go     # Linux：wl-clipboard / xclip / xsel
-│   │   ├── clipboard_darwin.go    # macOS：NSPasteboard（Objective-C）
-│   │   ├── clipboard_windows.go   # Windows：atotto/clipboard 原生 API
-│   │   ├── clipboard_cmd.go       # 通用命令行剪贴板工具
-│   │   └── clipboard_no_cmd.go    # 无命令行工具时的 stub（darwin/windows）
-│   │
-│   ├── doctor/                    # 启动环境检查
-│   │   ├── doctor.go              # Doctor 接口、通用检查（含密钥加密状态与钥匙文件权限）
-│   │   ├── asr_check.go           # ASR 配置验证（检查必填字段）
-│   │   ├── doctor_linux.go        # Linux 环境检查（evdev 权限、wl-clipboard 等）
-│   │   ├── doctor_darwin.go       # macOS 环境检查（辅助功能权限等）
-│   │   ├── doctor_windows.go      # Windows 环境检查（麦克风设备、录音后端等）
-│   │   ├── doctor_other.go        # 其他平台 stub
-│   │   └── commands.go            # doctor 建议的安装命令
-│   │
-│   ├── session/                   # 可断开会话（di 模式，仅 Linux/macOS）
-│   │   ├── session.go             # 会话元数据、socket 路径、会话列表
-│   │   ├── server.go              # PTY server：fork 命令、Unix socket、客户端广播
-│   │   ├── attach.go              # 客户端 attach：raw terminal、Ctrl+] 断开、fzf 选择
-│   │   └── session_windows.go     # Windows stub（明确报错，不支持可断开会话）
-│   │
-│   ├── tui/                       # 终端 UI（Bubble Tea）
-│   │   └── tui.go                 # 配置界面：热键/模式/服务商管理/统计/日志
-│   │
-│   └── webui/                     # Web 管理界面
-│       ├── server.go              # HTTP server 和路由（go:embed 静态文件）
-│       ├── handlers.go            # REST API：配置 CRUD、服务商管理、历史查询、状态
-│       ├── history.go             # 转写历史持久化（JSON 文件）
-│       └── static/                # 前端文件（嵌入二进制）
-│           ├── index.html         # SPA 主页面
-│           ├── app.js             # 前端逻辑
-│           └── style.css          # 暗色主题样式
-│
-├── plugins/                       # 引擎插件
-│   ├── debug.go                   # 调试插件（--debug 模式）
-│   │
-│   ├── voice/                     # 语音输入核心插件
-│   │   ├── voice.go               # 录音/ASR 流式/剪贴板上屏/统计/热键行为
-│   │   ├── recorder.go            # 录音器接口
-│   │   ├── recorder_linux.go      # Linux 录音：ALSA（cgo）
-│   │   ├── recorder_darwin.go     # macOS 录音：CoreAudio AudioQueue（cgo）
-│   │   ├── recorder_command.go    # 外部命令录音（备用）
-│   │   ├── recorder_windows.go    # Windows 录音：ffmpeg dshow / sox waveaudio
-│   │   ├── audioqueue_darwin.c    # macOS AudioQueue C 代码
-│   │   └── audioqueue_darwin.h    # macOS AudioQueue 头文件
-│   │
-│   └── overlay/                   # 录音状态胶囊（悬浮提示）
-│       ├── overlay.go             # 插件入口，状态同步
-│       ├── backend_linux.go       # Linux 后端选择
-│       ├── backend_wayland.go     # Wayland：wlr-layer-shell 协议
-│       ├── backend_x11.go         # X11：原生窗口（cgo）
-│       ├── backend_darwin.go      # macOS：NSPanel 辅助进程
-│       ├── backend_windows.go     # Windows：Win32 分层窗口 + GDI 渲染（无 cgo）
-│       ├── backend_stub.go        # 无 overlay 时的 stub
-│       ├── helper_darwin.go       # macOS overlay helper 进程
-│       ├── helper_stub.go         # 非 macOS 平台 stub
-│       ├── protocols/             # Wayland 协议定义文件
-│       │   ├── wlr-layer-shell-unstable-v1.xml
-│       │   └── xdg-shell.xml
-│       ├── wlr-layer-shell-unstable-v1-client-protocol.h
-│       ├── wlr-layer-shell-unstable-v1-protocol.c
-│       ├── xdg-shell-client-protocol.h
-│       ├── xdg-shell-protocol.c
-│       ├── overlay_darwin.m       # macOS Objective-C 代码
-│       └── overlay_darwin.h       # macOS 头文件
-│
-├── bin/
-│   └── daudio-talk-ai             # 可断开会话的 shell 包装脚本
-│
-├── docs/
-│   ├── screenshot-tui.png         # TUI 截图
-│   └── screenshot-webui.png       # WebUI 截图
-│
-├── Makefile                       # 构建/安装/测试/清理目标
-├── go.mod                         # Go 模块定义
-├── go.sum                         # 依赖版本锁定（自动生成，需提交）
-├── config.toml.example            # 配置文件示例（含所有服务商）
-├── .gitignore                     # Git 忽略规则
-├── LICENSE                        # GPLv3 许可证
-├── AGENTS.md                      # AI 编码助手指南
-├── CHANGELOG.md                   # 更新日志
-├── PROJECT_STRUCTURE.md           # 本文件：项目结构说明
-├── README.md                      # 中文说明文档
-└── README.en.md                   # 英文说明文档
-```
-
-## 架构概览
-
-```
-用户按热键 → hotkey/ 检测全局快捷键
-  → plugins/voice/ 开始录音
-  → asr/ 流式发送音频到 ASR 服务商
-  → 识别结果 → clipboard/ 复制或 autotype/ 自动上屏
-  → plugins/overlay/ 显示录音状态
-
-engine/ 管理插件生命周期和配置热重载
-internal/tui/ 提供终端配置界面
-internal/webui/ 提供 Web 管理界面
-internal/session/ 提供可断开终端会话
+├── docs/superpowers/                              # 架构设计文档与实现计划
+├── config.toml.example                            # Koe + 豆包流式 ASR 最小配置示例
+├── Makefile                                       # 常用构建、测试、检查与 RPM 打包快捷命令
+├── README.md / README.en.md                       # 中英文项目文档
+├── CHANGELOG.md                                   # 版本变更日志
+├── AGENTS.md                                      # 编码 Agent 仓库协作规范
+└── LICENSE                                        # GPL-3.0-only（附非商业使用条款）
 ```
