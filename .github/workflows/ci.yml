@@ -74,21 +74,21 @@ jobs:
         uses: actions/cache@v4
         with:
           path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
+            ${{ runner.temp }}/cargo-cache/registry/index
+            ${{ runner.temp }}/cargo-cache/registry/cache
+            ${{ runner.temp }}/cargo-cache/git/db
           key: fedora-${{ matrix.fedora }}-x86_64-cargo-${{ hashFiles('rust/Cargo.lock') }}
           restore-keys: |
             fedora-${{ matrix.fedora }}-x86_64-cargo-
 
       - name: Ensure cargo cache directory exists
-        run: mkdir -p "${HOME}/.cargo"
+        run: mkdir -p "${{ runner.temp }}/cargo-cache"
 
       - name: Build, test, lint, and smoke-test RPM inside Fedora ${{ matrix.fedora }}
         run: |
           docker run --rm \
             -v "${{ github.workspace }}:/workspace" \
-            -v "${HOME}/.cargo:/root/.cargo" \
+            -v "${{ runner.temp }}/cargo-cache:/root/.cargo" \
             -w /workspace \
             "quay.io/fedora/fedora:${{ matrix.fedora }}" \
             bash -euo pipefail -c '
@@ -150,7 +150,7 @@ jobs:
 
       - name: Restore workspace ownership after container run
         if: always()
-        run: sudo chown -R "$(id -u):$(id -g)" build/ rust/target/ "${HOME}/.cargo" 2>/dev/null || true
+        run: sudo chown -R "$(id -u):$(id -g)" build/ rust/target/ "${{ runner.temp }}/cargo-cache" 2>/dev/null || true
 
       - name: Upload built Fedora ${{ matrix.fedora }} RPM artifact
         uses: actions/upload-artifact@v4
