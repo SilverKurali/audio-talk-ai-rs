@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 async-channel.workspace = true
+ata-asr.workspace = true
 ata-core.workspace = true
 ata-wayland.workspace = true
 chrono.workspace = true

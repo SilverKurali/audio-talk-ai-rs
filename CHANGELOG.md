@@ -2,6 +2,21 @@
 
 All notable project changes are tracked here.
 
+## [0.2.1] - 2026-12-29
+
+### Added
+
+- **豆包流式 ASR 2.0 默认与服务版本预设**：默认 `Resource ID` 升级为豆包语音识别 2.0 小时版（`volc.seedasr.sauc.duration`），并在“语音与豆包 ASR”页面新增 2.0 / 1.0（小时版 / 并发版 / 自定义）下拉预设，一键同步填入对应 `Resource ID`。
+- **支持新版火山控制台单密钥 `X-Api-Key` 鉴权**：除经典 `APP ID`（`X-Api-App-Key`）+ `Access Token`（`X-Api-Access-Key`）外，现同步支持新版控制台单个 `API Key`（`X-Api-Key`），保存时同样自动 AES-256-GCM 加密，并在 `koe --doctor` 中识别两种鉴权方式。
+- **实时“测试连接”按钮与详细 401/403 诊断**：在豆包设置区新增“测试连接”按钮，不需先保存即可实时向火山引擎发起 SAUC v3 WebSocket 握手与静音探测，展示延迟、鉴权方式与服务端 `X-Tt-Logid`；遇到 HTTP 401 / 403 时透出 `X-Api-Status-Code`、`X-Api-Message` 与针对性中文排障指引。
+- **热键捕获弹窗预设与实时校验**：新增 GNOME 常用热键快捷按钮（`F9`、`Alt+Super`、`Alt+F8`、`Ctrl+Alt`、`CapsLock`）及手动输入实时合法性提示。
+
+### Fixed
+
+- **修复热键改绑后仍停留在 `F9` 的问题**：点击“应用并生效”或在手动输入框按 `Enter` 现会立即持久化写入 `config.toml` 并触发后端热重载（写入失败自动回滚）；同时修复录音模式（`toggle`/`hold`）切换未自动保存的问题。
+- **修复修饰键热键匹配与 Linux XKB 键位映射**：`KeyStateTracker` 对纯修饰键组合（如 `Alt+Super`）改为精确集合匹配且要求无非修饰键按下，避免误触；修复 Linux XKB `Shift+Alt` 产生 `Meta_L`/`Meta_R` 被误映射为 `Super` 的问题；校验禁止单个独立修饰键作为全局热键。
+- **修复豆包 SAUC v3 服务端错误帧与静音尾包处理**：解析服务端 `0x0F` 二进制错误帧并即时向前端报错；收到空文本的 `0x02`/`0x03` 尾包时立即完成 `wait_final()`，避免静音录音结束时额外等待 10 秒超时。
+
 ## [0.2.0] - 2026-12-28
 
 ### Added

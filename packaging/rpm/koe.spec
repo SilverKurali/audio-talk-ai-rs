@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           koe
-Version:        0.2.0
+Version:        0.2.1
 Release:        1%{?dist}
 Summary:        Native GNOME Wayland voice-to-text input powered by Doubao Streaming ASR
 
@@ -108,6 +108,11 @@ update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 /usr/lib/modules-load.d/koe-uinput.conf
 
 %changelog
+* Tue Dec 29 2026 SilverKurali <silverkurali@gmail.com> - 0.2.1-1
+- Fix global hotkey rebinding (instant save & hot-reload, exact modifier-combo matching, XKB Meta_L mapping, and GNOME-friendly presets)
+- Default Doubao Streaming ASR to 2.0 (volc.seedasr.sauc.duration) with built-in 2.0/1.0 preset selector
+- Support Volcengine single X-Api-Key auth, live Test Connection button, 0x0F protocol error parsing, and empty-final silence completion
+
 * Tue Dec 29 2026 SilverKurali <silverkurali@gmail.com> - 0.2.0-1
 - Native GTK4 and Libadwaita GNOME Wayland app for Fedora 44-45
 - Bundled GNOME Shell 50/51 OSD capsule and top bar extension (koe@silverkurali.org)

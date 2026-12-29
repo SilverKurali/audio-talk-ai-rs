@@ -83,7 +83,10 @@ mod tests {
             .iter()
             .map(|f| f.key.as_str())
             .collect();
-        assert_eq!(field_keys, vec!["app_key", "access_key", "resource_id"]);
+        assert_eq!(
+            field_keys,
+            vec!["app_key", "access_key", "api_key", "resource_id"]
+        );
 
         let err = match registry.create("openai-whisper", AsrCommon::default(), BTreeMap::new()) {
             Ok(_) => panic!("expected UnknownProvider error for openai-whisper"),

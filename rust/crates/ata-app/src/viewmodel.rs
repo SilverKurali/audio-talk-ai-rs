@@ -1,12 +1,27 @@
 use std::collections::HashSet;
 
+use ata_asr::doubao::DOUBAO_RESOURCE_PRESETS;
 use ata_core::{
-    Combo, Config, HistoryEntry, KeyCode, Modifier, parse_hotkey, validate_voice_hotkey,
+    Combo, Config, DEFAULT_DOUBAO_RESOURCE_ID, HistoryEntry, KeyCode, Modifier, parse_hotkey,
+    validate_voice_hotkey,
 };
 use ata_wayland::{DoctorReport, GnomeExtensionStatus, Severity};
 use chrono::SecondsFormat;
 
-const DEFAULT_DOUBAO_RESOURCE_ID: &str = "volc.bigasr.sauc.duration";
+/// Returns the preset dropdown index matching `resource_id`, or `DOUBAO_RESOURCE_PRESETS.len()`
+/// ("自定义 Resource ID") when the value does not match any built-in preset.
+pub fn doubao_resource_preset_index(resource_id: &str) -> u32 {
+    let trimmed = resource_id.trim();
+    let effective = if trimmed.is_empty() {
+        DEFAULT_DOUBAO_RESOURCE_ID
+    } else {
+        trimmed
+    };
+    DOUBAO_RESOURCE_PRESETS
+        .iter()
+        .position(|(id, _)| *id == effective)
+        .unwrap_or(DOUBAO_RESOURCE_PRESETS.len()) as u32
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceDoubaoForm {
@@ -24,23 +39,26 @@ pub struct VoiceDoubaoForm {
     pub notify_on_error: bool,
     pub app_key: String,
     pub access_key: String,
+    pub api_key: String,
     pub resource_id: String,
 }
 
 impl VoiceDoubaoForm {
     pub fn from_config(cfg: &Config) -> Self {
         let doubao = cfg.resolve_doubao_provider();
-        let (app_key, access_key, resource_id) = match doubao {
+        let (app_key, access_key, api_key, resource_id) = match doubao {
             Some(p) => (
                 p.app_key,
                 p.access_key,
-                if p.resource_id.is_empty() {
+                p.api_key,
+                if p.resource_id.trim().is_empty() {
                     DEFAULT_DOUBAO_RESOURCE_ID.to_string()
                 } else {
                     p.resource_id
                 },
             ),
             None => (
+                String::new(),
                 String::new(),
                 String::new(),
                 DEFAULT_DOUBAO_RESOURCE_ID.to_string(),
@@ -70,6 +88,7 @@ impl VoiceDoubaoForm {
             notify_on_error: cfg.app.notify_on_error,
             app_key,
             access_key,
+            api_key,
             resource_id,
         }
     }
@@ -137,9 +156,10 @@ pub fn format_history_export_json(entries: &[HistoryEntry]) -> String {
 fn map_gdk_modifier_keyval(name: &str) -> Option<Modifier> {
     match name {
         "Control_L" | "Control_R" => Some(Modifier::CTRL),
-        "Alt_L" | "Alt_R" | "ISO_Level3_Shift" => Some(Modifier::ALT),
+        // On Linux XKB (pc105), Shift + Alt_L produces Meta_L / Meta_R (level 2 of Alt).
+        "Alt_L" | "Alt_R" | "Meta_L" | "Meta_R" | "ISO_Level3_Shift" => Some(Modifier::ALT),
         "Shift_L" | "Shift_R" => Some(Modifier::SHIFT),
-        "Super_L" | "Super_R" | "Meta_L" | "Meta_R" => Some(Modifier::SUPER),
+        "Super_L" | "Super_R" | "Hyper_L" | "Hyper_R" => Some(Modifier::SUPER),
         _ => None,
     }
 }
@@ -264,13 +284,21 @@ fn map_gdk_keyval_to_keycode(name: &str) -> Option<KeyCode> {
     }
 }
 
-pub fn gdk_key_to_combo(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GdkCaptureOutcome {
+    /// Complete, validated global voice hotkey ready to apply (e.g. `F9`, `Alt+F8`, `Alt+Super`).
+    Captured(Combo),
+    /// User pressed a single modifier (e.g. `Alt`); waiting for a second modifier or non-text key.
+    PendingModifier(Modifier),
+}
+
+pub fn capture_gdk_hotkey(
     keyval_name: &str,
     ctrl: bool,
     alt: bool,
     shift: bool,
     super_mod: bool,
-) -> Result<Combo, String> {
+) -> Result<GdkCaptureOutcome, String> {
     let trimmed = keyval_name.trim();
     if trimmed.is_empty() {
         return Err("按键名称为空".to_string());
@@ -292,6 +320,9 @@ pub fn gdk_key_to_combo(
 
     let combo = if let Some(mod_key) = map_gdk_modifier_keyval(trimmed) {
         mods |= mod_key;
+        if mods.bits().count_ones() < 2 {
+            return Ok(GdkCaptureOutcome::PendingModifier(mods));
+        }
         Combo { mods, key: None }
     } else if let Some(kc) = map_gdk_keyval_to_keycode(trimmed) {
         Combo {
@@ -303,7 +334,22 @@ pub fn gdk_key_to_combo(
     };
 
     validate_voice_hotkey(combo).map_err(|e| e.to_string())?;
-    Ok(combo)
+    Ok(GdkCaptureOutcome::Captured(combo))
+}
+
+pub fn gdk_key_to_combo(
+    keyval_name: &str,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    super_mod: bool,
+) -> Result<Combo, String> {
+    match capture_gdk_hotkey(keyval_name, ctrl, alt, shift, super_mod)? {
+        GdkCaptureOutcome::Captured(combo) => Ok(combo),
+        GdkCaptureOutcome::PendingModifier(m) => Err(format!(
+            "单独的修饰键 {m} 不能作为全局热键，请再按一个修饰键（如 Super）或功能键"
+        )),
+    }
 }
 
 fn parse_hotwords_csv(csv: &str) -> Vec<String> {
@@ -349,9 +395,10 @@ pub fn apply_voice_and_doubao_form(cfg: &Config, form: VoiceDoubaoForm) -> Resul
     next.app.autostart = form.autostart;
     next.app.notify_on_error = form.notify_on_error;
 
-    next.set_doubao_credentials(
+    next.set_doubao_auth(
         form.app_key.trim().to_string(),
         form.access_key.trim().to_string(),
+        form.api_key.trim().to_string(),
         form.resource_id.trim().to_string(),
     );
 
@@ -447,6 +494,34 @@ mod tests {
                 key: None
             }
         );
+
+        // Reverse capture order: holding Super then pressing Alt.
+        let super_then_alt = gdk_key_to_combo("Alt_L", false, false, false, true).unwrap();
+        assert_eq!(super_then_alt, alt_super);
+
+        // On Linux XKB (pc105), Shift + Alt_L emits Meta_L; it must map to Alt+Shift, not Shift+Super.
+        let shift_alt = gdk_key_to_combo("Meta_L", false, false, true, false).unwrap();
+        assert_eq!(
+            shift_alt,
+            Combo {
+                mods: Modifier::ALT | Modifier::SHIFT,
+                key: None
+            }
+        );
+
+        // Single bare modifiers are pending in live capture and rejected as complete voice hotkeys.
+        assert_eq!(
+            capture_gdk_hotkey("Alt_L", false, false, false, false).unwrap(),
+            GdkCaptureOutcome::PendingModifier(Modifier::ALT)
+        );
+        assert_eq!(
+            capture_gdk_hotkey("Super_L", false, false, false, false).unwrap(),
+            GdkCaptureOutcome::PendingModifier(Modifier::SUPER)
+        );
+        assert!(gdk_key_to_combo("Alt_L", false, false, false, false).is_err());
+        assert!(gdk_key_to_combo("Control_L", false, false, false, false).is_err());
+        assert!(gdk_key_to_combo("Shift_L", false, false, false, false).is_err());
+        assert!(gdk_key_to_combo("Super_L", false, false, false, false).is_err());
     }
 
     #[test]
@@ -517,6 +592,7 @@ mod tests {
             notify_on_error: true,
             app_key: "new-app".to_string(),
             access_key: "new-access".to_string(),
+            api_key: String::new(),
             resource_id: String::new(),
         };
         assert!(apply_voice_and_doubao_form(&cfg, bad_form.clone()).is_err());
@@ -539,7 +615,8 @@ mod tests {
         assert!(doubao.default);
         assert_eq!(doubao.app_key, "new-app");
         assert_eq!(doubao.access_key, "new-access");
-        assert_eq!(doubao.resource_id, "volc.bigasr.sauc.duration");
+        assert!(doubao.api_key.is_empty());
+        assert_eq!(doubao.resource_id, DEFAULT_DOUBAO_RESOURCE_ID);
 
         let preserved = next
             .asr_providers
@@ -550,12 +627,42 @@ mod tests {
         assert_eq!(preserved.api_key, "sk-keep-me");
 
         // Round-trip via VoiceDoubaoForm::from_config
-        let roundtrip_form = VoiceDoubaoForm::from_config(&next);
+        let mut roundtrip_form = VoiceDoubaoForm::from_config(&next);
         assert_eq!(roundtrip_form.push_to_talk, "Alt+F8");
         assert_eq!(roundtrip_form.app_key, "new-app");
         assert_eq!(roundtrip_form.access_key, "new-access");
-        assert_eq!(roundtrip_form.resource_id, "volc.bigasr.sauc.duration");
+        assert!(roundtrip_form.api_key.is_empty());
+        assert_eq!(roundtrip_form.resource_id, DEFAULT_DOUBAO_RESOURCE_ID);
         assert_eq!(roundtrip_form.hotwords_csv, "Koe, PipeWire, Wayland");
+
+        // New-console single X-Api-Key round-trip & preset dropdown index lookup.
+        roundtrip_form.app_key.clear();
+        roundtrip_form.access_key.clear();
+        roundtrip_form.api_key = "vk-single-api-key".to_string();
+        roundtrip_form.resource_id = "volc.bigasr.sauc.duration".to_string();
+        let next_api_key = apply_voice_and_doubao_form(&next, roundtrip_form).unwrap();
+        let form_api_key = VoiceDoubaoForm::from_config(&next_api_key);
+        assert_eq!(form_api_key.api_key, "vk-single-api-key");
+        assert_eq!(form_api_key.resource_id, "volc.bigasr.sauc.duration");
+
+        assert_eq!(doubao_resource_preset_index(""), 0);
+        assert_eq!(
+            doubao_resource_preset_index("volc.seedasr.sauc.duration"),
+            0
+        );
+        assert_eq!(
+            doubao_resource_preset_index("volc.seedasr.sauc.concurrent"),
+            1
+        );
+        assert_eq!(doubao_resource_preset_index("volc.bigasr.sauc.duration"), 2);
+        assert_eq!(
+            doubao_resource_preset_index("volc.bigasr.sauc.concurrent"),
+            3
+        );
+        assert_eq!(
+            doubao_resource_preset_index("volc.custom.sauc.exp"),
+            DOUBAO_RESOURCE_PRESETS.len() as u32
+        );
     }
 
     #[test]

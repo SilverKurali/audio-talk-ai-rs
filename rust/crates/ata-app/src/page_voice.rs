@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ata_asr::doubao::{DOUBAO_RESOURCE_PRESETS, test_doubao_connection};
 use ata_core::{
     AppState, AudioRecorderFactory, Config, VoiceState, VoiceStats, VoiceStatus, parse_hotkey,
     validate_voice_hotkey,
@@ -15,7 +16,10 @@ use libadwaita::prelude::*;
 use tokio::sync::mpsc;
 
 use crate::BackendCommand;
-use crate::viewmodel::{VoiceDoubaoForm, apply_voice_and_doubao_form, gdk_key_to_combo};
+use crate::viewmodel::{
+    GdkCaptureOutcome, VoiceDoubaoForm, apply_voice_and_doubao_form, capture_gdk_hotkey,
+    doubao_resource_preset_index,
+};
 use crate::window::persist_config_mutation_serialized;
 
 pub(crate) struct VoicePage {
@@ -50,7 +54,11 @@ pub(crate) struct VoicePage {
 
     app_key_row: adw::PasswordEntryRow,
     access_key_row: adw::PasswordEntryRow,
+    api_key_row: adw::PasswordEntryRow,
+    resource_preset_row: adw::ComboRow,
     resource_id_row: adw::EntryRow,
+    test_btn: gtk4::Button,
+    test_status_label: gtk4::Label,
 
     suppress_signals: Rc<Cell<bool>>,
     countdown_deadline: Rc<Cell<Option<(Instant, &'static str)>>>,
@@ -315,27 +323,67 @@ impl VoicePage {
         // ── Doubao Streaming ASR PreferencesGroup ────────────────────────
         let doubao_group = adw::PreferencesGroup::builder()
             .title("豆包流式 ASR")
-            .description("字节火山引擎 BigModel 流式语音识别，保存时自动 AES-256-GCM 加密")
+            .description("火山引擎豆包语音识别（默认 2.0 小时版）。填写 APP ID + Access Token（勿填 Secret Key），或新版单密钥 API Key；保存时自动 AES-256-GCM 加密")
             .build();
 
-        let app_key_row = adw::PasswordEntryRow::builder().title("App Key").build();
-        let access_key_row = adw::PasswordEntryRow::builder().title("Access Key").build();
-        let resource_id_row = adw::EntryRow::builder().title("Resource ID").build();
+        let app_key_row = adw::PasswordEntryRow::builder()
+            .title("App Key（火山 APP ID）")
+            .build();
+        let access_key_row = adw::PasswordEntryRow::builder()
+            .title("Access Key（火山 Access Token，勿填 Secret Key）")
+            .build();
+        let api_key_row = adw::PasswordEntryRow::builder()
+            .title("API Key（新版控制台单密钥 X-Api-Key，可选；填此项可留空上方两项）")
+            .build();
+
+        let mut preset_labels: Vec<String> = DOUBAO_RESOURCE_PRESETS
+            .iter()
+            .map(|(id, label)| format!("{label} — {id}"))
+            .collect();
+        preset_labels.push("自定义 Resource ID".to_string());
+        let preset_refs: Vec<&str> = preset_labels.iter().map(String::as_str).collect();
+        let resource_preset_row = adw::ComboRow::builder()
+            .title("服务版本预设")
+            .subtitle("按火山控制台开通的服务选择 2.0 或 1.0，选择后自动填入 Resource ID")
+            .model(&gtk4::StringList::new(&preset_refs))
+            .build();
+
+        let resource_id_row = adw::EntryRow::builder()
+            .title("Resource ID（默认 2.0 小时版 volc.seedasr.sauc.duration）")
+            .build();
 
         doubao_group.add(&app_key_row);
         doubao_group.add(&access_key_row);
+        doubao_group.add(&api_key_row);
+        doubao_group.add(&resource_preset_row);
         doubao_group.add(&resource_id_row);
         content.append(&doubao_group);
+
+        let test_status_label = gtk4::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .selectable(true)
+            .visible(false)
+            .margin_start(6)
+            .margin_end(6)
+            .css_classes(["caption", "dim-label"])
+            .build();
+        content.append(&test_status_label);
 
         let save_row = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .halign(gtk4::Align::End)
             .spacing(10)
             .build();
+        let test_btn = gtk4::Button::builder()
+            .label("测试连接")
+            .css_classes(["pill"])
+            .build();
         let save_btn = gtk4::Button::builder()
             .label("保存配置")
             .css_classes(["suggested-action", "pill"])
             .build();
+        save_row.append(&test_btn);
         save_row.append(&save_btn);
         content.append(&save_row);
 
@@ -380,7 +428,11 @@ impl VoicePage {
             hotwords_row,
             app_key_row,
             access_key_row,
+            api_key_row,
+            resource_preset_row,
             resource_id_row,
+            test_btn,
+            test_status_label,
             suppress_signals: Rc::new(Cell::new(false)),
             countdown_deadline: Rc::new(Cell::new(None)),
             countdown_source: Rc::new(RefCell::new(None)),
@@ -408,6 +460,45 @@ impl VoicePage {
             });
         }
 
+        // Connection test button click handler (tests current form inputs live without requiring save).
+        {
+            let p = page.clone();
+            page.test_btn.connect_clicked(move |_| {
+                p.run_connection_test();
+            });
+        }
+
+        // Doubao Resource ID preset selector <-> text row synchronization.
+        {
+            let p = page.clone();
+            page.resource_preset_row
+                .connect_selected_notify(move |combo| {
+                    if p.suppress_signals.get() {
+                        return;
+                    }
+                    let idx = combo.selected() as usize;
+                    if let Some((preset_id, _)) = DOUBAO_RESOURCE_PRESETS.get(idx) {
+                        p.suppress_signals.set(true);
+                        p.resource_id_row.set_text(preset_id);
+                        p.suppress_signals.set(false);
+                    }
+                });
+        }
+        {
+            let p = page.clone();
+            page.resource_id_row.connect_changed(move |entry| {
+                if p.suppress_signals.get() {
+                    return;
+                }
+                let matched = doubao_resource_preset_index(&entry.text());
+                if p.resource_preset_row.selected() != matched {
+                    p.suppress_signals.set(true);
+                    p.resource_preset_row.set_selected(matched);
+                    p.suppress_signals.set(false);
+                }
+            });
+        }
+
         // Quick toggles auto-save (guarded by suppress_signals so external reloads don't loop).
         for switch in [
             &page.enabled_row,
@@ -427,6 +518,15 @@ impl VoicePage {
         {
             let p = page.clone();
             page.capsule_pos_row.connect_selected_notify(move |_| {
+                if !p.suppress_signals.get() {
+                    p.persist_form(false);
+                }
+            });
+        }
+
+        {
+            let p = page.clone();
+            page.mode_row.connect_selected_notify(move |_| {
                 if !p.suppress_signals.get() {
                     p.persist_form(false);
                 }
@@ -576,7 +676,10 @@ impl VoicePage {
 
         self.app_key_row.set_text(&form.app_key);
         self.access_key_row.set_text(&form.access_key);
+        self.api_key_row.set_text(&form.api_key);
         self.resource_id_row.set_text(&form.resource_id);
+        self.resource_preset_row
+            .set_selected(doubao_resource_preset_index(&form.resource_id));
 
         self.suppress_signals.set(false);
     }
@@ -618,11 +721,83 @@ impl VoicePage {
             notify_on_error: self.notify_error_row.is_active(),
             app_key: self.app_key_row.text().to_string(),
             access_key: self.access_key_row.text().to_string(),
+            api_key: self.api_key_row.text().to_string(),
             resource_id: self.resource_id_row.text().to_string(),
         }
     }
 
-    fn persist_form(&self, show_success_toast: bool) {
+    fn run_connection_test(&self) {
+        let app_key = self.app_key_row.text().to_string();
+        let access_key = self.access_key_row.text().to_string();
+        let api_key = self.api_key_row.text().to_string();
+        let resource_id = self.resource_id_row.text().to_string();
+
+        self.test_btn.set_sensitive(false);
+        self.test_btn.set_label("测试中…");
+        self.test_status_label.remove_css_class("success");
+        self.test_status_label.remove_css_class("error");
+        self.test_status_label.add_css_class("dim-label");
+        self.test_status_label
+            .set_text("正在连接火山引擎豆包流式 ASR 并校验凭据与 Resource ID…");
+        self.test_status_label.set_visible(true);
+
+        let (tx, rx) = async_channel::bounded(1);
+        self.tokio_handle.spawn(async move {
+            let res = test_doubao_connection(&app_key, &access_key, &api_key, &resource_id)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(res).await;
+        });
+
+        let test_btn = self.test_btn.clone();
+        let status_label = self.test_status_label.clone();
+        let toasts = self.toast_overlay.clone();
+        glib::MainContext::default().spawn_local(async move {
+            if let Ok(res) = rx.recv().await {
+                test_btn.set_sensitive(true);
+                test_btn.set_label("测试连接");
+                status_label.remove_css_class("dim-label");
+                match res {
+                    Ok(report) => {
+                        status_label.remove_css_class("error");
+                        status_label.add_css_class("success");
+                        let log_part = report
+                            .log_id
+                            .as_deref()
+                            .map(|id| format!("，logid={id}"))
+                            .unwrap_or_default();
+                        status_label.set_text(&format!(
+                            "✅ 连接成功（{} ms，鉴权={}，Resource ID={}{}）",
+                            report.latency_ms, report.auth_mode, report.resource_id, log_part
+                        ));
+                        status_label.set_visible(true);
+                        toasts.add_toast(adw::Toast::new(&format!(
+                            "豆包流式 ASR 连接成功（{} ms，{}）",
+                            report.latency_ms, report.auth_mode
+                        )));
+                    }
+                    Err(err) => {
+                        status_label.remove_css_class("success");
+                        status_label.add_css_class("error");
+                        status_label.set_text(&format!("❌ 连接失败：{err}"));
+                        status_label.set_visible(true);
+                        toasts.add_toast(adw::Toast::new("豆包连接测试失败，请查看下方诊断信息"));
+                    }
+                }
+            }
+        });
+    }
+
+    fn persist_form(self: &Rc<Self>, show_success_toast: bool) {
+        let msg = if show_success_toast {
+            Some("配置已加密保存".to_string())
+        } else {
+            None
+        };
+        self.persist_form_with_toast(msg);
+    }
+
+    fn persist_form_with_toast(self: &Rc<Self>, success_toast: Option<String>) {
         let form = self.collect_form();
         let autostart_enabled = form.autostart;
         let state = Arc::clone(&self.state);
@@ -648,6 +823,7 @@ impl VoicePage {
         });
 
         let toasts = self.toast_overlay.clone();
+        let page_ref = Rc::clone(self);
         glib::MainContext::default().spawn_local(async move {
             if let Ok(res) = rx.recv().await {
                 match res {
@@ -655,11 +831,12 @@ impl VoicePage {
                         toasts.add_toast(adw::Toast::new(&warning_msg));
                     }
                     Ok(None) => {
-                        if show_success_toast {
-                            toasts.add_toast(adw::Toast::new("配置已加密保存"));
+                        if let Some(msg) = success_toast {
+                            toasts.add_toast(adw::Toast::new(&msg));
                         }
                     }
                     Err(err) => {
+                        page_ref.apply_config_to_widgets(&page_ref.state.current_config());
                         toasts.add_toast(adw::Toast::new(&err));
                     }
                 }
@@ -809,7 +986,7 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
         .title("捕获语音热键")
         .transient_for(parent)
         .modal(true)
-        .default_width(420)
+        .default_width(480)
         .resizable(false)
         .build();
 
@@ -823,7 +1000,7 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
         .build();
 
     let hint = gtk4::Label::builder()
-        .label("请直接按下想要绑定的功能键或组合键（例如 F9、Alt+F8）；如果组合键被 GNOME 拦截（如 Alt+Super），可在下方手动输入。")
+        .label("请直接按下功能键、组合键或双修饰键（如 F9、Alt+F8、Alt+Super）；若组合键被 GNOME 拦截，可直接点选下方预设或手动输入后按 Enter / 点击“应用并生效”。")
         .wrap(true)
         .xalign(0.0)
         .css_classes(["dim-label"])
@@ -836,11 +1013,12 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
         .margin_bottom(14)
         .margin_start(14)
         .margin_end(14)
+        .wrap(true)
         .css_classes(["title-3", "monospace"])
         .build();
 
     let capture_subhint = gtk4::Label::builder()
-        .label("点击此区域后直接按键捕获")
+        .label("点击此区域后直接按键捕获（不支持单独修饰键或普通输入字符）")
         .margin_bottom(10)
         .css_classes(["caption", "dim-label"])
         .build();
@@ -865,9 +1043,19 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
     capture_box.add_controller(click_ctrl);
 
     let manual_entry = gtk4::Entry::builder()
-        .placeholder_text("手动输入热键，如 F9、Alt+F8、Alt+Super")
+        .placeholder_text("手动输入热键，如 F9、Alt+F8、Alt+Super（按 Enter 立即生效）")
         .text(&current)
         .build();
+
+    let preset_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .build();
+    let preset_label = gtk4::Label::builder()
+        .label("常用预设：")
+        .css_classes(["caption", "dim-label"])
+        .build();
+    preset_row.append(&preset_label);
 
     let error_label = gtk4::Label::builder()
         .xalign(0.0)
@@ -883,18 +1071,61 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
         .build();
     let cancel_btn = gtk4::Button::builder().label("取消").build();
     let apply_btn = gtk4::Button::builder()
-        .label("应用热键")
+        .label("应用并生效")
         .css_classes(["suggested-action"])
         .build();
     btn_row.append(&cancel_btn);
     btn_row.append(&apply_btn);
 
+    for preset in ["F9", "Alt+Super", "Alt+F8", "Ctrl+Alt", "CapsLock"] {
+        let chip = gtk4::Button::builder()
+            .label(preset)
+            .css_classes(["flat", "monospace"])
+            .build();
+        let entry = manual_entry.clone();
+        let preview = captured_preview.clone();
+        let err_lbl = error_label.clone();
+        let apply_ref = apply_btn.clone();
+        chip.connect_clicked(move |_| {
+            entry.set_text(preset);
+            preview.set_text(&format!("已选择：{preset}"));
+            err_lbl.set_visible(false);
+            apply_ref.set_sensitive(true);
+            apply_ref.grab_focus();
+        });
+        preset_row.append(&chip);
+    }
+
     vbox.append(&hint);
     vbox.append(&capture_box);
+    vbox.append(&preset_row);
     vbox.append(&manual_entry);
     vbox.append(&error_label);
     vbox.append(&btn_row);
     dialog.set_child(Some(&vbox));
+
+    // Keep preview, validation feedback, and apply button sensitivity in sync while editing.
+    {
+        let preview = captured_preview.clone();
+        let err_lbl = error_label.clone();
+        let apply_ref = apply_btn.clone();
+        manual_entry.connect_changed(move |entry| {
+            let raw = entry.text().to_string();
+            match parse_hotkey(&raw).and_then(|c| validate_voice_hotkey(c).map(|()| c)) {
+                Ok(combo) => {
+                    let canonical = combo.to_string();
+                    preview.set_text(&format!("将绑定：{canonical}"));
+                    err_lbl.set_visible(false);
+                    apply_ref.set_sensitive(true);
+                }
+                Err(err) => {
+                    err_lbl.set_text(&format!("无效热键：{err}"));
+                    err_lbl.set_visible(true);
+                    apply_ref.set_sensitive(false);
+                }
+            }
+        });
+    }
 
     // Attach EventControllerKey exclusively to `capture_box` (Capture phase) so typing
     // Shift/letters/+ inside `manual_entry` can never bubble into press-to-capture.
@@ -904,6 +1135,7 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
         let preview = captured_preview.clone();
         let entry = manual_entry.clone();
         let err_lbl = error_label.clone();
+        let apply_ref = apply_btn.clone();
         key_ctrl.connect_key_pressed(move |_, keyval, _, state| {
             let Some(name) = keyval.name() else {
                 return glib::Propagation::Proceed;
@@ -913,11 +1145,18 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
             let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
             let super_mod = state.contains(gdk::ModifierType::SUPER_MASK);
 
-            match gdk_key_to_combo(&name, ctrl, alt, shift, super_mod) {
-                Ok(combo) => {
+            match capture_gdk_hotkey(&name, ctrl, alt, shift, super_mod) {
+                Ok(GdkCaptureOutcome::Captured(combo)) => {
                     let display = combo.to_string();
-                    preview.set_text(&format!("已捕获：{display}"));
                     entry.set_text(&display);
+                    preview.set_text(&format!("已捕获：{display}"));
+                    err_lbl.set_visible(false);
+                    apply_ref.set_sensitive(true);
+                }
+                Ok(GdkCaptureOutcome::PendingModifier(mods)) => {
+                    // Do not clobber `manual_entry` while user is halfway through pressing
+                    // a multi-modifier or modifier+key combo (e.g. holding Alt before Super).
+                    preview.set_text(&format!("已按住 {mods}… 请继续按第二个键"));
                     err_lbl.set_visible(false);
                 }
                 Err(err) => {
@@ -935,12 +1174,12 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
         cancel_btn.connect_clicked(move |_| dlg.close());
     }
 
-    {
+    let apply_hotkey: Rc<dyn Fn()> = {
         let dlg = dialog.clone();
         let p = page.clone();
         let entry = manual_entry.clone();
         let err_lbl = error_label.clone();
-        apply_btn.connect_clicked(move |_| {
+        Rc::new(move || {
             let raw = entry.text().to_string();
             match parse_hotkey(&raw).and_then(|c| validate_voice_hotkey(c).map(|()| c)) {
                 Ok(combo) => {
@@ -948,13 +1187,23 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
                     *p.hotkey_value.borrow_mut() = canonical.clone();
                     p.hotkey_label.set_text(&canonical);
                     dlg.close();
+                    p.persist_form_with_toast(Some(format!("语音热键已切换为 {canonical}")));
                 }
                 Err(err) => {
                     err_lbl.set_text(&format!("无效热键：{err}"));
                     err_lbl.set_visible(true);
                 }
             }
-        });
+        })
+    };
+
+    {
+        let apply = apply_hotkey.clone();
+        apply_btn.connect_clicked(move |_| apply());
+    }
+    {
+        let apply = apply_hotkey.clone();
+        manual_entry.connect_activate(move |_| apply());
     }
 
     gtk4::prelude::GtkWindowExt::set_focus(&dialog, Some(&capture_box));

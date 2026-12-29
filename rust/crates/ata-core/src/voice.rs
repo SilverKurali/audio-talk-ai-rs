@@ -337,6 +337,7 @@ impl VoiceCoordinator {
                     .push_log(format!("❌ 注册语音热键 {combo} 失败: {err}"));
             } else {
                 self.voice_combo = Some(combo);
+                self.state.push_log(format!("⌨️ 语音热键已生效：{combo}"));
                 info!(%combo, mode = %self.mode, "voice hotkey registered");
             }
         }
@@ -2621,6 +2622,97 @@ mod tests {
             "recorder must not start when no Doubao provider is configured"
         );
         assert_eq!(state.current_partial_text(), "");
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn rebind_hotkey_from_f9_to_alt_super_hot_reloads_and_stops_accepting_f9() {
+        let dir = tempdir().unwrap();
+        let cfg = base_config("toggle", 0);
+        let state = AppState::new(cfg.clone(), dir.path().join("stats.json"));
+
+        let registry = Arc::new(MockAsrRegistry::with_clients(vec![MockAsrClient::new(
+            Duration::ZERO,
+            Duration::from_millis(5),
+            "换绑成功",
+        )]));
+        let rec_factory = Arc::new(MockRecorderFactory::new(0));
+        let registrar = Arc::new(MockHotkeyRegistrar::default());
+        let output = Arc::new(MockOutputDispatcher::default());
+
+        let (tx, rx) = mpsc::channel(16);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::new(
+            state.clone(),
+            registry,
+            rec_factory.clone(),
+            registrar.clone(),
+            output.clone(),
+        );
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+
+        let f9 = parse_hotkey("F9").unwrap();
+        let alt_super = parse_hotkey("Alt+Super").unwrap();
+
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(registrar.registered.lock().unwrap().contains(&f9));
+
+        // Publish rebind to "Alt + Super" (with spaces around '+').
+        let mut updated = cfg;
+        updated.voice.push_to_talk = "Alt + Super".to_string();
+        state.publish_config(updated);
+
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(
+            registrar.unregistered.lock().unwrap().contains(&f9),
+            "old F9 hotkey must be unregistered on rebind"
+        );
+        assert!(
+            registrar.registered.lock().unwrap().contains(&alt_super),
+            "new Alt+Super hotkey must be registered on rebind"
+        );
+        assert!(
+            state
+                .recent_logs()
+                .iter()
+                .any(|line| line.contains("Alt+Super")),
+            "hotkey rebind must be logged for user visibility"
+        );
+
+        // Old F9 must no longer trigger recording.
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(rec_factory.starts.load(Ordering::SeqCst), 0);
+        assert_eq!(state.current_status().state, VoiceState::Idle);
+
+        // New Alt+Super starts and stops recording and dispatches text.
+        tx.send(HotkeyEvent {
+            combo: alt_super,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+
+        tx.send(HotkeyEvent {
+            combo: alt_super,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(*output.pasted.lock().unwrap(), vec!["换绑成功".to_string()]);
 
         shutdown.cancel();
         let _ = handle.await;

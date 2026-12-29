@@ -1,6 +1,6 @@
 # Koe 配置文件示例（Fedora Linux 44–45 GNOME 50/51 Wayland）
 # 默认路径：~/.config/koe/config.toml
-# 首次启动后，敏感凭据（app_key / access_key）会自动以 AES-256-GCM 加密为 enc:<base64>
+# 首次启动后，敏感凭据（app_key / access_key / api_key）会自动以 AES-256-GCM 加密为 enc:<base64>
 # 密钥文件保存在 ~/.config/koe/key（权限 0600），也可直接在 Koe 图形界面中修改所有设置。
 
 [app]
@@ -22,10 +22,14 @@ hotwords = ["Koe", "Fedora", "Wayland", "Libadwaita", "PipeWire"]
 
 # 当前版本仅支持字节跳动火山引擎豆包流式 ASR（doubao）
 # 获取凭据：https://console.volcengine.com/speech/app
+# 鉴权方式二选一：
+#   1) 经典控制台：填写 app_key（火山 APP ID）+ access_key（火山 Access Token，注意不是 Secret Key）
+#   2) 新版控制台单密钥：填写 api_key（X-Api-Key），此时 app_key 与 access_key 可留空
 [[asr_providers]]
 name = "doubao"
 type = "doubao"
 default = true
-app_key = "your_app_key"
-access_key = "your_access_key"
-# resource_id = "volc.bigasr.sauc.duration"  # 可选，留空使用默认豆包流式大模型资源 ID
+app_key = "your_volcengine_app_id"
+access_key = "your_volcengine_access_token"
+# api_key = "your_volcengine_x_api_key"
+# resource_id = "volc.seedasr.sauc.duration"  # 默认豆包 2.0 小时版；1.0 小时版可改为 "volc.bigasr.sauc.duration"

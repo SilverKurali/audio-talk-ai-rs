@@ -16,7 +16,7 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** voice-to-text input me
 ## Features
 
 - **Native GTK4 + Libadwaita Desktop App (`org.silverkurali.Koe`)**: Follows GNOME light/dark theme, accent color, and HiDPI scaling automatically across 3 focused pages:
-  - **Voice & Doubao ASR**: Live status banner and streaming partial transcript preview, usage metrics (total sessions, total characters, average & recent CPM), interactive hotkey capture and validation, `toggle` / `hold` modes, PipeWire audio device selection & refresh, software gain (`0..=10`), stop delay (`0..=5000 ms`), custom hotwords, and Doubao credentials.
+  - **Voice & Doubao ASR**: Live status banner and streaming partial transcript preview, usage metrics (total sessions, total characters, average & recent CPM), interactive hotkey capture with built-in presets, `toggle` / `hold` modes, PipeWire audio device selection & refresh, software gain (`0..=10`), stop delay (`0..=5000 ms`), custom hotwords, plus Doubao 2.0 / 1.0 service presets, `APP ID + Access Token` & `X-Api-Key` auth, and a live **Test Connection** button.
   - **History**: Live search, one-click copy, multi-select and delete-by-date cleanup, and `.txt` / `.json` export via native file dialog.
   - **Diagnostics & Logs**: Asynchronous Fedora 44–45 GNOME Wayland environment checks, one-click copy for fix commands, inline one-click GNOME extension enable button, live re-check backend recovery, and live log viewer.
 - **Native GNOME Shell 50 / 51 Companion Extension (`koe@silverkurali.org`)**:
@@ -89,8 +89,8 @@ koe --verbose           # Enable debug-level logging to /tmp/koe.log
 **Hotkey Rules**:
 
 - Supported global keys and modifier combos: `F9`, `Alt+F8`, `Alt+Super`, `Ctrl+Alt+Shift`, `Tab`, `CapsLock`, etc.
-- Unsupported keys: letters, digits, punctuation, Space, and other text-producing keys.
-- Use the interactive **Key Capture** button in the Voice & Doubao ASR page, or enter modifier-only combos (such as `Alt+Super`) directly if GNOME intercepts them.
+- Unsupported keys: text-producing keys (letters, digits, punctuation, Space) and single bare modifiers (combine at least two modifiers such as `Alt+Super` or pair with a function/special key).
+- Use **Key Capture** in the Voice & Doubao ASR page, or pick a built-in preset / type a combo (such as `Alt+Super`) and press `Enter` or **Apply & Save** for immediate hot-reload.
 
 ## Configuration & Security
 
@@ -119,9 +119,13 @@ hotwords = ["Koe", "Libadwaita", "PipeWire"]
 name = "doubao"
 type = "doubao"
 default = true
-app_key = "your_doubao_app_key"
-access_key = "your_doubao_access_key"
-resource_id = "volc.bigasr.sauc.duration"
+# Option 1 (Classic console): Volcengine APP ID + Access Token (NOT Secret Key)
+app_key = "your_volcengine_app_id"
+access_key = "your_volcengine_access_token"
+# Option 2 (New console single key): X-Api-Key (leave app_key & access_key empty)
+# api_key = "your_volcengine_x_api_key"
+# Default Doubao 2.0 hourly (for 1.0 hourly, set "volc.bigasr.sauc.duration")
+resource_id = "volc.seedasr.sauc.duration"
 ```
 
 ### Secret Encryption & Local Paths
@@ -169,7 +173,7 @@ You are helping a user install and configure Koe (native Fedora Linux 44–45 GN
    - Fix any remaining issues reported by `koe --doctor`.
 
 4. CONFIGURE DOUBAO STREAMING ASR:
-   - Launch `koe` and enter ByteDance Volcengine Doubao Streaming ASR `App Key` and `Access Key` (default `Resource ID`: `volc.bigasr.sauc.duration`) on the Voice & Doubao ASR page (or edit `~/.config/koe/config.toml`; Koe encrypts secrets automatically on launch/save using AES-256-GCM with `~/.config/koe/key`).
+   - Launch `koe` and configure ByteDance Volcengine Doubao Streaming ASR on the Voice & Doubao ASR page: enter `APP ID` (`App Key`) + `Access Token` (`Access Key`, NOT Secret Key), or a new-console single `API Key` (`X-Api-Key`). Pick the matching service preset (default Doubao 2.0 hourly: `volc.seedasr.sauc.duration`; 1.0 hourly: `volc.bigasr.sauc.duration`), click "Test Connection" to verify live connectivity, and save (Koe encrypts secrets automatically using AES-256-GCM with `~/.config/koe/key`).
    - Mention optional login autostart (manages `~/.config/autostart/koe.desktop` with `Exec=koe --background`), default hotkey `F9`, `Esc` to cancel, and `R` to retry.
 
 Always reply in the user's language and walk them through each step.

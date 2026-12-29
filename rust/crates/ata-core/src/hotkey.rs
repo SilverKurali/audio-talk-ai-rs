@@ -468,6 +468,8 @@ pub enum HotkeyParseError {
     Invalid(String),
     #[error("text key {0} cannot be used as a global voice hotkey")]
     TextKeyNotAllowed(String),
+    #[error("single modifier {0} cannot be used alone; combine at least two modifiers (e.g. Alt+Super) or add a function key")]
+    SingleModifierNotAllowed(String),
 }
 
 fn parse_modifier_token(lower: &str) -> Option<Modifier> {
@@ -656,6 +658,11 @@ pub fn validate_voice_hotkey(combo: Combo) -> Result<(), HotkeyParseError> {
     if combo.key.is_none() && combo.mods.is_empty() {
         return Err(HotkeyParseError::Invalid("None".to_string()));
     }
+    if combo.is_modifier_only() && combo.mods.bits().count_ones() < 2 {
+        return Err(HotkeyParseError::SingleModifierNotAllowed(
+            combo.mods.to_string(),
+        ));
+    }
     if let Some(k) = combo.key
         && k.is_text_key()
     {
@@ -707,10 +714,18 @@ mod tests {
     fn validate_voice_hotkey_rejects_text_keys_and_allows_function_or_mod_combos() {
         assert!(validate_voice_hotkey(parse_hotkey("F9").unwrap()).is_ok());
         assert!(validate_voice_hotkey(parse_hotkey("Alt+Super").unwrap()).is_ok());
+        assert!(validate_voice_hotkey(parse_hotkey("Alt + Super").unwrap()).is_ok());
+        assert_eq!(parse_hotkey("Alt + Super").unwrap().to_string(), "Alt+Super");
         assert!(validate_voice_hotkey(parse_hotkey("Ctrl+Alt+Tab").unwrap()).is_ok());
+        assert!(validate_voice_hotkey(parse_hotkey("Ctrl+Shift").unwrap()).is_ok());
         assert!(validate_voice_hotkey(parse_hotkey("A").unwrap()).is_err());
         assert!(validate_voice_hotkey(parse_hotkey("Ctrl+A").unwrap()).is_err());
         assert!(validate_voice_hotkey(parse_hotkey("Space").unwrap()).is_err());
+        // Single bare modifiers collide with normal desktop shortcuts and half-captured combos.
+        assert!(validate_voice_hotkey(parse_hotkey("Ctrl").unwrap()).is_err());
+        assert!(validate_voice_hotkey(parse_hotkey("Alt").unwrap()).is_err());
+        assert!(validate_voice_hotkey(parse_hotkey("Shift").unwrap()).is_err());
+        assert!(validate_voice_hotkey(parse_hotkey("Super").unwrap()).is_err());
     }
 
     #[test]

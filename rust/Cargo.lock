@@ -174,9 +174,10 @@ dependencies = [
 
 [[package]]
 name = "ata-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-channel",
+ "ata-asr",
  "ata-core",
  "ata-wayland",
  "chrono",
@@ -194,7 +195,7 @@ dependencies = [
 
 [[package]]
 name = "ata-asr"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "ata-core",
@@ -210,7 +211,7 @@ dependencies = [
 
 [[package]]
 name = "ata-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ata-app",
  "ata-asr",
@@ -227,7 +228,7 @@ dependencies = [
 
 [[package]]
 name = "ata-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -247,7 +248,7 @@ dependencies = [
 
 [[package]]
 name = "ata-wayland"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-trait",
  "ata-core",

@@ -30,9 +30,9 @@ pub use tray::{
 };
 pub use tray_icon::{CompositeTrayState, render_tray_icon_argb32};
 pub use viewmodel::{
-    DoctorSummary, VoiceDoubaoForm, apply_voice_and_doubao_form, can_offer_enable_extension,
-    filter_history, format_history_export_json, format_history_export_txt, gdk_key_to_combo,
-    summarize_doctor_report, truncate_capsule_text,
+    DoctorSummary, GdkCaptureOutcome, VoiceDoubaoForm, apply_voice_and_doubao_form,
+    can_offer_enable_extension, capture_gdk_hotkey, filter_history, format_history_export_json,
+    format_history_export_txt, gdk_key_to_combo, summarize_doctor_report, truncate_capsule_text,
 };
 pub use window::run_gtk_app;
 
