@@ -134,6 +134,9 @@ jobs:
                 exit 1
               fi
 
+              echo "==> Verifying RPM payload includes %doc config.toml.example"
+              rpm -qpl "${RPM_FILE}" | grep -qx "/usr/share/doc/koe/config.toml.example"
+
               echo "==> Verifying installed system assets"
               for f in \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/metadata.json \
@@ -142,8 +145,7 @@ jobs:
                 /usr/lib/udev/rules.d/70-koe-uinput.rules \
                 /usr/lib/modules-load.d/koe-uinput.conf \
                 /usr/share/applications/org.silverkurali.Koe.desktop \
-                /usr/share/metainfo/org.silverkurali.Koe.metainfo.xml \
-                /usr/share/doc/koe/config.toml.example; do
+                /usr/share/metainfo/org.silverkurali.Koe.metainfo.xml; do
                 test -f "${f}" || { echo "Missing installed file: ${f}" >&2; exit 1; }
               done
             '
