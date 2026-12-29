@@ -9,17 +9,12 @@ name = "koe"
 path = "src/main.rs"
 
 [dependencies]
+ata-app.workspace = true
 ata-asr.workspace = true
 ata-core.workspace = true
-ata-ui.workspace = true
 ata-wayland.workspace = true
-chrono.workspace = true
 clap.workspace = true
-crossterm.workspace = true
-libc.workspace = true
 notify.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
