@@ -770,4 +770,19 @@ mod tests {
             Some(("第一句结束了。第二句。".to_string(), true))
         );
     }
+
+    #[tokio::test]
+    #[ignore = "requires outbound network to openspeech.bytedance.com"]
+    async fn doubao_live_tls_handshake_returns_structured_401_for_dummy_creds() {
+        let err = test_doubao_connection("0000000000", "invalid-token", "", "")
+            .await
+            .expect_err("dummy credentials must fail with HTTP 401");
+        match err {
+            AsrError::Auth(msg) => {
+                assert!(msg.contains("HTTP 401"), "unexpected auth msg: {msg}");
+                assert!(msg.contains("logid="), "expected server logid in {msg}");
+            }
+            other => panic!("expected AsrError::Auth from live TLS handshake, got {other:?}"),
+        }
+    }
 }

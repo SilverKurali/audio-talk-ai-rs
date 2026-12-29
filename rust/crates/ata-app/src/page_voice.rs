@@ -753,36 +753,42 @@ impl VoicePage {
         let status_label = self.test_status_label.clone();
         let toasts = self.toast_overlay.clone();
         glib::MainContext::default().spawn_local(async move {
-            if let Ok(res) = rx.recv().await {
-                test_btn.set_sensitive(true);
-                test_btn.set_label("测试连接");
-                status_label.remove_css_class("dim-label");
-                match res {
-                    Ok(report) => {
-                        status_label.remove_css_class("error");
-                        status_label.add_css_class("success");
-                        let log_part = report
-                            .log_id
-                            .as_deref()
-                            .map(|id| format!("，logid={id}"))
-                            .unwrap_or_default();
-                        status_label.set_text(&format!(
-                            "✅ 连接成功（{} ms，鉴权={}，Resource ID={}{}）",
-                            report.latency_ms, report.auth_mode, report.resource_id, log_part
-                        ));
-                        status_label.set_visible(true);
-                        toasts.add_toast(adw::Toast::new(&format!(
-                            "豆包流式 ASR 连接成功（{} ms，{}）",
-                            report.latency_ms, report.auth_mode
-                        )));
-                    }
-                    Err(err) => {
-                        status_label.remove_css_class("success");
-                        status_label.add_css_class("error");
-                        status_label.set_text(&format!("❌ 连接失败：{err}"));
-                        status_label.set_visible(true);
-                        toasts.add_toast(adw::Toast::new("豆包连接测试失败，请查看下方诊断信息"));
-                    }
+            let outcome = rx.recv().await;
+            test_btn.set_sensitive(true);
+            test_btn.set_label("测试连接");
+            status_label.remove_css_class("dim-label");
+            match outcome {
+                Ok(Ok(report)) => {
+                    status_label.remove_css_class("error");
+                    status_label.add_css_class("success");
+                    let log_part = report
+                        .log_id
+                        .as_deref()
+                        .map(|id| format!("，logid={id}"))
+                        .unwrap_or_default();
+                    status_label.set_text(&format!(
+                        "✅ 连接成功（{} ms，鉴权={}，Resource ID={}{}）",
+                        report.latency_ms, report.auth_mode, report.resource_id, log_part
+                    ));
+                    status_label.set_visible(true);
+                    toasts.add_toast(adw::Toast::new(&format!(
+                        "豆包流式 ASR 连接成功（{} ms，{}）",
+                        report.latency_ms, report.auth_mode
+                    )));
+                }
+                Ok(Err(err)) => {
+                    status_label.remove_css_class("success");
+                    status_label.add_css_class("error");
+                    status_label.set_text(&format!("❌ 连接失败：{err}"));
+                    status_label.set_visible(true);
+                    toasts.add_toast(adw::Toast::new("豆包连接测试失败，请查看下方诊断信息"));
+                }
+                Err(_) => {
+                    status_label.remove_css_class("success");
+                    status_label.add_css_class("error");
+                    status_label.set_text("❌ 连接测试异常中止，请查看 /tmp/koe.log 获取详细信息");
+                    status_label.set_visible(true);
+                    toasts.add_toast(adw::Toast::new("豆包连接测试异常中止"));
                 }
             }
         });

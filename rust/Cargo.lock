@@ -174,7 +174,7 @@ dependencies = [
 
 [[package]]
 name = "ata-app"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-channel",
  "ata-asr",
@@ -195,13 +195,14 @@ dependencies = [
 
 [[package]]
 name = "ata-asr"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "ata-core",
  "flate2",
  "futures-util",
  "rand 0.8.8",
+ "rustls",
  "serde",
  "serde_json",
  "tokio",
@@ -211,7 +212,7 @@ dependencies = [
 
 [[package]]
 name = "ata-cli"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "ata-app",
  "ata-asr",
@@ -228,7 +229,7 @@ dependencies = [
 
 [[package]]
 name = "ata-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -248,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "ata-wayland"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "async-trait",
  "ata-core",
@@ -1549,6 +1550,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "once_cell",
+ "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",

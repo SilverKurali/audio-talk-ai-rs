@@ -627,6 +627,35 @@ impl VoiceCoordinator {
         let registry = self.asr_registry.clone();
         let tx = internal_tx.clone();
         tokio::spawn(async move {
+            struct ConnectCompletionGuard {
+                tx: mpsc::UnboundedSender<InternalEvent>,
+                session_id: u64,
+                session_gen: u64,
+                connect_cancel: CancellationToken,
+                sent: bool,
+            }
+
+            impl Drop for ConnectCompletionGuard {
+                fn drop(&mut self) {
+                    if !self.sent {
+                        let _ = self.tx.send(InternalEvent::AsrConnectFailed {
+                            session_id: self.session_id,
+                            session_gen: self.session_gen,
+                            detail: "ASR 连接任务异常中止，请查看 /tmp/koe.log".to_string(),
+                            was_canceled: self.connect_cancel.is_cancelled(),
+                        });
+                    }
+                }
+            }
+
+            let mut guard = ConnectCompletionGuard {
+                tx: tx.clone(),
+                session_id,
+                session_gen,
+                connect_cancel: connect_cancel.clone(),
+                sent: false,
+            };
+
             let client = match registry.create(
                 &provider_cfg.provider_type,
                 common,
@@ -634,6 +663,7 @@ impl VoiceCoordinator {
             ) {
                 Ok(c) => c,
                 Err(err) => {
+                    guard.sent = true;
                     let _ = tx.send(InternalEvent::AsrConnectFailed {
                         session_id,
                         session_gen,
@@ -646,6 +676,7 @@ impl VoiceCoordinator {
 
             let connect_res = tokio::select! {
                 _ = connect_cancel.cancelled() => {
+                    guard.sent = true;
                     let _ = tx.send(InternalEvent::AsrConnectFailed {
                         session_id,
                         session_gen,
@@ -660,6 +691,7 @@ impl VoiceCoordinator {
                 },
             };
 
+            guard.sent = true;
             match connect_res {
                 Ok(()) => {
                     let _ = tx.send(InternalEvent::AsrConnected {
@@ -2713,6 +2745,89 @@ mod tests {
         wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
         tokio::time::sleep(Duration::from_millis(40)).await;
         assert_eq!(*output.pasted.lock().unwrap(), vec!["换绑成功".to_string()]);
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn asr_connect_panic_transitions_out_of_connecting_to_error() {
+        struct PanickingAsrClient;
+
+        #[async_trait]
+        impl AsrClient for PanickingAsrClient {
+            async fn connect(&self) -> Result<(), AsrError> {
+                panic!("simulated TLS provider panic");
+            }
+            async fn send_audio(&self, _pcm: &[u8], _is_last: bool) -> Result<(), AsrError> {
+                Ok(())
+            }
+            fn results(&self) -> broadcast::Receiver<AsrResult> {
+                broadcast::channel(4).1
+            }
+            async fn wait_final(&self) -> Result<(), AsrError> {
+                Ok(())
+            }
+            fn last_text(&self) -> String {
+                String::new()
+            }
+            async fn close(&self) -> Result<(), AsrError> {
+                Ok(())
+            }
+        }
+
+        struct PanickingAsrRegistry;
+
+        impl AsrRegistry for PanickingAsrRegistry {
+            fn provider_types(&self) -> Vec<String> {
+                vec!["doubao".to_string()]
+            }
+            fn all_meta(&self) -> BTreeMap<String, crate::ProviderMeta> {
+                BTreeMap::new()
+            }
+            fn create(
+                &self,
+                _provider_type: &str,
+                _common: AsrCommon,
+                _cfg: BTreeMap<String, String>,
+            ) -> Result<Arc<dyn AsrClient>, AsrError> {
+                Ok(Arc::new(PanickingAsrClient))
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let cfg = base_config("toggle", 0);
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+        let rec_factory = Arc::new(MockRecorderFactory::new(0));
+        let registrar = Arc::new(MockHotkeyRegistrar::default());
+        let output = Arc::new(MockOutputDispatcher::default());
+
+        let (tx, rx) = mpsc::channel(16);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::new(
+            state.clone(),
+            Arc::new(PanickingAsrRegistry),
+            rec_factory,
+            registrar,
+            output,
+        );
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        tx.send(HotkeyEvent {
+            combo: parse_hotkey("F9").unwrap(),
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+
+        wait_for_state(&state, VoiceState::Error, Duration::from_secs(1)).await;
+        assert!(
+            state.current_status().detail.contains("异常中止"),
+            "unexpected detail: {:?}",
+            state.current_status().detail
+        );
 
         shutdown.cancel();
         let _ = handle.await;
