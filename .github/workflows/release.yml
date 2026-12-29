@@ -1,17 +1,14 @@
-# Cross-platform release workflow.
-# Triggered by pushing a v* tag (e.g. v1.0.0).
+# Fedora Linux 44 & 45 RPM Release workflow for Koe.
+# Triggered by pushing a v* tag (e.g. v0.2.0) or via workflow_dispatch.
 #
-# Builds native binaries for:
-#   - Linux amd64   (full cgo: X11 + Wayland evdev)
-#   - Linux arm64   (full cgo: X11 + Wayland evdev, native arm64 runner)
-#   - macOS amd64   (cgo: cross-compiled on Apple Silicon via GOARCH=amd64)
-#   - macOS arm64   (cgo: Apple Silicon native)
-#   - Windows amd64 (pure Go: Win32 via golang.org/x/sys)
-#   - Windows arm64 (pure Go: Win32 via golang.org/x/sys)
+# Builds native Fedora RPM packages for:
+#   - Fedora 44 x86_64  (fc44.x86_64.rpm)
+#   - Fedora 44 aarch64 (fc44.aarch64.rpm)
+#   - Fedora 45 x86_64  (fc45.x86_64.rpm)
+#   - Fedora 45 aarch64 (fc45.aarch64.rpm)
 #
-# Each binary is packaged as a tar.gz (Linux/macOS) or zip (Windows) with
-# config.toml.example and README, then uploaded to the GitHub Release.
-# Gitee releases are published manually after syncing the tag.
+# Each RPM is smoke-tested with `dnf install` inside its target Fedora container,
+# hashed into SHA256SUMS.txt, and published to GitHub Releases.
 name: Release
 
 on:
@@ -21,159 +18,161 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v1.0.0)'
+        description: 'Release tag (e.g. v0.2.0)'
         required: true
+        type: string
 
 permissions:
   contents: write
 
 jobs:
-  build:
-    name: Build ${{ matrix.os }}-${{ matrix.arch }}
+  verify-version:
+    name: Verify Release Tag & Version Parity
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify tag matches Cargo.toml, koe.spec, and metainfo
+        id: resolve
+        run: |
+          TAG="${{ github.event.inputs.tag }}"
+          if [ -z "${TAG}" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "${GITHUB_OUTPUT}"
+          echo "version=${VERSION}" >> "${GITHUB_OUTPUT}"
+
+          EXPECTED_VERSION="${VERSION}" python3 - <<'PY'
+          import os
+          import re
+          import tomllib
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          expected = os.environ["EXPECTED_VERSION"]
+          cargo = tomllib.loads(Path("rust/Cargo.toml").read_text(encoding="utf-8"))
+          cargo_ver = cargo["workspace"]["package"]["version"]
+
+          spec_text = Path("packaging/rpm/koe.spec").read_text(encoding="utf-8")
+          m = re.search(r"^Version:\s*(\S+)", spec_text, re.MULTILINE)
+          assert m, "Version not found in packaging/rpm/koe.spec"
+          spec_ver = m.group(1)
+
+          meta_root = ET.parse("packaging/rpm/org.silverkurali.Koe.metainfo.xml").getroot()
+          releases = [el.attrib.get("version") for el in meta_root.findall("./releases/release")]
+
+          assert cargo_ver == expected, f"Tag ({expected}) != rust/Cargo.toml ({cargo_ver})"
+          assert spec_ver == expected, f"Tag ({expected}) != packaging/rpm/koe.spec ({spec_ver})"
+          assert expected in releases, f"Version {expected} missing from metainfo releases: {releases}"
+          print(f"Release version verified: {expected}")
+          PY
+
+  build-rpm:
+    name: Build Fedora ${{ matrix.fedora }} (${{ matrix.arch }}) RPM
+    needs: verify-version
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - os: linux
-            arch: amd64
-            runner: ubuntu-latest
-            cgo: '1'
-            goarch: amd64
-          - os: linux
-            arch: arm64
+          - fedora: '44'
+            arch: x86_64
+            runner: ubuntu-24.04
+          - fedora: '44'
+            arch: aarch64
             runner: ubuntu-24.04-arm
-            cgo: '1'
-            goarch: arm64
-          - os: darwin
-            arch: amd64
-            # Cross-compile on Apple Silicon runner (avoids Intel runner queue).
-            runner: macos-latest
-            cgo: '1'
-            goarch: amd64
-          - os: darwin
-            arch: arm64
-            runner: macos-latest
-            cgo: '1'
-            goarch: arm64
-          - os: windows
-            arch: amd64
-            runner: windows-latest
-            cgo: '0'
-            goarch: amd64
-          - os: windows
-            arch: arm64
-            runner: windows-11-arm
-            cgo: '0'
-            goarch: arm64
+          - fedora: '45'
+            arch: x86_64
+            runner: ubuntu-24.04
+          - fedora: '45'
+            arch: aarch64
+            runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v4
 
-      - uses: actions/setup-go@v6
+      - name: Cache Cargo registry and git dependencies
+        uses: actions/cache@v4
         with:
-          go-version: '1.25'
+          path: |
+            ${{ runner.temp }}/cargo-cache/registry/index
+            ${{ runner.temp }}/cargo-cache/registry/cache
+            ${{ runner.temp }}/cargo-cache/git/db
+          key: fedora-${{ matrix.fedora }}-${{ matrix.arch }}-cargo-${{ hashFiles('rust/Cargo.lock') }}
+          restore-keys: |
+            fedora-${{ matrix.fedora }}-${{ matrix.arch }}-cargo-
 
-      - name: Install Linux dependencies (X11/Wayland dev)
-        if: matrix.os == 'linux'
+      - name: Ensure cargo cache and output directories exist
+        run: mkdir -p "${{ runner.temp }}/cargo-cache" release-assets
+
+      - name: Build and verify RPM in Fedora ${{ matrix.fedora }} (${{ matrix.arch }})
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libx11-dev libxtst-dev libxdo-dev \
-            libxrender-dev libxext-dev libxinerama-dev \
-            libwayland-dev libxkbcommon-dev
+          docker run --rm \
+            -v "${{ github.workspace }}:/workspace" \
+            -v "${{ runner.temp }}/cargo-cache:/root/.cargo" \
+            -w /workspace \
+            "quay.io/fedora/fedora:${{ matrix.fedora }}" \
+            bash -euo pipefail -c '
+              dnf install -y --setopt=install_weak_deps=False \
+                cargo rust gcc pkgconf-pkg-config \
+                gtk4-devel libadwaita-devel \
+                rpm-build redhat-rpm-config \
+                tar gzip findutils gawk binutils
 
-      - name: Verify Xcode (macOS)
-        if: matrix.os == 'darwin'
-        run: xcode-select -p
+              RPMBUILD_TOPDIR=/workspace/build/rpmbuild ./packaging/rpm/build-rpm.sh
 
-      - name: Set binary name
-        id: name
-        shell: bash
-        run: |
-          if [ "${{ matrix.os }}" = "windows" ]; then
-            echo "binary=audio-talk-ai.exe" >> $GITHUB_OUTPUT
-          else
-            echo "binary=audio-talk-ai" >> $GITHUB_OUTPUT
-          fi
+              RPM_FILE="$(find /workspace/build/rpmbuild/RPMS -type f -name "*.rpm" | head -n 1)"
+              test -n "${RPM_FILE}"
+              dnf install -y --setopt=install_weak_deps=False "${RPM_FILE}"
+              /usr/bin/koe --version
 
-      - name: Build
-        shell: bash
-        env:
-          CGO_ENABLED: ${{ matrix.cgo }}
-          GOARCH: ${{ matrix.goarch }}
-        run: |
-          go build -trimpath -ldflags="-s -w" \
-            -o ${{ steps.name.outputs.binary }} \
-            ./cmd/audio-talk-ai
+              NEEDED="$(readelf -d /usr/bin/koe | grep NEEDED)"
+              if echo "${NEEDED}" | grep -Eq "libssl|libcrypto|libgtk-3"; then
+                echo "Error: forbidden dynamic dependency detected!" >&2
+                exit 1
+              fi
 
-      - name: Package (Linux/macOS)
-        if: matrix.os != 'windows'
-        shell: bash
-        run: |
-          # workflow_dispatch: use inputs.tag; tag push: use GITHUB_REF_NAME.
-          VERSION="${{ github.event.inputs.tag }}"
-          if [ -z "$VERSION" ]; then VERSION="${GITHUB_REF_NAME}"; fi
-          VERSION="${VERSION#v}"
-          ARCHIVE="audio-talk-ai-${VERSION}-${{ matrix.os }}-${{ matrix.arch }}.tar.gz"
-          tar -czf "$ARCHIVE" \
-            ${{ steps.name.outputs.binary }} \
-            config.toml.example \
-            README.md
-          echo "archive=$ARCHIVE" >> $GITHUB_ENV
+              cp -v "${RPM_FILE}" /workspace/release-assets/
+            '
 
-      - name: Package (Windows)
-        if: matrix.os == 'windows'
-        shell: bash
-        run: |
-          VERSION="${{ github.event.inputs.tag }}"
-          if [ -z "$VERSION" ]; then VERSION="${GITHUB_REF_NAME}"; fi
-          VERSION="${VERSION#v}"
-          ARCHIVE="audio-talk-ai-${VERSION}-${{ matrix.os }}-${{ matrix.arch }}.zip"
-          7z a "$ARCHIVE" \
-            ${{ steps.name.outputs.binary }} \
-            config.toml.example \
-            README.md
-          echo "archive=$ARCHIVE" >> $GITHUB_ENV
+      - name: Restore ownership after container run
+        if: always()
+        run: sudo chown -R "$(id -u):$(id -g)" release-assets/ build/ "${{ runner.temp }}/cargo-cache" 2>/dev/null || true
 
-      - name: Upload artifact
-        uses: actions/upload-artifact@v5
+      - name: Upload RPM artifact
+        uses: actions/upload-artifact@v4
         with:
-          name: audio-talk-ai-${{ matrix.os }}-${{ matrix.arch }}
-          path: ${{ env.archive }}
+          name: koe-rpm-fc${{ matrix.fedora }}-${{ matrix.arch }}
+          path: release-assets/*.rpm
           retention-days: 7
 
-  release-github:
+  publish-release:
     name: Publish GitHub Release
-    needs: build
-    runs-on: ubuntu-latest
+    needs: [verify-version, build-rpm]
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v5
-
-      - name: Download all artifacts
-        uses: actions/download-artifact@v5
+      - name: Download all RPM artifacts
+        uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
 
-      - name: List artifacts
-        run: ls -lh artifacts/
-
-      - name: Resolve release tag
-        id: tag
-        shell: bash
+      - name: Generate SHA256SUMS.txt
         run: |
-          # workflow_dispatch: use inputs.tag; tag push: use GITHUB_REF_NAME.
-          TAG="${{ github.event.inputs.tag }}"
-          if [ -z "$TAG" ]; then TAG="${GITHUB_REF_NAME}"; fi
-          echo "tag=${TAG}" >> $GITHUB_OUTPUT
+          (cd artifacts && sha256sum *.rpm > SHA256SUMS.txt)
+          ls -lh artifacts/
+          cat artifacts/SHA256SUMS.txt
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.tag.outputs.tag }}
-          name: ${{ steps.tag.outputs.tag }}
+          tag_name: ${{ needs.verify-version.outputs.tag }}
+          name: Koe ${{ needs.verify-version.outputs.tag }}
           generate_release_notes: true
           files: artifacts/*
           fail_on_unmatched_files: true

@@ -57,7 +57,8 @@ tar -C "${REPO_ROOT}" \
     LICENSE \
     README.md \
     README.en.md \
-    CHANGELOG.md | tar -C "${STAGE_SRC}" -xf -
+    CHANGELOG.md \
+    config.toml.example | tar -C "${STAGE_SRC}" -xf -
 
 tar -C "${STAGE_DIR}" -czf "${TARBALL}" "${NAME}-${VERSION}"
 

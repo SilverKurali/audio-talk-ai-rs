@@ -1118,4 +1118,24 @@ capsule_position = "top-center"
         assert!(!explicit.app.capsule_enabled);
         assert_eq!(explicit.app.capsule_position, "top-center");
     }
+
+    #[test]
+    fn example_config_toml_parses_with_doubao_provider() {
+        let example = include_str!("../../../../config.toml.example");
+        let cfg: Config = toml::from_str(example).expect("config.toml.example must parse cleanly");
+        assert!(!cfg.app.autostart);
+        assert!(cfg.app.notify_on_error);
+        assert!(cfg.app.capsule_enabled);
+        assert_eq!(cfg.app.capsule_position, "bottom-center");
+        assert!(cfg.voice.enabled);
+        assert_eq!(cfg.voice.mode, "toggle");
+        assert_eq!(cfg.voice.push_to_talk, "F9");
+        assert!(cfg.voice.auto_submit);
+        let doubao = cfg
+            .resolve_doubao_provider()
+            .expect("config.toml.example must define a valid doubao provider");
+        assert_eq!(doubao.provider_type, "doubao");
+        assert!(!doubao.app_key.is_empty());
+        assert!(!doubao.access_key.is_empty());
+    }
 }
