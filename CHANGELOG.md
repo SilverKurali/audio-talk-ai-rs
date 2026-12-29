@@ -2,6 +2,19 @@
 
 All notable project changes are tracked here.
 
+## [0.3.0] - 2026-12-29
+
+### Added
+
+- **豆包 2.0 云端语义顺滑开关（`enable_ddc`，默认开启）**：在「识别准确率与语境优化」卡片中开放 `enable_ddc` 开关，调用豆包 2.0 原生语义顺滑去除「嗯、啊、那个」等口水词、停顿词与语义重复。
+- **本地零延迟口水词优化与语境句子整洁（`tidy_text`，默认开启）**：新增纯 Rust 本地后处理（`ata-core::tidy_transcription`），在不增加任何网络延迟的前提下清理句首残留口水词（保护“那个按钮”与单独“嗯”不被误伤）、修正中英标点前后空格与重复标点，并按热词表在严格词边界上自动校正英文技术术语大小写（如 `pipewire` → `PipeWire`、`github actions` → `GitHub Actions`）。
+- **豆包 2.0 领域上下文与最近对话记忆（`dialog_ctx`）**：
+  - 默认内置面向 **Vibe Coding / 软件开发** 的领域背景提示（`context_prompt`），可在界面自由编辑或一键恢复默认。
+  - 新增 `recent_context_turns`（默认 `5` 轮，范围 `0..=10`）：启动时从本地历史预热，每次转写后自动把最新整洁句按时间倒序附带进豆包 2.0 `corpus.context` 的 `dialog_ctx`（自动控制在 800-token 预算内），并支持一键「清空上文记忆」。
+- **多行自定义热词词库编辑器与 Vibe Coding 预设词包**：
+  - 热词区升级为支持 `#` 注释的多行编辑器，实时显示 `已配置 N / 5000 词`。
+  - 内置 **「+ Vibe Coding 词库」** 一键增量合并（涵盖 AI/Agent、Rust/TS/Python/Go、Fedora/GNOME/Wayland、Git/Docker/Web 90+ 高频技术术语），并支持 **「导入 .txt」**、**「导出 .txt」** 与 **「去重整理」**。
+
 ## [0.2.2] - 2026-12-29
 
 ### Fixed

@@ -16,7 +16,7 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** voice-to-text input me
 ## Features
 
 - **Native GTK4 + Libadwaita Desktop App (`org.silverkurali.Koe`)**: Follows GNOME light/dark theme, accent color, and HiDPI scaling automatically across 3 focused pages:
-  - **Voice & Doubao ASR**: Live status banner and streaming partial transcript preview, usage metrics (total sessions, total characters, average & recent CPM), interactive hotkey capture with built-in presets, `toggle` / `hold` modes, PipeWire audio device selection & refresh, software gain (`0..=10`), stop delay (`0..=5000 ms`), custom hotwords, plus Doubao 2.0 / 1.0 service presets, `APP ID + Access Token` & `X-Api-Key` auth, and a live **Test Connection** button.
+  - **Voice & Doubao ASR**: Live status banner and streaming partial transcript preview, usage metrics (total sessions, total characters, average & recent CPM), interactive hotkey capture with built-in presets, `toggle` / `hold` modes, PipeWire audio device selection & refresh, software gain (`0..=10`), stop delay (`0..=5000 ms`), **Doubao 2.0 / Vibe Coding accuracy suite** (cloud semantic smoothing `enable_ddc`, local zero-latency filler/punctuation/hotword-casing tidier, 2.0 `dialog_ctx` domain prompt & recent turn memory, multi-line hotword editor with one-click Vibe Coding pack & `.txt` import/export), Doubao 2.0 / 1.0 service presets, `APP ID + Access Token` & `X-Api-Key` auth, and a live **Test Connection** button.
   - **History**: Live search, one-click copy, multi-select and delete-by-date cleanup, and `.txt` / `.json` export via native file dialog.
   - **Diagnostics & Logs**: Asynchronous Fedora 44–45 GNOME Wayland environment checks, one-click copy for fix commands, inline one-click GNOME extension enable button, live re-check backend recovery, and live log viewer.
 - **Native GNOME Shell 50 / 51 Companion Extension (`koe@silverkurali.org`)**:
@@ -112,8 +112,12 @@ push_to_talk = "F9"
 language = "zh-CN"
 auto_submit = true                   # true: auto-submit; false: clipboard only
 gain = 0                             # software gain (0..=10)
-stop_delay_ms = 0                    # stop delay in ms (0..=5000)
-hotwords = ["Koe", "Libadwaita", "PipeWire"]
+stop_delay_ms = 0                    # stop delay in ms (0..=5000, 200–350 recommended)
+enable_ddc = true                    # Doubao 2.0 cloud semantic smoothing (filler removal)
+tidy_text = true                     # local sentence tidying & hotword canonical casing
+recent_context_turns = 5             # recent turns sent in Doubao 2.0 dialog_ctx (0..=10)
+context_prompt = "Software engineering and Vibe Coding with AI coding assistants (mixed Chinese/English technical terms, Rust, Fedora, GNOME, Wayland, Git, Docker)."
+hotwords = ["Koe", "Libadwaita", "PipeWire", "Vibe Coding", "GitHub Actions"]
 
 [[asr_providers]]
 name = "doubao"

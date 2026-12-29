@@ -3,6 +3,7 @@ pub mod crypto;
 pub mod history;
 pub mod hotkey;
 pub mod state;
+pub mod tidy;
 pub mod tracker;
 pub mod voice;
 
@@ -15,9 +16,11 @@ use thiserror::Error;
 use tokio::sync::broadcast;
 
 pub use config::{
-    AppConfig, AsrProviderConfig, Config, ConfigError, DEFAULT_DOUBAO_RESOURCE_ID, DebugConfig,
-    VoiceConfig, default_config_path, find_config, has_encrypted_secrets, has_plaintext_secrets,
-    load_config, load_config_raw, migrate_plaintext_secrets, save_config,
+    AppConfig, AsrProviderConfig, Config, ConfigError, DEFAULT_DOUBAO_RESOURCE_ID,
+    DEFAULT_RECENT_CONTEXT_TURNS, DEFAULT_VIBE_CODING_CONTEXT, DebugConfig,
+    MAX_RECENT_CONTEXT_TURNS, VoiceConfig, default_config_path, find_config,
+    has_encrypted_secrets, has_plaintext_secrets, load_config, load_config_raw,
+    migrate_plaintext_secrets, save_config,
 };
 pub use crypto::{
     CryptoError, ENC_PREFIX, decrypt_string, encrypt_string, key_file_path, load_or_create_key_at,
@@ -31,6 +34,7 @@ pub use state::{
     AppState, TranscriptionEvent, VoiceState, VoiceStats, VoiceStatus, count_non_whitespace_chars,
     state_dir, stats_file_path,
 };
+pub use tidy::tidy_transcription;
 pub use tracker::KeyStateTracker;
 pub use voice::{VoiceCoordinator, VoiceTimeouts};
 
@@ -56,6 +60,9 @@ pub enum AsrError {
 pub struct AsrCommon {
     pub language: String,
     pub hotwords: Vec<String>,
+    pub enable_ddc: bool,
+    pub context_prompt: String,
+    pub recent_context: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

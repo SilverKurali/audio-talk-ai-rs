@@ -171,6 +171,8 @@ fn save_persisted_stats(path: &Path, stats: VoiceStats) {
     }
 }
 
+const MAX_RECENT_TRANSCRIPTIONS: usize = 20;
+
 pub struct AppState {
     status_tx: watch::Sender<VoiceStatus>,
     partial_text_tx: watch::Sender<String>,
@@ -178,6 +180,7 @@ pub struct AppState {
     config_tx: watch::Sender<Config>,
     log_tx: broadcast::Sender<String>,
     log_buf: Mutex<VecDeque<String>>,
+    recent_transcriptions: Mutex<VecDeque<String>>,
     transcription_tx: broadcast::Sender<TranscriptionEvent>,
     stats_path: PathBuf,
 }
@@ -198,6 +201,7 @@ impl AppState {
             config_tx,
             log_tx,
             log_buf: Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES)),
+            recent_transcriptions: Mutex::new(VecDeque::with_capacity(MAX_RECENT_TRANSCRIPTIONS)),
             transcription_tx,
             stats_path,
         })
@@ -300,7 +304,50 @@ impl AppState {
     }
 
     pub fn emit_transcription(&self, evt: TranscriptionEvent) {
+        let trimmed = evt.text.trim();
+        if !trimmed.is_empty()
+            && let Ok(mut buf) = self.recent_transcriptions.lock()
+        {
+            buf.push_front(trimmed.to_string());
+            buf.truncate(MAX_RECENT_TRANSCRIPTIONS);
+        }
         let _ = self.transcription_tx.send(evt);
+    }
+
+    /// Seeds the in-memory recent transcription ring buffer (newest-first) at startup.
+    pub fn seed_recent_transcriptions<I>(&self, newest_first: I)
+    where
+        I: IntoIterator<Item = String>,
+    {
+        if let Ok(mut buf) = self.recent_transcriptions.lock() {
+            buf.clear();
+            for raw in newest_first {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    buf.push_back(trimmed.to_string());
+                    if buf.len() >= MAX_RECENT_TRANSCRIPTIONS {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns up to `limit` most recent transcriptions ordered newest-first for Doubao 2.0 `dialog_ctx`.
+    pub fn recent_transcriptions(&self, limit: usize) -> Vec<String> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        self.recent_transcriptions
+            .lock()
+            .map(|buf| buf.iter().take(limit).cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub fn clear_recent_transcriptions(&self) {
+        if let Ok(mut buf) = self.recent_transcriptions.lock() {
+            buf.clear();
+        }
     }
 }
 
@@ -493,5 +540,45 @@ mod tests {
         state.set_partial_text("实时预览".to_string());
         assert!(rx.has_changed().unwrap());
         assert_eq!(&*rx.borrow_and_update(), "实时预览");
+    }
+
+    #[test]
+    fn recent_transcriptions_ring_buffer_is_newest_first_and_bounded() {
+        let dir = tempdir().unwrap();
+        let state = AppState::new(Config::default(), dir.path().join("stats.json"));
+
+        state.seed_recent_transcriptions(vec![
+            "上一句".to_string(),
+            "  ".to_string(),
+            "更早一句".to_string(),
+        ]);
+        assert_eq!(state.recent_transcriptions(5), vec!["上一句", "更早一句"]);
+        assert_eq!(state.recent_transcriptions(1), vec!["上一句"]);
+        assert!(state.recent_transcriptions(0).is_empty());
+
+        state.emit_transcription(TranscriptionEvent {
+            text: "  最新一句  ".to_string(),
+            provider: "doubao".to_string(),
+            duration_secs: 1.0,
+        });
+        assert_eq!(
+            state.recent_transcriptions(3),
+            vec!["最新一句", "上一句", "更早一句"]
+        );
+
+        for i in 0..30 {
+            state.emit_transcription(TranscriptionEvent {
+                text: format!("msg-{i}"),
+                provider: "doubao".to_string(),
+                duration_secs: 0.5,
+            });
+        }
+        let latest = state.recent_transcriptions(25);
+        assert_eq!(latest.len(), MAX_RECENT_TRANSCRIPTIONS);
+        assert_eq!(latest[0], "msg-29");
+        assert_eq!(latest[19], "msg-10");
+
+        state.clear_recent_transcriptions();
+        assert!(state.recent_transcriptions(5).is_empty());
     }
 }

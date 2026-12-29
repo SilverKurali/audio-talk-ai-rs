@@ -616,6 +616,11 @@ impl VoiceCoordinator {
         });
         self.publish_status().await;
 
+        let recent_turns = self
+            .cfg
+            .voice
+            .recent_context_turns
+            .clamp(0, crate::MAX_RECENT_CONTEXT_TURNS) as usize;
         let common = AsrCommon {
             language: if self.cfg.voice.language.is_empty() {
                 "zh-CN".to_string()
@@ -623,6 +628,13 @@ impl VoiceCoordinator {
                 self.cfg.voice.language.clone()
             },
             hotwords: self.cfg.voice.hotwords.clone(),
+            enable_ddc: self.cfg.voice.enable_ddc,
+            context_prompt: self.cfg.voice.context_prompt.clone(),
+            recent_context: if recent_turns > 0 {
+                self.state.recent_transcriptions(recent_turns)
+            } else {
+                Vec::new()
+            },
         };
         let registry = self.asr_registry.clone();
         let tx = internal_tx.clone();
@@ -845,6 +857,8 @@ impl VoiceCoordinator {
         let ledger = self.ledger.clone();
         let cancel_notify = self.cancel_notify.clone();
         let timeouts = self.timeouts;
+        let tidy_text = self.cfg.voice.tidy_text;
+        let hotwords = self.cfg.voice.hotwords.clone();
 
         tokio::spawn(async move {
             state.push_log("🎤 停止录音".to_string());
@@ -910,7 +924,12 @@ impl VoiceCoordinator {
                     }
                 }
 
-                let text = client.last_text();
+                let raw_text = client.last_text();
+                let text = if tidy_text {
+                    crate::tidy_transcription(&raw_text, &hotwords)
+                } else {
+                    raw_text
+                };
                 if !text.is_empty()
                     && session.user_stopped
                     && ledger.lock().unwrap().claim_output(session.session_id)
@@ -2827,6 +2846,126 @@ mod tests {
             state.current_status().detail.contains("异常中止"),
             "unexpected detail: {:?}",
             state.current_status().detail
+        );
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn voice_coordinator_passes_doubao_v2_context_and_tidies_output() {
+        struct RecordingAsrRegistry {
+            captured: Arc<Mutex<Vec<AsrCommon>>>,
+            responses: Mutex<std::collections::VecDeque<String>>,
+        }
+
+        impl AsrRegistry for RecordingAsrRegistry {
+            fn provider_types(&self) -> Vec<String> {
+                vec!["doubao".to_string()]
+            }
+            fn all_meta(&self) -> BTreeMap<String, crate::ProviderMeta> {
+                BTreeMap::new()
+            }
+            fn create(
+                &self,
+                _provider_type: &str,
+                common: AsrCommon,
+                _cfg: BTreeMap<String, String>,
+            ) -> Result<Arc<dyn AsrClient>, AsrError> {
+                self.captured.lock().unwrap().push(common);
+                let text = self
+                    .responses
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_default();
+                Ok(MockAsrClient::new(
+                    Duration::ZERO,
+                    Duration::from_millis(5),
+                    &text,
+                ))
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let mut cfg = base_config("toggle", 0);
+        cfg.voice.enable_ddc = true;
+        cfg.voice.tidy_text = true;
+        cfg.voice.context_prompt = "Vibe Coding 场景".to_string();
+        cfg.voice.recent_context_turns = 3;
+        cfg.voice.hotwords = vec!["PipeWire".to_string(), "GitHub Actions".to_string()];
+
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let registry = Arc::new(RecordingAsrRegistry {
+            captured: captured.clone(),
+            responses: Mutex::new(std::collections::VecDeque::from([
+                "嗯，那个，帮我修一下 pipewire 的配置 ，， 谢谢".to_string(),
+                "呃，再跑一遍 github actions 检查".to_string(),
+            ])),
+        });
+        let rec_factory = Arc::new(MockRecorderFactory::new(0));
+        let registrar = Arc::new(MockHotkeyRegistrar::default());
+        let output = Arc::new(MockOutputDispatcher::default());
+
+        let (tx, rx) = mpsc::channel(16);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::new(
+            state.clone(),
+            registry,
+            rec_factory,
+            registrar,
+            output.clone(),
+        );
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+        let f9 = parse_hotkey("F9").unwrap();
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // Session 1: messy input -> tidied output + stored into recent_transcriptions.
+        for _ in 0..2 {
+            tx.send(HotkeyEvent {
+                combo: f9,
+                kind: HotkeyEventKind::KeyDown,
+                at: Instant::now(),
+            })
+            .await
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        // Session 2: must automatically carry Session 1's tidied text in recent_context.
+        for _ in 0..2 {
+            tx.send(HotkeyEvent {
+                combo: f9,
+                kind: HotkeyEventKind::KeyDown,
+                at: Instant::now(),
+            })
+            .await
+            .unwrap();
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+
+        let pasted = output.pasted.lock().unwrap().clone();
+        assert_eq!(
+            pasted,
+            vec![
+                "帮我修一下 PipeWire 的配置，谢谢".to_string(),
+                "再跑一遍 GitHub Actions 检查".to_string(),
+            ]
+        );
+
+        let calls = captured.lock().unwrap().clone();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].enable_ddc);
+        assert_eq!(calls[0].context_prompt, "Vibe Coding 场景");
+        assert!(calls[0].recent_context.is_empty());
+        assert_eq!(
+            calls[1].recent_context,
+            vec!["帮我修一下 PipeWire 的配置，谢谢".to_string()]
         );
 
         shutdown.cancel();
