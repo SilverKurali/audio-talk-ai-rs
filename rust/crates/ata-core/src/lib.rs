@@ -1,5 +1,6 @@
 pub mod config;
 pub mod crypto;
+pub mod history;
 pub mod hotkey;
 pub mod state;
 pub mod tracker;
@@ -14,13 +15,14 @@ use thiserror::Error;
 use tokio::sync::broadcast;
 
 pub use config::{
-    AsrProviderConfig, Config, ConfigError, DebugConfig, OverlayConfig, VoiceConfig, WebConfig,
+    AppConfig, AsrProviderConfig, Config, ConfigError, DebugConfig, OverlayConfig, VoiceConfig,
     default_config_path, find_config, has_encrypted_secrets, has_plaintext_secrets, load_config,
     load_config_raw, migrate_plaintext_secrets, save_config,
 };
 pub use crypto::{
     CryptoError, ENC_PREFIX, decrypt_string, encrypt_string, key_file_path, load_or_create_key_at,
 };
+pub use history::{HistoryEntry, HistoryStore};
 pub use hotkey::{
     Combo, HotkeyEvent, HotkeyEventKind, HotkeyParseError, KeyCode, Modifier, parse_hotkey,
     parse_hotkeys, validate_voice_hotkey,
