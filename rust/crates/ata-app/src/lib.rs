@@ -11,7 +11,7 @@ pub mod window;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use ata_core::{AppState, AudioRecorderFactory, Config, HistoryStore};
+use ata_core::{AppState, AudioRecorderFactory, HistoryStore};
 use ata_wayland::DoctorReport;
 use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
@@ -41,7 +41,6 @@ pub enum BackendCommand {
     RecheckDoctor,
     CancelRecording,
     RetryRecording,
-    ReloadConfig(Box<Config>),
     Quit,
 }
 

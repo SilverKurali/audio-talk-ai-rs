@@ -225,34 +225,36 @@ fn spawn_history_subscriber(
     })
 }
 
-fn main() -> ExitCode {
-    let cli = Cli::parse();
+struct PrimaryResources {
+    runtime: tokio::runtime::Runtime,
+    shutdown: CancellationToken,
+    config_watcher: Option<RecommendedWatcher>,
+    supervisor_task: JoinHandle<()>,
+    history_task: JoinHandle<()>,
+    signal_task: JoinHandle<()>,
+}
 
-    let resolved_config_path = cli
-        .config
-        .clone()
-        .or_else(find_config)
-        .unwrap_or_else(default_config_path);
-
-    // --doctor runs headless before any GTK/Libadwaita initialization.
-    if cli.doctor {
-        let cfg = match load_config(cli.config.as_deref(), None) {
-            Ok(c) => c,
-            Err(err) => {
-                eprintln!("failed to load config: {err}");
-                return ExitCode::FAILURE;
-            }
-        };
-        let report = run_doctor(&cfg, cli.config.as_deref());
-        print!("{}", report.format_report());
-        return if report.healthy() {
-            ExitCode::SUCCESS
-        } else {
-            ExitCode::FAILURE
-        };
+impl PrimaryResources {
+    fn teardown(self) {
+        self.shutdown.cancel();
+        self.runtime.block_on(async {
+            let _ = tokio::time::timeout(Duration::from_secs(4), async {
+                let _ = self.supervisor_task.await;
+                let _ = self.history_task.await;
+                self.signal_task.abort();
+            })
+            .await;
+        });
+        drop(self.config_watcher);
+        self.runtime.shutdown_timeout(Duration::from_secs(2));
     }
+}
 
-    init_file_tracing(cli.verbose);
+fn initialize_primary_backend(
+    resolved_config_path: PathBuf,
+    verbose: bool,
+) -> Result<(AppLaunchHooks, PrimaryResources), String> {
+    init_file_tracing(verbose);
 
     if resolved_config_path.exists()
         && let Err(err) = migrate_plaintext_secrets(&resolved_config_path, &key_file_path())
@@ -260,26 +262,18 @@ fn main() -> ExitCode {
         error!(error = %err, "failed to encrypt config secrets (config left unchanged)");
     }
 
-    let cfg = match load_config(cli.config.as_deref(), None) {
-        Ok(c) => c,
-        Err(err) => {
-            error!(error = %err, "failed to load config");
-            eprintln!("failed to load config: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
+    let cfg = load_config(Some(&resolved_config_path), None).map_err(|err| {
+        error!(error = %err, "failed to load config");
+        format!("failed to load config: {err}")
+    })?;
 
-    let rt = match tokio::runtime::Builder::new_multi_thread()
+    let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-    {
-        Ok(r) => r,
-        Err(err) => {
+        .map_err(|err| {
             error!(error = %err, "failed to initialize Tokio runtime");
-            eprintln!("failed to initialize Tokio runtime: {err}");
-            return ExitCode::FAILURE;
-        }
-    };
+            format!("failed to initialize Tokio runtime: {err}")
+        })?;
 
     let st_dir = state_dir();
     let _ = fs::create_dir_all(&st_dir);
@@ -290,24 +284,26 @@ fn main() -> ExitCode {
     let output_dispatcher = Arc::new(WaylandOutputDispatcher);
     let shutdown = CancellationToken::new();
 
-    let initial_report = run_doctor(&cfg, cli.config.as_deref());
-    let (doctor_tx, doctor_rx) = watch::channel(initial_report);
+    // Run doctor once with the exact resolved config path; reused as supervisor initial report.
+    let initial_report = run_doctor(&cfg, Some(&resolved_config_path));
+    let (doctor_tx, doctor_rx) = watch::channel(initial_report.clone());
     let (history_changed_tx, history_changed_rx) = watch::channel(0u64);
     let (backend_cmd_tx, backend_cmd_rx) = mpsc::unbounded_channel::<BackendCommand>();
+    let (exit_tx, exit_rx) = mpsc::unbounded_channel::<String>();
 
-    let doctor_config_override = cli.config.clone();
-    let doctor_fn: DoctorFn = Box::new(move |c| run_doctor(c, doctor_config_override.as_deref()));
+    let doctor_cfg_path = resolved_config_path.clone();
+    let doctor_fn: DoctorFn = Arc::new(move |c| run_doctor(c, Some(&doctor_cfg_path)));
 
     let starter_fn = make_real_starter(
         Arc::clone(&app_state),
         asr_registry,
         recorder_factory.clone(),
         output_dispatcher,
-        backend_cmd_tx.clone(),
+        exit_tx,
     );
     let supervisor = BackendSupervisor::new(doctor_fn, starter_fn, doctor_tx);
 
-    let (_config_watcher, supervisor_task, history_task, signal_task) = {
+    let (config_watcher, supervisor_task, history_task, signal_task) = {
         let _guard = rt.enter();
 
         let signal_shutdown = shutdown.clone();
@@ -345,8 +341,10 @@ fn main() -> ExitCode {
         );
         let supervisor_task = spawn_supervisor_loop(
             supervisor,
+            initial_report,
             Arc::clone(&app_state),
             backend_cmd_rx,
+            exit_rx,
             shutdown.clone(),
         );
 
@@ -366,19 +364,67 @@ fn main() -> ExitCode {
         tokio_handle: rt.handle().clone(),
     };
 
-    let exit_status = run_gtk_app(hooks, cli.background);
+    let resources = PrimaryResources {
+        runtime: rt,
+        shutdown,
+        config_watcher,
+        supervisor_task,
+        history_task,
+        signal_task,
+    };
 
-    shutdown.cancel();
-    rt.block_on(async {
-        let _ = tokio::time::timeout(Duration::from_secs(2), async {
-            let _ = supervisor_task.await;
-            let _ = history_task.await;
-            signal_task.abort();
-        })
-        .await;
-    });
-    drop(_config_watcher);
-    rt.shutdown_timeout(Duration::from_secs(2));
+    Ok((hooks, resources))
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+
+    let resolved_config_path = cli
+        .config
+        .clone()
+        .or_else(find_config)
+        .unwrap_or_else(default_config_path);
+
+    // --doctor runs headless before any GTK/Libadwaita initialization.
+    if cli.doctor {
+        let cfg = match load_config(Some(&resolved_config_path), None) {
+            Ok(c) => c,
+            Err(err) => {
+                eprintln!("failed to load config: {err}");
+                return ExitCode::FAILURE;
+            }
+        };
+        let report = run_doctor(&cfg, Some(&resolved_config_path));
+        print!("{}", report.format_report());
+        return if report.healthy() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
+
+    // Defer all backend/runtime/migration initialization until GTK4 confirms this
+    // process is the primary `org.silverkurali.Koe` instance.
+    let resources_slot: Arc<Mutex<Option<PrimaryResources>>> = Arc::new(Mutex::new(None));
+    let resources_for_init = Arc::clone(&resources_slot);
+    let verbose = cli.verbose;
+
+    let exit_status = run_gtk_app(
+        move || {
+            let (hooks, resources) = initialize_primary_backend(resolved_config_path, verbose)?;
+            *resources_for_init.lock().unwrap_or_else(|e| e.into_inner()) = Some(resources);
+            Ok(hooks)
+        },
+        cli.background,
+    );
+
+    if let Some(resources) = resources_slot
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take()
+    {
+        resources.teardown();
+    }
 
     ExitCode::from(exit_status.clamp(0, 255) as u8)
 }

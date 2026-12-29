@@ -84,23 +84,53 @@ pub fn load_or_create_key_at(path: &Path) -> Result<[u8; 32], CryptoError> {
     let mut key = [0u8; 32];
     OsRng.fill_bytes(&mut key);
 
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    if !parent.as_os_str().is_empty() {
         fs::create_dir_all(parent)?;
     }
 
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
-    file.write_all(&key)?;
-    file.flush()?;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    // Write the 32-byte key to a unique 0600 temp file first, then atomically publish via
+    // `hard_link` (which fails with AlreadyExists without overwriting if another caller won).
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("key");
+    let (tmp_path, mut file) = loop {
+        let mut rnd = [0u8; 8];
+        OsRng.fill_bytes(&mut rnd);
+        let suffix = u64::from_le_bytes(rnd);
+        let candidate = parent.join(format!(
+            ".{file_name}.tmp.{}.{suffix:016x}",
+            std::process::id()
+        ));
+        match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&candidate)
+        {
+            Ok(f) => break (candidate, f),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(CryptoError::Io(err)),
+        }
+    };
 
-    Ok(key)
+    let write_res = (|| -> Result<(), std::io::Error> {
+        file.write_all(&key)?;
+        file.flush()?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        drop(file);
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(CryptoError::Io(err));
+    }
+
+    let link_res = fs::hard_link(&tmp_path, path);
+    let _ = fs::remove_file(&tmp_path);
+    match link_res {
+        Ok(()) => Ok(key),
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => load_existing_key_at(path),
+        Err(err) => Err(CryptoError::Io(err)),
+    }
 }
 
 pub fn encrypt_string(plain: &str, key: &[u8; 32]) -> Result<String, CryptoError> {
@@ -227,5 +257,35 @@ mod tests {
                 .and_then(|s| s.to_str()),
             Some("koe")
         );
+    }
+
+    #[test]
+    fn concurrent_load_or_create_key_at_returns_identical_32_byte_key() {
+        let dir = tempdir().unwrap();
+        let kp = dir.path().join("key");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(16));
+        let mut handles = Vec::new();
+        for _ in 0..16 {
+            let p = kp.clone();
+            let b = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                load_or_create_key_at(&p).unwrap()
+            }));
+        }
+        let keys: Vec<[u8; 32]> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        for k in &keys[1..] {
+            assert_eq!(k, &keys[0], "all concurrent callers must observe the same key");
+        }
+        assert_eq!(
+            fs::metadata(&kp).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
     }
 }

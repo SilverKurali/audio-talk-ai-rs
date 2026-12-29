@@ -34,7 +34,7 @@ focused window via /dev/uinput.
 %autosetup -n %{name}-%{version}
 
 %build
-cargo build --manifest-path rust/Cargo.toml --release --locked
+cargo build --manifest-path rust/Cargo.toml --release --locked --target-dir rust/target
 
 %install
 install -Dpm 0755 rust/target/release/koe \
@@ -68,9 +68,9 @@ install -Dpm 0644 packaging/rpm/koe-uinput.conf \
     %{buildroot}/usr/lib/modules-load.d/koe-uinput.conf
 
 %post
-modprobe uinput >/dev/null 2>&1 || :
 udevadm control --reload-rules >/dev/null 2>&1 || :
-udevadm trigger /dev/uinput >/dev/null 2>&1 || :
+modprobe uinput >/dev/null 2>&1 || :
+udevadm trigger --subsystem-match=misc --sysname-match=uinput >/dev/null 2>&1 || :
 gtk-update-icon-cache -q -t -f %{_datadir}/icons/hicolor >/dev/null 2>&1 || :
 update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 cat <<'EOF'

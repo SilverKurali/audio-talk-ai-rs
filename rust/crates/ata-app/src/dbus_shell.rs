@@ -347,24 +347,17 @@ pub fn spawn_shell_dbus_service(
         );
 
         let conn = match zbus::connection::Builder::session() {
-            Ok(builder) => match builder.name(SHELL_BUS_NAME) {
-                Ok(b) => match b.serve_at(SHELL_OBJECT_PATH, iface) {
-                    Ok(b) => match b.build().await {
-                        Ok(c) => c,
-                        Err(err) => {
-                            warn!(error = %err, "failed to start Session D-Bus shell bridge");
-                            ext_attached_tx.send_replace(false);
-                            return;
-                        }
-                    },
+            Ok(builder) => match builder.serve_at(SHELL_OBJECT_PATH, iface) {
+                Ok(b) => match b.build().await {
+                    Ok(c) => c,
                     Err(err) => {
-                        warn!(error = %err, "failed to register D-Bus shell object");
+                        warn!(error = %err, "failed to start Session D-Bus shell bridge");
                         ext_attached_tx.send_replace(false);
                         return;
                     }
                 },
                 Err(err) => {
-                    warn!(error = %err, "failed to request D-Bus shell bus name");
+                    warn!(error = %err, "failed to register D-Bus shell object");
                     ext_attached_tx.send_replace(false);
                     return;
                 }
@@ -375,6 +368,28 @@ pub fn spawn_shell_dbus_service(
                 return;
             }
         };
+
+        // Subscribe to NameOwnerChanged BEFORE advertising SHELL_BUS_NAME so an extension
+        // registering and disconnecting immediately after startup is never missed.
+        let mut owner_changes = match zbus::fdo::DBusProxy::new(&conn).await {
+            Ok(proxy) => match proxy.receive_name_owner_changed().await {
+                Ok(stream) => Some(stream),
+                Err(err) => {
+                    warn!(error = %err, "failed to subscribe to D-Bus NameOwnerChanged");
+                    None
+                }
+            },
+            Err(err) => {
+                warn!(error = %err, "failed to create org.freedesktop.DBus proxy");
+                None
+            }
+        };
+
+        if let Err(err) = conn.request_name(SHELL_BUS_NAME).await {
+            warn!(error = %err, "failed to request D-Bus shell bus name");
+            ext_attached_tx.send_replace(false);
+            return;
+        }
 
         info!(bus = SHELL_BUS_NAME, path = SHELL_OBJECT_PATH, "Session D-Bus shell bridge started");
 
@@ -388,20 +403,6 @@ pub fn spawn_shell_dbus_service(
                 warn!(error = %err, "failed to obtain D-Bus shell interface reference");
                 ext_attached_tx.send_replace(false);
                 return;
-            }
-        };
-
-        let mut owner_changes = match zbus::fdo::DBusProxy::new(&conn).await {
-            Ok(proxy) => match proxy.receive_name_owner_changed().await {
-                Ok(stream) => Some(stream),
-                Err(err) => {
-                    warn!(error = %err, "failed to subscribe to D-Bus NameOwnerChanged");
-                    None
-                }
-            },
-            Err(err) => {
-                warn!(error = %err, "failed to create org.freedesktop.DBus proxy");
-                None
             }
         };
 

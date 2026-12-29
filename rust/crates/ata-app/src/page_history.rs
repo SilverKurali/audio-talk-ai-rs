@@ -152,14 +152,15 @@ impl HistoryPage {
                 .margin_end(12)
                 .build();
 
-            let today = Utc::now().format("%Y-%m-%d").to_string();
+            let initial_today = Utc::now().format("%Y-%m-%d").to_string();
+            let last_default_date = Rc::new(RefCell::new(initial_today.clone()));
             let from_entry = gtk4::Entry::builder()
                 .placeholder_text("开始日期 YYYY-MM-DD")
-                .text(&today)
+                .text(&initial_today)
                 .build();
             let to_entry = gtk4::Entry::builder()
                 .placeholder_text("结束日期 YYYY-MM-DD")
-                .text(&today)
+                .text(&initial_today)
                 .build();
             let confirm_btn = gtk4::Button::builder()
                 .label("确认按日期删除")
@@ -173,6 +174,22 @@ impl HistoryPage {
             popover_box.append(&confirm_btn);
 
             let popover = gtk4::Popover::builder().child(&popover_box).build();
+            {
+                let from_ref = from_entry.clone();
+                let to_ref = to_entry.clone();
+                let last_def = last_default_date.clone();
+                popover.connect_show(move |_| {
+                    let now_today = Utc::now().format("%Y-%m-%d").to_string();
+                    let prev_def = last_def.borrow().clone();
+                    if from_ref.text().trim().is_empty() || from_ref.text().as_str() == prev_def {
+                        from_ref.set_text(&now_today);
+                    }
+                    if to_ref.text().trim().is_empty() || to_ref.text().as_str() == prev_def {
+                        to_ref.set_text(&now_today);
+                    }
+                    *last_def.borrow_mut() = now_today;
+                });
+            }
             date_delete_btn.set_popover(Some(&popover));
 
             let page_ref = page.clone();
@@ -390,7 +407,10 @@ fn parse_utc_date_range(from_str: &str, to_str: &str) -> Option<(DateTime<Utc>, 
         return None;
     }
     let from_dt = DateTime::<Utc>::from_naive_utc_and_offset(from_date.and_hms_opt(0, 0, 0)?, Utc);
-    let to_dt = DateTime::<Utc>::from_naive_utc_and_offset(to_date.and_hms_opt(23, 59, 59)?, Utc);
+    let to_dt = DateTime::<Utc>::from_naive_utc_and_offset(
+        to_date.and_hms_nano_opt(23, 59, 59, 999_999_999)?,
+        Utc,
+    );
     Some((from_dt, to_dt))
 }
 
@@ -402,7 +422,7 @@ mod tests {
     fn parse_utc_date_range_validates_format_and_order() {
         let (from, to) = parse_utc_date_range("2026-12-01", "2026-12-28").unwrap();
         assert_eq!(from.to_rfc3339(), "2026-12-01T00:00:00+00:00");
-        assert_eq!(to.to_rfc3339(), "2026-12-28T23:59:59+00:00");
+        assert_eq!(to.to_rfc3339(), "2026-12-28T23:59:59.999999999+00:00");
 
         assert!(parse_utc_date_range("2026-12-29", "2026-12-28").is_none());
         assert!(parse_utc_date_range("not-a-date", "2026-12-28").is_none());

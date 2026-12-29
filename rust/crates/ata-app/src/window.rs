@@ -63,27 +63,46 @@ impl AppUi {
         self.window.present();
     }
 
-    fn toggle_visible(&self) {
+    fn toggle_visible(&self, doctor_healthy: bool) {
         if self.window.is_visible() {
             self.window.set_visible(false);
         } else {
-            self.window.present();
+            self.present(true, doctor_healthy);
         }
     }
 }
 
-pub fn run_gtk_app(hooks: AppLaunchHooks, start_background: bool) -> i32 {
+/// Runs the single-instance GTK4/Libadwaita application.
+///
+/// `init_primary` is invoked **exclusively** on the primary instance (never on remote
+/// secondary launches), guaranteeing secondary `koe` / `koe --background` commands never
+/// spawn duplicate Tokio runtimes, evdev listeners, or concurrent config migrations.
+pub fn run_gtk_app<F>(init_primary: F, start_background: bool) -> i32
+where
+    F: FnOnce() -> Result<AppLaunchHooks, String> + 'static,
+{
     let app = adw::Application::builder()
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE)
         .build();
 
-    let hooks_cell: Rc<RefCell<Option<AppLaunchHooks>>> = Rc::new(RefCell::new(Some(hooks)));
+    let init_cell: Rc<RefCell<Option<F>>> = Rc::new(RefCell::new(Some(init_primary)));
     let ui_cell: Rc<RefCell<Option<Rc<AppUi>>>> = Rc::new(RefCell::new(None));
     let doctor_healthy_cell: Rc<Cell<bool>> = Rc::new(Cell::new(true));
 
+    // Handle D-Bus / desktop notification activation cleanly without GLib warnings.
     {
-        let hooks_cell = hooks_cell.clone();
+        let ui_cell = ui_cell.clone();
+        let doctor_healthy_cell = doctor_healthy_cell.clone();
+        app.connect_activate(move |_| {
+            if let Some(ui) = ui_cell.borrow().as_ref() {
+                ui.present(true, doctor_healthy_cell.get());
+            }
+        });
+    }
+
+    {
+        let init_cell = init_cell.clone();
         let ui_cell = ui_cell.clone();
         let doctor_healthy_cell = doctor_healthy_cell.clone();
 
@@ -97,14 +116,21 @@ pub fn run_gtk_app(hooks: AppLaunchHooks, start_background: bool) -> i32 {
                 if !is_bg
                     && let Some(ui) = ui_cell.borrow().as_ref()
                 {
-                    ui.present(false, doctor_healthy_cell.get());
+                    ui.present(true, doctor_healthy_cell.get());
                 }
                 return 0;
             }
 
             if ui_cell.borrow().is_none() {
-                let Some(hooks) = hooks_cell.borrow_mut().take() else {
+                let Some(init_fn) = init_cell.borrow_mut().take() else {
                     return 0;
+                };
+                let hooks = match init_fn() {
+                    Ok(h) => h,
+                    Err(err) => {
+                        eprintln!("{err}");
+                        return 1;
+                    }
                 };
                 let initial_doctor = hooks.doctor_rx.borrow().clone();
                 let initial_healthy = initial_doctor.healthy();
@@ -121,7 +147,7 @@ pub fn run_gtk_app(hooks: AppLaunchHooks, start_background: bool) -> i32 {
             } else if !is_bg
                 && let Some(ui) = ui_cell.borrow().as_ref()
             {
-                ui.present(false, doctor_healthy_cell.get());
+                ui.present(true, doctor_healthy_cell.get());
             }
 
             0
@@ -144,6 +170,7 @@ fn build_primary_ui(
     start_background: bool,
 ) -> Rc<AppUi> {
     let hold_guard = Rc::new(RefCell::new(Some(app.hold())));
+    let config_save_lock = Arc::new(tokio::sync::Mutex::new(()));
 
     // Spawn ShellSnapshot publisher + zbus D-Bus bridge + ksni auto-fallback tray on Tokio.
     let initial_cfg = hooks.state.current_config();
@@ -304,6 +331,17 @@ fn build_primary_ui(
         hold_guard: hold_guard.clone(),
     });
 
+    // Dedicated action so clicking the startup diagnostics notification opens Diagnostics directly.
+    let show_diag_action = gio::SimpleAction::new("show-diagnostics", None);
+    {
+        let ui_ref = ui.clone();
+        show_diag_action.connect_activate(move |_, _| {
+            ui_ref.select_page("doctor");
+            ui_ref.window.present();
+        });
+    }
+    app.add_action(&show_diag_action);
+
     // Build the 3 content pages.
     let open_diag_cb: Rc<dyn Fn()> = {
         let ui_ref = ui.clone();
@@ -316,6 +354,7 @@ fn build_primary_ui(
         &initial_doctor,
         hooks.config_path.clone(),
         hooks.key_path.clone(),
+        config_save_lock.clone(),
         hooks.backend_cmd_tx.clone(),
         window.clone(),
         toast_overlay.clone(),
@@ -375,7 +414,8 @@ fn build_primary_ui(
                 app,
                 "koe-doctor-startup",
                 "Koe 需要处理环境诊断",
-                "点击顶部状态栏 Koe 图标即可打开环境诊断并修复缺失项。",
+                "点击此通知或顶部状态栏 Koe 图标即可打开环境诊断并修复缺失项。",
+                Some("app.show-diagnostics"),
             );
         }
     } else {
@@ -413,6 +453,7 @@ fn build_primary_ui(
                                     "koe-voice-error",
                                     "Koe 语音识别出错",
                                     &status.detail,
+                                    None,
                                 );
                             }
                         } else if status.state == VoiceState::Idle {
@@ -440,7 +481,7 @@ fn build_primary_ui(
                         history_page.refresh();
                     }
                     UiEvent::Shell(cmd) => match cmd {
-                        ShellCommand::ToggleWindow => ui_ref.toggle_visible(),
+                        ShellCommand::ToggleWindow => ui_ref.toggle_visible(healthy_cell.get()),
                         ShellCommand::ShowDiagnostics => {
                             ui_ref.select_page("doctor");
                             ui_ref.window.present();
@@ -450,10 +491,14 @@ fn build_primary_ui(
                                 &state,
                                 &config_path,
                                 &key_path,
-                                &backend_tx,
+                                &config_save_lock,
                                 &tokio_handle,
                                 &toasts,
-                                move |cfg| cfg.voice.enabled = val,
+                                move |cfg| {
+                                    let mut next = cfg.clone();
+                                    next.voice.enabled = val;
+                                    Ok(next)
+                                },
                                 None,
                             );
                         }
@@ -462,10 +507,14 @@ fn build_primary_ui(
                                 &state,
                                 &config_path,
                                 &key_path,
-                                &backend_tx,
+                                &config_save_lock,
                                 &tokio_handle,
                                 &toasts,
-                                move |cfg| cfg.voice.auto_submit = val,
+                                move |cfg| {
+                                    let mut next = cfg.clone();
+                                    next.voice.auto_submit = val;
+                                    Ok(next)
+                                },
                                 None,
                             );
                         }
@@ -474,10 +523,14 @@ fn build_primary_ui(
                                 &state,
                                 &config_path,
                                 &key_path,
-                                &backend_tx,
+                                &config_save_lock,
                                 &tokio_handle,
                                 &toasts,
-                                move |cfg| cfg.app.autostart = val,
+                                move |cfg| {
+                                    let mut next = cfg.clone();
+                                    next.app.autostart = val;
+                                    Ok(next)
+                                },
                                 Some(val),
                             );
                         }
@@ -499,47 +552,88 @@ fn build_primary_ui(
     ui
 }
 
+/// Serializes read-modify-save-publish across rapid GUI, D-Bus, and tray toggles so
+/// concurrent mutations never clobber one another or publish out of order.
+pub(crate) async fn persist_config_mutation_serialized<F>(
+    state: Arc<AppState>,
+    config_path: PathBuf,
+    key_path: Option<PathBuf>,
+    save_lock: Arc<tokio::sync::Mutex<()>>,
+    mutate: F,
+    sync_autostart_flag: Option<bool>,
+) -> Result<Option<String>, String>
+where
+    F: FnOnce(&Config) -> Result<Config, String> + Send + 'static,
+{
+    let _guard = save_lock.lock().await;
+    let current = state.current_config();
+    let next = mutate(&current)?;
+
+    let disk_cfg = next.clone();
+    tokio::task::spawn_blocking(move || {
+        save_config(&disk_cfg, Some(&config_path), key_path.as_deref())
+            .map_err(|e| format!("保存配置失败：{e}"))
+    })
+    .await
+    .map_err(|e| format!("保存配置任务异常：{e}"))??;
+
+    // Publish immediately once config.toml has been atomically persisted (even if autostart
+    // file sync subsequently emits a warning).
+    state.publish_config(next);
+
+    if let Some(enabled) = sync_autostart_flag {
+        let autostart_res = tokio::task::spawn_blocking(move || sync_autostart(enabled))
+            .await
+            .map_err(|e| format!("同步开机自启任务异常：{e}"))?;
+        if let Err(err) = autostart_res {
+            return Ok(Some(format!("配置已保存，但同步开机自启失败：{err}")));
+        }
+    }
+
+    Ok(None)
+}
+
 #[allow(clippy::too_many_arguments)]
-fn mutate_and_persist_config(
+fn mutate_and_persist_config<F>(
     state: &Arc<AppState>,
     config_path: &Path,
     key_path: &Option<PathBuf>,
-    backend_tx: &mpsc::UnboundedSender<BackendCommand>,
+    save_lock: &Arc<tokio::sync::Mutex<()>>,
     tokio_handle: &tokio::runtime::Handle,
     toasts: &adw::ToastOverlay,
-    mutate: impl FnOnce(&mut Config),
+    mutate: F,
     sync_autostart_flag: Option<bool>,
-) {
-    let mut next = state.current_config();
-    mutate(&mut next);
-
+) where
+    F: FnOnce(&Config) -> Result<Config, String> + Send + 'static,
+{
+    let state = Arc::clone(state);
     let cfg_path = config_path.to_path_buf();
     let kp = key_path.clone();
-    let disk_cfg = next.clone();
+    let lock = Arc::clone(save_lock);
     let (tx, rx) = async_channel::bounded(1);
 
-    tokio_handle.spawn_blocking(move || {
-        let mut res = save_config(&disk_cfg, Some(&cfg_path), kp.as_deref())
-            .map_err(|e| format!("保存配置失败：{e}"));
-        if res.is_ok()
-            && let Some(enabled) = sync_autostart_flag
-            && let Err(err) = sync_autostart(enabled)
-        {
-            res = Err(format!("同步开机自启失败：{err}"));
-        }
-        let _ = tx.send_blocking(res);
+    tokio_handle.spawn(async move {
+        let res = persist_config_mutation_serialized(
+            state,
+            cfg_path,
+            kp,
+            lock,
+            mutate,
+            sync_autostart_flag,
+        )
+        .await;
+        let _ = tx.send(res).await;
     });
 
-    let state = state.clone();
-    let backend_tx = backend_tx.clone();
     let toasts = toasts.clone();
     glib::MainContext::default().spawn_local(async move {
         if let Ok(res) = rx.recv().await {
             match res {
-                Ok(()) => {
-                    state.publish_config(next.clone());
-                    let _ = backend_tx.send(BackendCommand::ReloadConfig(Box::new(next)));
+                Ok(Some(warning_msg)) => {
+                    warn!(%warning_msg, "autostart sync warning");
+                    toasts.add_toast(adw::Toast::new(&warning_msg));
                 }
+                Ok(None) => {}
                 Err(err) => {
                     warn!(%err, "failed to persist shell toggle");
                     toasts.add_toast(adw::Toast::new(&err));
@@ -562,10 +656,19 @@ fn trigger_clean_quit(
     app.quit();
 }
 
-fn send_desktop_notification(app: &adw::Application, id: &str, title: &str, body: &str) {
+fn send_desktop_notification(
+    app: &adw::Application,
+    id: &str,
+    title: &str,
+    body: &str,
+    default_action: Option<&str>,
+) {
     let notif = gio::Notification::new(title);
     if !body.trim().is_empty() {
         notif.set_body(Some(body));
+    }
+    if let Some(action) = default_action {
+        notif.set_default_action(action);
     }
     app.send_notification(Some(id), &notif);
 }
@@ -705,4 +808,57 @@ fn spawn_tokio_to_gtk_bridge(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use ata_core::load_config;
+    use tempfile::tempdir;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn serialized_config_mutations_preserve_both_concurrent_toggles() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("key");
+        let state = AppState::new(Config::default(), dir.path().join("stats.json"));
+        let save_lock = Arc::new(tokio::sync::Mutex::new(()));
+
+        let t1 = tokio::spawn(persist_config_mutation_serialized(
+            Arc::clone(&state),
+            cfg_path.clone(),
+            Some(key_path.clone()),
+            Arc::clone(&save_lock),
+            |cfg| {
+                let mut next = cfg.clone();
+                next.voice.enabled = false;
+                Ok(next)
+            },
+            None,
+        ));
+        let t2 = tokio::spawn(persist_config_mutation_serialized(
+            Arc::clone(&state),
+            cfg_path.clone(),
+            Some(key_path.clone()),
+            Arc::clone(&save_lock),
+            |cfg| {
+                let mut next = cfg.clone();
+                next.voice.auto_submit = false;
+                Ok(next)
+            },
+            None,
+        ));
+
+        t1.await.unwrap().unwrap();
+        t2.await.unwrap().unwrap();
+
+        let live = state.current_config();
+        assert!(!live.voice.enabled, "first toggle must not be dropped");
+        assert!(!live.voice.auto_submit, "second toggle must not be dropped");
+
+        let on_disk = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
+        assert!(!on_disk.voice.enabled);
+        assert!(!on_disk.voice.auto_submit);
+    }
 }

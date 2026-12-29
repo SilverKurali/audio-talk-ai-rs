@@ -213,13 +213,13 @@ impl Config {
             });
         if let Some(p) = found {
             let mut out = p.clone();
-            if out.resource_id.is_empty() {
+            if out.resource_id.trim().is_empty() {
                 out.resource_id = default_resource_id();
             }
             return Some(out);
         }
         if !self.voice.app_key.is_empty() || !self.voice.access_key.is_empty() {
-            let resource_id = if self.voice.resource_id.is_empty() {
+            let resource_id = if self.voice.resource_id.trim().is_empty() {
                 default_resource_id()
             } else {
                 self.voice.resource_id.clone()

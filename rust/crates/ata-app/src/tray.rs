@@ -206,11 +206,28 @@ pub fn spawn_fallback_tray_task(
         let mut dbus_unavailable = false;
 
         let mut latest_snapshot = snapshot_rx.borrow_and_update().clone();
-        let initial_ext = *ext_attached_rx.borrow_and_update();
+        let mut attached = *ext_attached_rx.borrow_and_update();
+
+        // Give an enabled native GNOME Shell extension a short grace window to call
+        // RegisterExtension(true) on startup so ksni does not briefly flash a duplicate icon.
+        if should_run_fallback_tray(attached) {
+            tokio::select! {
+                _ = shutdown.cancelled() => return,
+                _ = tokio::time::sleep(std::time::Duration::from_millis(300)) => {}
+                res = ext_attached_rx.changed() => {
+                    if res.is_err() {
+                        return;
+                    }
+                    attached = *ext_attached_rx.borrow_and_update();
+                }
+            }
+            latest_snapshot = snapshot_rx.borrow_and_update().clone();
+        }
+
         reconcile_tray_handle(
             &mut handle,
             &mut dbus_unavailable,
-            initial_ext,
+            attached,
             &latest_snapshot,
             &cmd_tx,
         )
@@ -223,7 +240,7 @@ pub fn spawn_fallback_tray_task(
                     if changed.is_err() {
                         break;
                     }
-                    let attached = *ext_attached_rx.borrow_and_update();
+                    attached = *ext_attached_rx.borrow_and_update();
                     reconcile_tray_handle(
                         &mut handle,
                         &mut dbus_unavailable,
@@ -246,6 +263,16 @@ pub fn spawn_fallback_tray_task(
                         if updated.is_none() {
                             handle = None;
                         }
+                    }
+                    if handle.is_none() && should_run_fallback_tray(attached) && !dbus_unavailable {
+                        reconcile_tray_handle(
+                            &mut handle,
+                            &mut dbus_unavailable,
+                            attached,
+                            &latest_snapshot,
+                            &cmd_tx,
+                        )
+                        .await;
                     }
                 }
             }

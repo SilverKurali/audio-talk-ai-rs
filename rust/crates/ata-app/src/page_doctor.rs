@@ -63,10 +63,11 @@ impl DoctorPage {
             .visible(false)
             .build();
 
-        let recheck_btn = gtk4::Button::builder()
-            .label("重新检查")
+        let recheck_content = adw::ButtonContent::builder()
             .icon_name("view-refresh-symbolic")
+            .label("重新检查")
             .build();
+        let recheck_btn = gtk4::Button::builder().child(&recheck_content).build();
 
         {
             let cmd_tx = backend_cmd_tx.clone();

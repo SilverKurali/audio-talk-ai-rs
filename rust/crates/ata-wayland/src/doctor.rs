@@ -259,12 +259,12 @@ fn check_input_access() -> Check {
     }
 
     for dev in &events {
-        if fs::File::open(dev).is_ok() {
+        if crate::hotkey::probe_readable_keyboard(dev) {
             return Check {
                 name: "输入设备权限".to_string(),
                 ok: true,
                 severity: Severity::Required,
-                detail: format!("{} 可读", dev.display()),
+                detail: format!("{} 可读（键盘设备）", dev.display()),
                 notes: Vec::new(),
                 fix: String::new(),
             };
@@ -276,7 +276,7 @@ fn check_input_access() -> Check {
         name: "输入设备权限".to_string(),
         ok: false,
         severity: Severity::Required,
-        detail: format!("无法读取 /dev/input/event*；{group_note}"),
+        detail: format!("未找到可读的键盘设备（/dev/input/event*）；{group_note}"),
         notes: Vec::new(),
         fix: "将当前用户加入 input 组：sudo usermod -aG input \"$USER\"，然后注销并重新登录。"
             .to_string(),

@@ -19,6 +19,7 @@ pub use env::{
 };
 pub use hotkey::{
     EvdevHotkeyBackend, EvdevHotkeyHandle, EvdevProcessor, evdev_code_to_keycode,
+    probe_readable_keyboard,
 };
 pub use recorder::{
     RecorderCommandSpec, WaylandRecorderFactory, apply_gain_s16le, parse_alsa_devices,

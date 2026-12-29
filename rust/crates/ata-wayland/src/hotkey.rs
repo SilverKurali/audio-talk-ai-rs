@@ -269,6 +269,31 @@ fn find_keyboard_devices() -> Result<Vec<PathBuf>, String> {
     Ok(devices)
 }
 
+/// Probes whether `path` can be opened passively (`O_RDONLY | O_NONBLOCK | O_CLOEXEC`)
+/// and reports keyboard capability (`EVIOCGBIT(EV_KEY)` containing `KEY_BACKSPACE`).
+/// Used by doctor checks so non-keyboard `uaccess` event nodes (e.g. gamepads) do not
+/// trigger false-positive input-access passes.
+pub fn probe_readable_keyboard(path: &Path) -> bool {
+    let Ok(file) = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+    else {
+        return false;
+    };
+    let mut bits = [0u8; KEY_BUFF_LEN];
+    // EVIOCGBIT(EV_KEY, KEY_BUFF_LEN) = _IOC(_IOC_READ=2, 'E', 0x20 + EV_KEY, KEY_BUFF_LEN)
+    let req: libc::c_ulong =
+        (2u64 << 30 | ((KEY_BUFF_LEN as u64) << 16) | ((b'E' as u64) << 8) | (0x20 + EV_KEY as u64))
+            as libc::c_ulong;
+    // SAFETY: `bits` is properly sized (`KEY_BUFF_LEN`) for the EVIOCGBIT ioctl request.
+    let rc = unsafe { libc::ioctl(file.as_raw_fd(), req, bits.as_mut_ptr()) };
+    if rc < 0 {
+        return false;
+    }
+    (bits[PROBE_KEY_BACKSPACE / 8] & (1 << (PROBE_KEY_BACKSPACE % 8))) != 0
+}
+
 fn is_keyboard_device(path: &Path) -> bool {
     let Ok(file) = OpenOptions::new()
         .read(true)
@@ -343,10 +368,13 @@ async fn run_evdev_loop(
     }
 
     info!(count = reader_tasks.len(), "evdev hotkey backend started");
-    run_evdev_event_loop(cmd_rx, raw_rx, event_tx, shutdown).await;
+    run_evdev_event_loop(cmd_rx, raw_rx, event_tx, shutdown.clone()).await;
 
     for task in reader_tasks {
         task.abort();
+    }
+    if !shutdown.is_cancelled() {
+        return Err("all keyboard evdev devices disconnected".to_string());
     }
     Ok(())
 }
@@ -647,5 +675,21 @@ mod tests {
             "read_evdev_device failed to exit on n == 0 EOF"
         );
         res.unwrap().unwrap();
+    }
+
+    #[test]
+    fn probe_readable_keyboard_rejects_non_evdev_file_and_missing_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let regular_file = dir.path().join("event99");
+        std::fs::write(&regular_file, b"not-an-evdev-node").unwrap();
+
+        assert!(
+            !probe_readable_keyboard(&regular_file),
+            "regular file failing EVIOCGBIT must not pass keyboard probe"
+        );
+        assert!(
+            !probe_readable_keyboard(&dir.path().join("nonexistent-event")),
+            "missing device node must not pass keyboard probe"
+        );
     }
 }

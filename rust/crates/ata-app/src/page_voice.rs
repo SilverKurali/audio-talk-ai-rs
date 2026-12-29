@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use ata_core::{
     AppState, AudioRecorderFactory, Config, VoiceState, VoiceStats, VoiceStatus, parse_hotkey,
-    save_config, validate_voice_hotkey,
+    validate_voice_hotkey,
 };
 use ata_wayland::DoctorReport;
 use gtk4::{gdk, glib, prelude::*};
@@ -15,8 +15,8 @@ use libadwaita::prelude::*;
 use tokio::sync::mpsc;
 
 use crate::BackendCommand;
-use crate::autostart::sync_autostart;
 use crate::viewmodel::{VoiceDoubaoForm, apply_voice_and_doubao_form, gdk_key_to_combo};
+use crate::window::persist_config_mutation_serialized;
 
 pub(crate) struct VoicePage {
     pub root: gtk4::Box,
@@ -60,7 +60,7 @@ pub(crate) struct VoicePage {
     recorder_factory: Arc<dyn AudioRecorderFactory>,
     config_path: PathBuf,
     key_path: Option<PathBuf>,
-    backend_cmd_tx: mpsc::UnboundedSender<BackendCommand>,
+    config_save_lock: Arc<tokio::sync::Mutex<()>>,
     toast_overlay: adw::ToastOverlay,
     tokio_handle: tokio::runtime::Handle,
 }
@@ -73,6 +73,7 @@ impl VoicePage {
         initial_doctor: &DoctorReport,
         config_path: PathBuf,
         key_path: Option<PathBuf>,
+        config_save_lock: Arc<tokio::sync::Mutex<()>>,
         backend_cmd_tx: mpsc::UnboundedSender<BackendCommand>,
         parent_window: adw::ApplicationWindow,
         toast_overlay: adw::ToastOverlay,
@@ -387,7 +388,7 @@ impl VoicePage {
             recorder_factory,
             config_path,
             key_path,
-            backend_cmd_tx,
+            config_save_lock,
             toast_overlay,
             tokio_handle,
         });
@@ -623,41 +624,37 @@ impl VoicePage {
 
     fn persist_form(&self, show_success_toast: bool) {
         let form = self.collect_form();
-        let current = self.state.current_config();
-        let next_cfg = match apply_voice_and_doubao_form(&current, form) {
-            Ok(cfg) => cfg,
-            Err(err) => {
-                self.toast_overlay
-                    .add_toast(adw::Toast::new(&format!("配置校验失败：{err}")));
-                return;
-            }
-        };
-
+        let autostart_enabled = form.autostart;
+        let state = Arc::clone(&self.state);
         let cfg_path = self.config_path.clone();
         let key_path = self.key_path.clone();
-        let cfg_for_disk = next_cfg.clone();
-        let autostart_enabled = next_cfg.app.autostart;
+        let save_lock = Arc::clone(&self.config_save_lock);
         let (tx, rx) = async_channel::bounded(1);
 
-        self.tokio_handle.spawn_blocking(move || {
-            let save_res = save_config(&cfg_for_disk, Some(&cfg_path), key_path.as_deref())
-                .map_err(|e| format!("保存配置失败：{e}"))
-                .and_then(|()| {
-                    sync_autostart(autostart_enabled)
-                        .map_err(|e| format!("配置已保存，但同步开机自启失败：{e}"))
-                });
-            let _ = tx.send_blocking(save_res);
+        self.tokio_handle.spawn(async move {
+            let res = persist_config_mutation_serialized(
+                state,
+                cfg_path,
+                key_path,
+                save_lock,
+                move |current| {
+                    apply_voice_and_doubao_form(current, form)
+                        .map_err(|e| format!("配置校验失败：{e}"))
+                },
+                Some(autostart_enabled),
+            )
+            .await;
+            let _ = tx.send(res).await;
         });
 
-        let state = self.state.clone();
-        let cmd_tx = self.backend_cmd_tx.clone();
         let toasts = self.toast_overlay.clone();
         glib::MainContext::default().spawn_local(async move {
             if let Ok(res) = rx.recv().await {
                 match res {
-                    Ok(()) => {
-                        state.publish_config(next_cfg.clone());
-                        let _ = cmd_tx.send(BackendCommand::ReloadConfig(Box::new(next_cfg)));
+                    Ok(Some(warning_msg)) => {
+                        toasts.add_toast(adw::Toast::new(&warning_msg));
+                    }
+                    Ok(None) => {
                         if show_success_toast {
                             toasts.add_toast(adw::Toast::new("配置已加密保存"));
                         }
@@ -835,8 +832,37 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
     let current = page.hotkey_value.borrow().clone();
     let captured_preview = gtk4::Label::builder()
         .label(format!("当前热键：{current}"))
+        .margin_top(14)
+        .margin_bottom(14)
+        .margin_start(14)
+        .margin_end(14)
         .css_classes(["title-3", "monospace"])
         .build();
+
+    let capture_subhint = gtk4::Label::builder()
+        .label("点击此区域后直接按键捕获")
+        .margin_bottom(10)
+        .css_classes(["caption", "dim-label"])
+        .build();
+
+    let capture_box = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(2)
+        .focusable(true)
+        .can_focus(true)
+        .css_classes(["card"])
+        .build();
+    capture_box.append(&captured_preview);
+    capture_box.append(&capture_subhint);
+
+    let click_ctrl = gtk4::GestureClick::new();
+    {
+        let cap_ref = capture_box.clone();
+        click_ctrl.connect_pressed(move |_, _, _, _| {
+            cap_ref.grab_focus();
+        });
+    }
+    capture_box.add_controller(click_ctrl);
 
     let manual_entry = gtk4::Entry::builder()
         .placeholder_text("手动输入热键，如 F9、Alt+F8、Alt+Super")
@@ -864,22 +890,21 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
     btn_row.append(&apply_btn);
 
     vbox.append(&hint);
-    vbox.append(&captured_preview);
+    vbox.append(&capture_box);
     vbox.append(&manual_entry);
     vbox.append(&error_label);
     vbox.append(&btn_row);
     dialog.set_child(Some(&vbox));
 
-    // Capture key presses when focus is not actively editing the manual text entry.
+    // Attach EventControllerKey exclusively to `capture_box` (Capture phase) so typing
+    // Shift/letters/+ inside `manual_entry` can never bubble into press-to-capture.
     let key_ctrl = gtk4::EventControllerKey::new();
+    key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
     {
         let preview = captured_preview.clone();
         let entry = manual_entry.clone();
         let err_lbl = error_label.clone();
         key_ctrl.connect_key_pressed(move |_, keyval, _, state| {
-            if entry.has_focus() {
-                return glib::Propagation::Proceed;
-            }
             let Some(name) = keyval.name() else {
                 return glib::Propagation::Proceed;
             };
@@ -903,7 +928,7 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
             glib::Propagation::Stop
         });
     }
-    dialog.add_controller(key_ctrl);
+    capture_box.add_controller(key_ctrl);
 
     {
         let dlg = dialog.clone();
@@ -932,5 +957,6 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
         });
     }
 
+    gtk4::prelude::GtkWindowExt::set_focus(&dialog, Some(&capture_box));
     dialog.present();
 }

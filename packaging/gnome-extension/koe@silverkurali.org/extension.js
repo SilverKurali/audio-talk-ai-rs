@@ -153,6 +153,9 @@ class KoeCapsule {
 
         this._dot.style_class = dotClass;
         this._stateLabel.text = primaryText;
+        this._partialLabel.clutter_text.ellipsize = snapshot.state === 'error'
+            ? Pango.EllipsizeMode.END
+            : Pango.EllipsizeMode.START;
 
         if (secondaryText.length > 0) {
             this._separator.show();
@@ -172,13 +175,22 @@ class KoeCapsule {
         this._showAndPosition();
     }
 
+    _animationsEnabled() {
+        const settings = St.Settings.get();
+        if (!settings.enable_animations)
+            return false;
+        if (St.ReducedMotion && settings.reduced_motion === St.ReducedMotion.REDUCE)
+            return false;
+        return true;
+    }
+
     _showAndPosition() {
         if (!this._container)
             return;
 
         this._container.remove_all_transitions();
 
-        const animate = St.Settings.get().enable_animations;
+        const animate = this._animationsEnabled();
         if (!this._visible) {
             this._visible = true;
             this._container.opacity = animate ? 0 : 255;
@@ -210,8 +222,11 @@ class KoeCapsule {
         if (!monitor || !this._container)
             return;
 
+        const maxAllowedWidth = Math.max(160, Math.min(640, monitor.width - 48));
+        this._container.set_style(`max-width: ${maxAllowedWidth}px;`);
+
         const [, natWidth] = this._container.get_preferred_width(-1);
-        const width = Math.min(natWidth, Math.max(160, monitor.width - 48));
+        const width = Math.min(natWidth, maxAllowedWidth);
         const [, natHeight] = this._container.get_preferred_height(width);
         const height = Math.max(natHeight, 1);
 
@@ -246,7 +261,7 @@ class KoeCapsule {
 
                 this._pulseDimmed = !this._pulseDimmed;
                 const targetOpacity = this._pulseDimmed ? 95 : 255;
-                if (St.Settings.get().enable_animations) {
+                if (this._animationsEnabled()) {
                     this._dot.ease({
                         opacity: targetOpacity,
                         duration: 300,
@@ -282,7 +297,7 @@ class KoeCapsule {
             return;
 
         this._container.remove_all_transitions();
-        if (St.Settings.get().enable_animations) {
+        if (this._animationsEnabled()) {
             this._container.ease({
                 opacity: 0,
                 translation_y: this._position === 'top-center' ? -6 : 6,
