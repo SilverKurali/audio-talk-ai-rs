@@ -6,19 +6,20 @@ use std::time::{Duration, Instant};
 
 use ata_asr::doubao::{DOUBAO_RESOURCE_PRESETS, test_doubao_connection};
 use ata_core::{
-    AppState, AudioRecorderFactory, Config, VoiceState, VoiceStats, VoiceStatus, parse_hotkey,
-    validate_voice_hotkey,
+    AppState, AudioRecorderFactory, Config, DEFAULT_VIBE_CODING_CONTEXT, MAX_RECENT_CONTEXT_TURNS,
+    VoiceState, VoiceStats, VoiceStatus, parse_hotkey, validate_voice_hotkey,
 };
 use ata_wayland::DoctorReport;
-use gtk4::{gdk, glib, prelude::*};
+use gtk4::{gdk, gio, glib, prelude::*};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use tokio::sync::mpsc;
 
 use crate::BackendCommand;
 use crate::viewmodel::{
-    GdkCaptureOutcome, VoiceDoubaoForm, apply_voice_and_doubao_form, capture_gdk_hotkey,
-    doubao_resource_preset_index,
+    GdkCaptureOutcome, MAX_HOTWORDS, VIBE_CODING_HOTWORDS, VoiceDoubaoForm,
+    apply_voice_and_doubao_form, capture_gdk_hotkey, doubao_resource_preset_index,
+    format_hotwords_multiline, merge_hotwords_text, parse_hotwords_text,
 };
 use crate::window::persist_config_mutation_serialized;
 
@@ -50,7 +51,13 @@ pub(crate) struct VoicePage {
     custom_device_row: adw::EntryRow,
     gain_row: adw::SpinRow,
     stop_delay_row: adw::SpinRow,
-    hotwords_row: adw::EntryRow,
+
+    enable_ddc_row: adw::SwitchRow,
+    tidy_text_row: adw::SwitchRow,
+    recent_context_row: adw::SpinRow,
+    context_prompt_view: gtk4::TextView,
+    hotwords_view: gtk4::TextView,
+    hotwords_count_label: gtk4::Label,
 
     app_key_row: adw::PasswordEntryRow,
     access_key_row: adw::PasswordEntryRow,
@@ -296,13 +303,9 @@ impl VoicePage {
 
         let stop_delay_row = adw::SpinRow::builder()
             .title("停止延迟 (ms)")
-            .subtitle("松开/停止热键后额外缓冲毫秒数，范围 0–5000")
+            .subtitle("松开/停止热键后额外缓冲毫秒数，范围 0–5000（推荐 200–350 防止截断尾字）")
             .adjustment(&gtk4::Adjustment::new(0.0, 0.0, 5000.0, 50.0, 200.0, 0.0))
             .digits(0)
-            .build();
-
-        let hotwords_row = adw::EntryRow::builder()
-            .title("识别热词（逗号分隔，项目名/术语将透传至豆包 ASR）")
             .build();
 
         voice_group.add(&enabled_row);
@@ -317,8 +320,165 @@ impl VoicePage {
         voice_group.add(&custom_device_row);
         voice_group.add(&gain_row);
         voice_group.add(&stop_delay_row);
-        voice_group.add(&hotwords_row);
         content.append(&voice_group);
+
+        // ── Accuracy & Vibe Coding Context PreferencesGroup ──────────────
+        let accuracy_group = adw::PreferencesGroup::builder()
+            .title("识别准确率与语境优化（豆包 2.0 / Vibe Coding）")
+            .description("云端语义顺滑、本地口水词与句子整洁、2.0 领域上下文与自定义热词词库")
+            .build();
+
+        let enable_ddc_row = adw::SwitchRow::builder()
+            .title("云端语义顺滑（去除口水词）")
+            .subtitle("开启豆包 2.0 enable_ddc，自动去除「嗯、啊、那个」等语气词与口吃重复")
+            .build();
+        let tidy_text_row = adw::SwitchRow::builder()
+            .title("本地句子整洁与术语校正")
+            .subtitle("零延迟清理句首残留口水词、修正中英标点空格，并按热词表规范英文大小写")
+            .build();
+        let recent_context_row = adw::SpinRow::builder()
+            .title("上下文记忆轮数（dialog_ctx）")
+            .subtitle("自动附带最近 N 条转写作为豆包 2.0 上文，提升连续口述一致性（0=关闭，推荐 5）")
+            .adjustment(&gtk4::Adjustment::new(
+                5.0,
+                0.0,
+                f64::from(MAX_RECENT_CONTEXT_TURNS),
+                1.0,
+                2.0,
+                0.0,
+            ))
+            .digits(0)
+            .build();
+
+        accuracy_group.add(&enable_ddc_row);
+        accuracy_group.add(&tidy_text_row);
+        accuracy_group.add(&recent_context_row);
+        content.append(&accuracy_group);
+
+        // Domain context prompt card (Doubao 2.0 dialog_ctx)
+        let ctx_card = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(8)
+            .css_classes(["card"])
+            .build();
+        let ctx_inner = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(8)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(14)
+            .margin_end(14)
+            .build();
+        let ctx_header = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .build();
+        let ctx_title = gtk4::Label::builder()
+            .label("领域背景提示（豆包 2.0 dialog_ctx）")
+            .xalign(0.0)
+            .hexpand(true)
+            .css_classes(["heading"])
+            .build();
+        let clear_ctx_btn = gtk4::Button::builder()
+            .label("清空上文记忆")
+            .css_classes(["flat"])
+            .build();
+        let reset_ctx_btn = gtk4::Button::builder()
+            .label("恢复 Vibe Coding 默认")
+            .css_classes(["flat"])
+            .build();
+        ctx_header.append(&ctx_title);
+        ctx_header.append(&clear_ctx_btn);
+        ctx_header.append(&reset_ctx_btn);
+        ctx_inner.append(&ctx_header);
+
+        let context_prompt_view = gtk4::TextView::builder()
+            .wrap_mode(gtk4::WrapMode::WordChar)
+            .top_margin(6)
+            .bottom_margin(6)
+            .left_margin(8)
+            .right_margin(8)
+            .build();
+        let ctx_scroller = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .min_content_height(68)
+            .max_content_height(110)
+            .css_classes(["view"])
+            .child(&context_prompt_view)
+            .build();
+        ctx_inner.append(&ctx_scroller);
+        ctx_card.append(&ctx_inner);
+        content.append(&ctx_card);
+
+        // Multi-line hotwords dictionary card
+        let hw_card = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(8)
+            .css_classes(["card"])
+            .build();
+        let hw_inner = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(8)
+            .margin_top(12)
+            .margin_bottom(12)
+            .margin_start(14)
+            .margin_end(14)
+            .build();
+        let hw_header = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .build();
+        let hw_title = gtk4::Label::builder()
+            .label("自定义热词词库（每行一个或逗号分隔，支持 # 注释）")
+            .xalign(0.0)
+            .hexpand(true)
+            .css_classes(["heading"])
+            .build();
+        let hotwords_count_label = gtk4::Label::builder()
+            .label(format!("已配置 0 / {MAX_HOTWORDS} 词"))
+            .css_classes(["caption", "dim-label", "numeric"])
+            .build();
+        hw_header.append(&hw_title);
+        hw_header.append(&hotwords_count_label);
+        hw_inner.append(&hw_header);
+
+        let hw_actions = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(6)
+            .build();
+        let vibe_preset_btn = gtk4::Button::builder()
+            .label("+ Vibe Coding 词库")
+            .build();
+        let import_hw_btn = gtk4::Button::builder().label("导入 .txt").build();
+        let export_hw_btn = gtk4::Button::builder().label("导出 .txt").build();
+        let normalize_hw_btn = gtk4::Button::builder()
+            .label("去重整理")
+            .css_classes(["flat"])
+            .build();
+        hw_actions.append(&vibe_preset_btn);
+        hw_actions.append(&import_hw_btn);
+        hw_actions.append(&export_hw_btn);
+        hw_actions.append(&normalize_hw_btn);
+        hw_inner.append(&hw_actions);
+
+        let hotwords_view = gtk4::TextView::builder()
+            .wrap_mode(gtk4::WrapMode::WordChar)
+            .top_margin(6)
+            .bottom_margin(6)
+            .left_margin(8)
+            .right_margin(8)
+            .css_classes(["monospace"])
+            .build();
+        let hw_scroller = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .min_content_height(132)
+            .max_content_height(220)
+            .css_classes(["view"])
+            .child(&hotwords_view)
+            .build();
+        hw_inner.append(&hw_scroller);
+        hw_card.append(&hw_inner);
+        content.append(&hw_card);
 
         // ── Doubao Streaming ASR PreferencesGroup ────────────────────────
         let doubao_group = adw::PreferencesGroup::builder()
@@ -425,7 +585,12 @@ impl VoicePage {
             custom_device_row,
             gain_row,
             stop_delay_row,
-            hotwords_row,
+            enable_ddc_row,
+            tidy_text_row,
+            recent_context_row,
+            context_prompt_view,
+            hotwords_view,
+            hotwords_count_label,
             app_key_row,
             access_key_row,
             api_key_row,
@@ -457,6 +622,86 @@ impl VoicePage {
             let p = page.clone();
             save_btn.connect_clicked(move |_| {
                 p.persist_form(true);
+            });
+        }
+
+        // Live hotwords counter on text edits.
+        {
+            let p = page.clone();
+            page.hotwords_view.buffer().connect_changed(move |_| {
+                p.refresh_hotwords_count();
+            });
+        }
+
+        // Clear recent dialog_ctx transcription memory.
+        {
+            let p = page.clone();
+            clear_ctx_btn.connect_clicked(move |_| {
+                p.state.clear_recent_transcriptions();
+                p.toast_overlay
+                    .add_toast(adw::Toast::new("已清空本次对话上文记忆"));
+            });
+        }
+
+        // Restore default Vibe Coding context prompt and save immediately.
+        {
+            let p = page.clone();
+            reset_ctx_btn.connect_clicked(move |_| {
+                p.context_prompt_view
+                    .buffer()
+                    .set_text(DEFAULT_VIBE_CODING_CONTEXT);
+                p.persist_form_with_toast(Some("已恢复 Vibe Coding 默认领域提示并生效".to_string()));
+            });
+        }
+
+        // One-click merge curated Vibe Coding hotwords pack and save immediately.
+        {
+            let p = page.clone();
+            vibe_preset_btn.connect_clicked(move |_| {
+                let current = text_view_content(&p.hotwords_view);
+                let (merged, added) = merge_hotwords_text(&current, VIBE_CODING_HOTWORDS);
+                let total = parse_hotwords_text(&merged).len();
+                p.hotwords_view.buffer().set_text(&merged);
+                p.refresh_hotwords_count();
+                let toast = if added > 0 {
+                    format!("已新增 {added} 个 Vibe Coding 热词（共 {total} 词）并生效")
+                } else {
+                    format!("Vibe Coding 词库已在当前热词中（共 {total} 词）")
+                };
+                p.persist_form_with_toast(Some(toast));
+            });
+        }
+
+        // Normalize / deduplicate hotwords buffer.
+        {
+            let p = page.clone();
+            normalize_hw_btn.connect_clicked(move |_| {
+                let words = parse_hotwords_text(&text_view_content(&p.hotwords_view));
+                let formatted = format_hotwords_multiline(&words);
+                p.hotwords_view.buffer().set_text(&formatted);
+                p.refresh_hotwords_count();
+                p.persist_form_with_toast(Some(format!(
+                    "已去重整理热词词库（共 {} 词）并生效",
+                    words.len()
+                )));
+            });
+        }
+
+        // Import hotwords from .txt file (additive merge + immediate save).
+        {
+            let p = page.clone();
+            let win_ref = parent_window.clone();
+            import_hw_btn.connect_clicked(move |_| {
+                trigger_hotwords_import(&p, &win_ref);
+            });
+        }
+
+        // Export hotwords to .txt file (one term per line).
+        {
+            let p = page.clone();
+            let win_ref = parent_window.clone();
+            export_hw_btn.connect_clicked(move |_| {
+                trigger_hotwords_export(&p, &win_ref);
             });
         }
 
@@ -506,6 +751,8 @@ impl VoicePage {
             &page.capsule_enabled_row,
             &page.autostart_row,
             &page.notify_error_row,
+            &page.enable_ddc_row,
+            &page.tidy_text_row,
         ] {
             let p = page.clone();
             switch.connect_active_notify(move |_| {
@@ -672,7 +919,16 @@ impl VoicePage {
 
         self.gain_row.set_value(f64::from(form.gain));
         self.stop_delay_row.set_value(f64::from(form.stop_delay_ms));
-        self.hotwords_row.set_text(&form.hotwords_csv);
+
+        self.enable_ddc_row.set_active(form.enable_ddc);
+        self.tidy_text_row.set_active(form.tidy_text);
+        self.recent_context_row
+            .set_value(f64::from(form.recent_context_turns));
+        self.context_prompt_view
+            .buffer()
+            .set_text(&form.context_prompt);
+        self.hotwords_view.buffer().set_text(&form.hotwords_text);
+        self.refresh_hotwords_count();
 
         self.app_key_row.set_text(&form.app_key);
         self.access_key_row.set_text(&form.access_key);
@@ -682,6 +938,12 @@ impl VoicePage {
             .set_selected(doubao_resource_preset_index(&form.resource_id));
 
         self.suppress_signals.set(false);
+    }
+
+    fn refresh_hotwords_count(&self) {
+        let count = parse_hotwords_text(&text_view_content(&self.hotwords_view)).len();
+        self.hotwords_count_label
+            .set_text(&format!("已配置 {count} / {MAX_HOTWORDS} 词"));
     }
 
     fn collect_form(&self) -> VoiceDoubaoForm {
@@ -714,7 +976,11 @@ impl VoicePage {
             device,
             gain: self.gain_row.value().round() as i32,
             stop_delay_ms: self.stop_delay_row.value().round() as i32,
-            hotwords_csv: self.hotwords_row.text().to_string(),
+            hotwords_text: text_view_content(&self.hotwords_view),
+            enable_ddc: self.enable_ddc_row.is_active(),
+            tidy_text: self.tidy_text_row.is_active(),
+            context_prompt: text_view_content(&self.context_prompt_view),
+            recent_context_turns: self.recent_context_row.value().round() as i32,
             capsule_enabled: self.capsule_enabled_row.is_active(),
             capsule_position,
             autostart: self.autostart_row.is_active(),
@@ -1214,4 +1480,110 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
 
     gtk4::prelude::GtkWindowExt::set_focus(&dialog, Some(&capture_box));
     dialog.present();
+}
+
+fn text_view_content(tv: &gtk4::TextView) -> String {
+    let buf = tv.buffer();
+    buf.text(&buf.start_iter(), &buf.end_iter(), false)
+        .to_string()
+}
+
+fn trigger_hotwords_import(page: &Rc<VoicePage>, parent: &adw::ApplicationWindow) {
+    let dialog = gtk4::FileDialog::builder()
+        .title("导入热词词库 (.txt)")
+        .build();
+    let page_ref = Rc::clone(page);
+    let toasts = page.toast_overlay.clone();
+    let handle = page.tokio_handle.clone();
+
+    dialog.open(Some(parent), gio::Cancellable::NONE, move |res| {
+        let Ok(file) = res else {
+            return;
+        };
+        let Some(path) = file.path() else {
+            toasts.add_toast(adw::Toast::new("仅支持从本地文件系统导入热词文件"));
+            return;
+        };
+        let (tx, rx) = async_channel::bounded(1);
+        let src = path.clone();
+        handle.spawn_blocking(move || {
+            let read_res = std::fs::read_to_string(&src).map_err(|e| e.to_string());
+            let _ = tx.send_blocking(read_res);
+        });
+        let page_done = Rc::clone(&page_ref);
+        let toasts_done = toasts.clone();
+        glib::MainContext::default().spawn_local(async move {
+            match rx.recv().await {
+                Ok(Ok(content)) => {
+                    let current = text_view_content(&page_done.hotwords_view);
+                    let (merged, added) = merge_hotwords_text(&current, &[content.as_str()]);
+                    let total = parse_hotwords_text(&merged).len();
+                    page_done.hotwords_view.buffer().set_text(&merged);
+                    page_done.refresh_hotwords_count();
+                    page_done.persist_form_with_toast(Some(format!(
+                        "已导入 {added} 个新热词（共 {total} 词）并生效"
+                    )));
+                }
+                Ok(Err(err)) => {
+                    toasts_done.add_toast(adw::Toast::new(&format!("导入热词失败：{err}")));
+                }
+                Err(_) => {
+                    toasts_done.add_toast(adw::Toast::new("导入热词任务异常中止"));
+                }
+            }
+        });
+    });
+}
+
+fn trigger_hotwords_export(page: &Rc<VoicePage>, parent: &adw::ApplicationWindow) {
+    let dialog = gtk4::FileDialog::builder()
+        .title("导出热词词库 (.txt)")
+        .initial_name("koe-hotwords.txt")
+        .build();
+    let words = parse_hotwords_text(&text_view_content(&page.hotwords_view));
+    let payload = if words.is_empty() {
+        "# Koe hotwords dictionary (one term per line)\n".to_string()
+    } else {
+        format!(
+            "# Koe hotwords dictionary (one term per line)\n{}\n",
+            format_hotwords_multiline(&words)
+        )
+    };
+    let toasts = page.toast_overlay.clone();
+    let handle = page.tokio_handle.clone();
+
+    dialog.save(Some(parent), gio::Cancellable::NONE, move |res| {
+        let Ok(file) = res else {
+            return;
+        };
+        let Some(path) = file.path() else {
+            toasts.add_toast(adw::Toast::new("仅支持导出到本地文件系统路径"));
+            return;
+        };
+        let (tx, rx) = async_channel::bounded(1);
+        let dest = path.clone();
+        let data = payload.clone();
+        handle.spawn_blocking(move || {
+            let write_res = std::fs::write(&dest, data).map_err(|e| e.to_string());
+            let _ = tx.send_blocking(write_res);
+        });
+        let toasts_done = toasts.clone();
+        glib::MainContext::default().spawn_local(async move {
+            match rx.recv().await {
+                Ok(Ok(())) => {
+                    toasts_done.add_toast(adw::Toast::new(&format!(
+                        "已导出 {} 个热词到 {}",
+                        words.len(),
+                        path.display()
+                    )));
+                }
+                Ok(Err(err)) => {
+                    toasts_done.add_toast(adw::Toast::new(&format!("导出热词失败：{err}")));
+                }
+                Err(_) => {
+                    toasts_done.add_toast(adw::Toast::new("导出热词任务异常中止"));
+                }
+            }
+        });
+    });
 }

@@ -279,6 +279,13 @@ fn initialize_primary_backend(
     let _ = fs::create_dir_all(&st_dir);
     let app_state = AppState::new(cfg.clone(), stats_file_path());
     let history = Arc::new(HistoryStore::new(&st_dir));
+    app_state.seed_recent_transcriptions(
+        history
+            .export_all()
+            .into_iter()
+            .take(20)
+            .map(|entry| entry.text),
+    );
     let asr_registry = Arc::new(BuiltinAsrRegistry::new());
     let recorder_factory = Arc::new(WaylandRecorderFactory);
     let output_dispatcher = Arc::new(WaylandOutputDispatcher);

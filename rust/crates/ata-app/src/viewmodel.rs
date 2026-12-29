@@ -2,11 +2,169 @@ use std::collections::HashSet;
 
 use ata_asr::doubao::DOUBAO_RESOURCE_PRESETS;
 use ata_core::{
-    Combo, Config, DEFAULT_DOUBAO_RESOURCE_ID, HistoryEntry, KeyCode, Modifier, parse_hotkey,
-    validate_voice_hotkey,
+    Combo, Config, DEFAULT_DOUBAO_RESOURCE_ID, MAX_RECENT_CONTEXT_TURNS, HistoryEntry, KeyCode,
+    Modifier, parse_hotkey, validate_voice_hotkey,
 };
 use ata_wayland::{DoctorReport, GnomeExtensionStatus, Severity};
 use chrono::SecondsFormat;
+
+pub const MAX_HOTWORDS: usize = 5000;
+
+/// Curated Vibe Coding hotword pack (AI coding agents, languages, Linux/Fedora/GNOME/Wayland,
+/// Git/DevOps & web stack terms) for one-click import into Doubao 2.0 `corpus.context`.
+pub const VIBE_CODING_HOTWORDS: &[&str] = &[
+    // AI & Vibe Coding workflow
+    "Vibe Coding",
+    "Antigravity",
+    "Claude",
+    "Claude Code",
+    "Gemini",
+    "Codex",
+    "Cursor",
+    "Windsurf",
+    "Copilot",
+    "MCP",
+    "Agent",
+    "Subagent",
+    "Prompt",
+    "Token",
+    "Context",
+    "RAG",
+    "Embedding",
+    "Streaming",
+    "ASR",
+    "LLM",
+    // Languages, build tools & core libraries
+    "Rust",
+    "Cargo",
+    "Clippy",
+    "Rustfmt",
+    "Tokio",
+    "Serde",
+    "rustls",
+    "TypeScript",
+    "JavaScript",
+    "Python",
+    "Pytest",
+    "Node.js",
+    "pnpm",
+    "Bun",
+    "Go",
+    "SQL",
+    "GraphQL",
+    "JSON",
+    "TOML",
+    "YAML",
+    "Markdown",
+    "Regex",
+    // Fedora / GNOME / Wayland stack
+    "Koe",
+    "Fedora",
+    "GNOME",
+    "Wayland",
+    "GTK4",
+    "Libadwaita",
+    "PipeWire",
+    "WirePlumber",
+    "D-Bus",
+    "systemd",
+    "RPM",
+    "DNF",
+    "evdev",
+    "uinput",
+    "Flatpak",
+    "XKB",
+    // Git, cloud, web & engineering terms
+    "Git",
+    "GitHub",
+    "GitHub Actions",
+    "PR",
+    "Commit",
+    "Rebase",
+    "Merge",
+    "Worktree",
+    "Branch",
+    "Docker",
+    "Container",
+    "Kubernetes",
+    "Nginx",
+    "Cloudflare",
+    "Workers",
+    "WebSocket",
+    "TLS",
+    "OAuth",
+    "API",
+    "REST",
+    "gRPC",
+    "CI/CD",
+    "TDD",
+    "Refactor",
+    "Frontend",
+    "Backend",
+    "Fullstack",
+    "Tailwind",
+    "React",
+    "Next.js",
+    "Vite",
+    "PostgreSQL",
+    "Redis",
+    "SQLite",
+];
+
+/// Parses a multi-line or comma/semicolon-separated hotword list (ignoring `#` comment lines),
+/// deduplicating case-insensitively while preserving original casing, capped at `MAX_HOTWORDS`.
+pub fn parse_hotwords_text(raw: &str) -> Vec<String> {
+    let mut seen_lower = HashSet::new();
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed_line = line.trim();
+        if trimmed_line.is_empty() || trimmed_line.starts_with('#') {
+            continue;
+        }
+        for piece in trimmed_line.split([',', '，', ';', '；']) {
+            let word = piece.trim();
+            if word.is_empty() {
+                continue;
+            }
+            if seen_lower.insert(word.to_lowercase()) {
+                out.push(word.to_string());
+                if out.len() >= MAX_HOTWORDS {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn format_hotwords_multiline(words: &[String]) -> String {
+    words.join("\n")
+}
+
+/// Merges additional hotwords into an existing hotword text without duplicating existing terms.
+/// Returns `(normalized_multiline_text, newly_added_count)`.
+pub fn merge_hotwords_text(existing: &str, additions: &[&str]) -> (String, usize) {
+    let mut words = parse_hotwords_text(existing);
+    let mut seen_lower: HashSet<String> = words.iter().map(|w| w.to_lowercase()).collect();
+    let mut added = 0usize;
+
+    for raw in additions {
+        if words.len() >= MAX_HOTWORDS {
+            break;
+        }
+        for item in parse_hotwords_text(raw) {
+            if words.len() >= MAX_HOTWORDS {
+                break;
+            }
+            if seen_lower.insert(item.to_lowercase()) {
+                words.push(item);
+                added += 1;
+            }
+        }
+    }
+
+    (format_hotwords_multiline(&words), added)
+}
 
 /// Returns the preset dropdown index matching `resource_id`, or `DOUBAO_RESOURCE_PRESETS.len()`
 /// ("自定义 Resource ID") when the value does not match any built-in preset.
@@ -32,7 +190,11 @@ pub struct VoiceDoubaoForm {
     pub device: String,
     pub gain: i32,
     pub stop_delay_ms: i32,
-    pub hotwords_csv: String,
+    pub hotwords_text: String,
+    pub enable_ddc: bool,
+    pub tidy_text: bool,
+    pub context_prompt: String,
+    pub recent_context_turns: i32,
     pub capsule_enabled: bool,
     pub capsule_position: String,
     pub autostart: bool,
@@ -77,7 +239,14 @@ impl VoiceDoubaoForm {
             device: cfg.voice.device.clone(),
             gain: cfg.voice.gain.clamp(0, 10),
             stop_delay_ms: cfg.voice.stop_delay_ms.clamp(0, 5000),
-            hotwords_csv: cfg.voice.hotwords.join(", "),
+            hotwords_text: format_hotwords_multiline(&cfg.voice.hotwords),
+            enable_ddc: cfg.voice.enable_ddc,
+            tidy_text: cfg.voice.tidy_text,
+            context_prompt: cfg.voice.context_prompt.clone(),
+            recent_context_turns: cfg
+                .voice
+                .recent_context_turns
+                .clamp(0, MAX_RECENT_CONTEXT_TURNS),
             capsule_enabled: cfg.app.capsule_enabled,
             capsule_position: if cfg.app.capsule_position == "top-center" {
                 "top-center".to_string()
@@ -352,18 +521,6 @@ pub fn gdk_key_to_combo(
     }
 }
 
-fn parse_hotwords_csv(csv: &str) -> Vec<String> {
-    let mut seen = HashSet::new();
-    let mut out = Vec::new();
-    for raw in csv.split([',', '，', '\n']) {
-        let word = raw.trim();
-        if !word.is_empty() && seen.insert(word.to_string()) {
-            out.push(word.to_string());
-        }
-    }
-    out
-}
-
 pub fn apply_voice_and_doubao_form(cfg: &Config, form: VoiceDoubaoForm) -> Result<Config, String> {
     let combo = parse_hotkey(&form.push_to_talk).map_err(|e| e.to_string())?;
     validate_voice_hotkey(combo).map_err(|e| e.to_string())?;
@@ -388,7 +545,11 @@ pub fn apply_voice_and_doubao_form(cfg: &Config, form: VoiceDoubaoForm) -> Resul
     next.voice.device = form.device.trim().to_string();
     next.voice.gain = form.gain.clamp(0, 10);
     next.voice.stop_delay_ms = form.stop_delay_ms.clamp(0, 5000);
-    next.voice.hotwords = parse_hotwords_csv(&form.hotwords_csv);
+    next.voice.hotwords = parse_hotwords_text(&form.hotwords_text);
+    next.voice.enable_ddc = form.enable_ddc;
+    next.voice.tidy_text = form.tidy_text;
+    next.voice.context_prompt = form.context_prompt.trim().to_string();
+    next.voice.recent_context_turns = form.recent_context_turns.clamp(0, MAX_RECENT_CONTEXT_TURNS);
 
     next.app.capsule_enabled = form.capsule_enabled;
     next.app.capsule_position = capsule_position;
@@ -565,6 +726,30 @@ mod tests {
     }
 
     #[test]
+    fn hotword_parser_and_vibe_coding_preset_merger_deduplicate_and_ignore_comments() {
+        let parsed = parse_hotwords_text(
+            "# Vibe Coding dictionary\nKoe, pipewire\nPipeWire；Wayland\n\n# comment\nRust\n",
+        );
+        assert_eq!(parsed, vec!["Koe", "pipewire", "Wayland", "Rust"]);
+
+        let (merged, added) = merge_hotwords_text("koe\nCustomProj", VIBE_CODING_HOTWORDS);
+        assert!(added >= 50, "expected curated Vibe Coding pack, added={added}");
+        let words = parse_hotwords_text(&merged);
+        // Existing casing for "koe" and "CustomProj" must be preserved without duplicating "Koe".
+        assert_eq!(words[0], "koe");
+        assert_eq!(words[1], "CustomProj");
+        assert_eq!(
+            words.iter().filter(|w| w.eq_ignore_ascii_case("koe")).count(),
+            1
+        );
+
+        // Merging again adds zero duplicates.
+        let (merged_again, added_again) = merge_hotwords_text(&merged, VIBE_CODING_HOTWORDS);
+        assert_eq!(added_again, 0);
+        assert_eq!(merged_again, merged);
+    }
+
+    #[test]
     fn apply_voice_and_doubao_form_validates_hotkey_and_preserves_legacy_providers() {
         let mut cfg = Config::default();
         cfg.voice.app_key = "legacy-app".to_string();
@@ -585,7 +770,11 @@ mod tests {
             device: String::new(),
             gain: 2,
             stop_delay_ms: 200,
-            hotwords_csv: "Koe, PipeWire".to_string(),
+            hotwords_text: "Koe\nPipeWire".to_string(),
+            enable_ddc: true,
+            tidy_text: true,
+            context_prompt: "Vibe Coding 提示".to_string(),
+            recent_context_turns: 6,
             capsule_enabled: true,
             capsule_position: "bottom-center".to_string(),
             autostart: false,
@@ -601,11 +790,19 @@ mod tests {
         good_form.push_to_talk = "Alt+F8".to_string();
         good_form.capsule_position = "top-center".to_string();
         good_form.autostart = true;
-        good_form.hotwords_csv = "Koe, PipeWire， Wayland , ".to_string();
+        good_form.enable_ddc = false;
+        good_form.tidy_text = false;
+        good_form.context_prompt = "  Rust + Fedora 开发  ".to_string();
+        good_form.recent_context_turns = 99;
+        good_form.hotwords_text = "# note\nKoe, PipeWire， Wayland , \n".to_string();
 
         let next = apply_voice_and_doubao_form(&cfg, good_form).unwrap();
         assert_eq!(next.voice.push_to_talk, "Alt+F8");
         assert_eq!(next.voice.hotwords, vec!["Koe", "PipeWire", "Wayland"]);
+        assert!(!next.voice.enable_ddc);
+        assert!(!next.voice.tidy_text);
+        assert_eq!(next.voice.context_prompt, "Rust + Fedora 开发");
+        assert_eq!(next.voice.recent_context_turns, MAX_RECENT_CONTEXT_TURNS);
         assert_eq!(next.app.capsule_position, "top-center");
         assert!(next.app.autostart);
         assert!(next.voice.app_key.is_empty());
@@ -633,7 +830,11 @@ mod tests {
         assert_eq!(roundtrip_form.access_key, "new-access");
         assert!(roundtrip_form.api_key.is_empty());
         assert_eq!(roundtrip_form.resource_id, DEFAULT_DOUBAO_RESOURCE_ID);
-        assert_eq!(roundtrip_form.hotwords_csv, "Koe, PipeWire, Wayland");
+        assert_eq!(roundtrip_form.hotwords_text, "Koe\nPipeWire\nWayland");
+        assert!(!roundtrip_form.enable_ddc);
+        assert!(!roundtrip_form.tidy_text);
+        assert_eq!(roundtrip_form.context_prompt, "Rust + Fedora 开发");
+        assert_eq!(roundtrip_form.recent_context_turns, MAX_RECENT_CONTEXT_TURNS);
 
         // New-console single X-Api-Key round-trip & preset dropdown index lookup.
         roundtrip_form.app_key.clear();

@@ -151,20 +151,96 @@ pub fn meta() -> ProviderMeta {
     }
 }
 
-pub fn build_hotwords_context(words: &[String]) -> Option<String> {
-    let mut seen = HashSet::new();
-    let mut items = Vec::new();
-    for raw in words {
+const MAX_DOUBAO_HOTWORDS: usize = 5000;
+const MAX_CONTEXT_PROMPT_CHARS: usize = 300;
+const MAX_DIALOG_CTX_TOTAL_CHARS: usize = 700;
+const MAX_DIALOG_CTX_ITEMS: usize = 12;
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    let clean = text
+        .replace(['\r', '\n'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = clean.chars();
+    let out: String = chars.by_ref().take(max_chars).collect();
+    out
+}
+
+/// Builds the JSON string for Doubao SAUC v3 `request.corpus.context`, supporting both
+/// `hotwords` (up to 5000 words) and Seed ASR 2.0 `context_type: "dialog_ctx"` (`context_data`
+/// ordered newest-first within a conservative character budget well below the 800-token limit).
+pub fn build_corpus_context(
+    hotwords: &[String],
+    context_prompt: &str,
+    recent_context: &[String],
+) -> Option<String> {
+    let mut root = serde_json::Map::new();
+
+    let mut seen_words = HashSet::new();
+    let mut hw_items = Vec::new();
+    for raw in hotwords {
         let w = raw.trim();
-        if w.is_empty() || !seen.insert(w.to_string()) {
+        if w.is_empty() || !seen_words.insert(w.to_string()) {
             continue;
         }
-        items.push(json!({ "word": w }));
+        hw_items.push(json!({ "word": w }));
+        if hw_items.len() >= MAX_DOUBAO_HOTWORDS {
+            break;
+        }
     }
-    if items.is_empty() {
+    if !hw_items.is_empty() {
+        root.insert("hotwords".to_string(), serde_json::Value::Array(hw_items));
+    }
+
+    let mut ctx_data = Vec::new();
+    let mut seen_ctx = HashSet::new();
+    let mut used_chars = 0usize;
+
+    let prompt_clean = truncate_chars(context_prompt, MAX_CONTEXT_PROMPT_CHARS);
+    if !prompt_clean.is_empty() {
+        used_chars += prompt_clean.chars().count();
+        seen_ctx.insert(prompt_clean.clone());
+        ctx_data.push(json!({ "text": prompt_clean }));
+    }
+
+    for raw in recent_context {
+        if ctx_data.len() >= MAX_DIALOG_CTX_ITEMS {
+            break;
+        }
+        let item = truncate_chars(raw, 200);
+        if item.is_empty() || !seen_ctx.insert(item.clone()) {
+            continue;
+        }
+        let item_chars = item.chars().count();
+        if used_chars + item_chars > MAX_DIALOG_CTX_TOTAL_CHARS {
+            let remaining = MAX_DIALOG_CTX_TOTAL_CHARS.saturating_sub(used_chars);
+            if remaining >= 16 {
+                let clipped: String = item.chars().take(remaining).collect();
+                ctx_data.push(json!({ "text": clipped }));
+            }
+            break;
+        }
+        used_chars += item_chars;
+        ctx_data.push(json!({ "text": item }));
+    }
+
+    if !ctx_data.is_empty() {
+        root.insert("context_type".to_string(), json!("dialog_ctx"));
+        root.insert(
+            "context_data".to_string(),
+            serde_json::Value::Array(ctx_data),
+        );
+    }
+
+    if root.is_empty() {
         return None;
     }
-    serde_json::to_string(&json!({ "hotwords": items })).ok()
+    serde_json::to_string(&serde_json::Value::Object(root)).ok()
+}
+
+pub fn build_hotwords_context(words: &[String]) -> Option<String> {
+    build_corpus_context(words, "", &[])
 }
 
 pub fn encode_full_client_request(common: &AsrCommon) -> Vec<u8> {
@@ -172,13 +248,17 @@ pub fn encode_full_client_request(common: &AsrCommon) -> Vec<u8> {
         "model_name": "bigmodel",
         "enable_itn": true,
         "enable_punc": true,
-        "enable_ddc": false,
+        "enable_ddc": common.enable_ddc,
         "enable_word": false,
         "enable_nonstream": true,
         "result_type": "full",
         "show_utterances": true,
     });
-    if let Some(ctx) = build_hotwords_context(&common.hotwords) {
+    if let Some(ctx) = build_corpus_context(
+        &common.hotwords,
+        &common.context_prompt,
+        &common.recent_context,
+    ) {
         request["corpus"] = json!({ "context": ctx });
     }
     let payload = json!({
@@ -646,16 +726,56 @@ mod tests {
         assert_eq!(parsed_ctx["hotwords"][0]["word"], "Fedora");
         assert_eq!(parsed_ctx["hotwords"][1]["word"], "GNOME");
 
-        // Full client request frame header + length + JSON
+        // Full client request frame header + length + JSON (with enable_ddc & Doubao 2.0 dialog_ctx)
         let req_frame = encode_full_client_request(&AsrCommon {
             language: "zh-CN".to_string(),
-            hotwords: vec!["Wayland".to_string()],
+            hotwords: vec!["Wayland".to_string(), "PipeWire".to_string()],
+            enable_ddc: true,
+            context_prompt: "Vibe Coding 场景，使用 Rust 和 Fedora GNOME".to_string(),
+            recent_context: vec![
+                "帮我修一下 tokio-tungstenite 的 TLS 问题".to_string(),
+                "再跑一遍 cargo clippy".to_string(),
+            ],
         });
         assert_eq!(&req_frame[0..4], &[0x11, 0x10, 0x10, 0x00]);
         let req_len = u32::from_be_bytes(req_frame[4..8].try_into().unwrap()) as usize;
         assert_eq!(req_frame.len(), 8 + req_len);
         let req_payload: serde_json::Value = serde_json::from_slice(&req_frame[8..]).unwrap();
         assert_eq!(req_payload["user"]["uid"], "koe");
+        assert_eq!(req_payload["request"]["enable_ddc"], true);
+        let corpus_str = req_payload["request"]["corpus"]["context"]
+            .as_str()
+            .expect("missing corpus.context");
+        let corpus: serde_json::Value = serde_json::from_str(corpus_str).unwrap();
+        assert_eq!(corpus["hotwords"].as_array().unwrap().len(), 2);
+        assert_eq!(corpus["context_type"], "dialog_ctx");
+        let ctx_data = corpus["context_data"].as_array().unwrap();
+        assert_eq!(ctx_data.len(), 3);
+        assert_eq!(ctx_data[0]["text"], "Vibe Coding 场景，使用 Rust 和 Fedora GNOME");
+        assert_eq!(ctx_data[1]["text"], "帮我修一下 tokio-tungstenite 的 TLS 问题");
+        assert_eq!(ctx_data[2]["text"], "再跑一遍 cargo clippy");
+
+        // Context budget capping keeps dialog_ctx comfortably under 800 tokens even with huge input.
+        let huge_turns: Vec<String> = (0..25).map(|i| format!("第{i}句{}", "代码".repeat(80))).collect();
+        let bounded_ctx = build_corpus_context(&[], "领域提示", &huge_turns).unwrap();
+        let bounded: serde_json::Value = serde_json::from_str(&bounded_ctx).unwrap();
+        let total_chars: usize = bounded["context_data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["text"].as_str().unwrap().chars().count())
+            .sum();
+        assert!(
+            total_chars <= MAX_DIALOG_CTX_TOTAL_CHARS,
+            "context_data exceeded char budget: {total_chars}"
+        );
+        assert!(bounded["context_data"].as_array().unwrap().len() <= MAX_DIALOG_CTX_ITEMS);
+
+        // Empty hotwords and empty context must omit corpus field entirely.
+        let bare_frame = encode_full_client_request(&AsrCommon::default());
+        let bare_payload: serde_json::Value = serde_json::from_slice(&bare_frame[8..]).unwrap();
+        assert_eq!(bare_payload["request"]["enable_ddc"], false);
+        assert!(bare_payload["request"].get("corpus").is_none());
 
         // Audio frame (normal vs last)
         let audio_mid = encode_audio_frame(&[1, 2, 3, 4], false);

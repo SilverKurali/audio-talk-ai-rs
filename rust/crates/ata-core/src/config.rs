@@ -68,6 +68,14 @@ pub struct VoiceConfig {
     pub resource_id: String,
     #[serde(default)]
     pub hotwords: Vec<String>,
+    #[serde(default = "default_true")]
+    pub enable_ddc: bool,
+    #[serde(default = "default_true")]
+    pub tidy_text: bool,
+    #[serde(default = "default_context_prompt")]
+    pub context_prompt: String,
+    #[serde(default = "default_recent_context_turns")]
+    pub recent_context_turns: i32,
 }
 
 impl Default for VoiceConfig {
@@ -85,6 +93,10 @@ impl Default for VoiceConfig {
             access_key: String::new(),
             resource_id: String::new(),
             hotwords: Vec::new(),
+            enable_ddc: true,
+            tidy_text: true,
+            context_prompt: default_context_prompt(),
+            recent_context_turns: DEFAULT_RECENT_CONTEXT_TURNS,
         }
     }
 }
@@ -173,8 +185,23 @@ fn default_language() -> String {
 /// Default Volcengine Doubao Streaming ASR 2.0 (Seed ASR 2.0) hourly resource ID.
 pub const DEFAULT_DOUBAO_RESOURCE_ID: &str = "volc.seedasr.sauc.duration";
 
+/// Default Doubao 2.0 `dialog_ctx` domain prompt tailored for Vibe Coding workflows.
+pub const DEFAULT_VIBE_CODING_CONTEXT: &str = "当前场景为软件开发与 Vibe Coding（与 AI 编程助手对话、编写与调试代码），高频涉及中英文混说、编程语言、框架、命令行工具、Linux / Fedora / GNOME / Wayland 与 Git/Docker 技术术语。";
+
+/// Default number of recent transcriptions sent in Doubao 2.0 `dialog_ctx`.
+pub const DEFAULT_RECENT_CONTEXT_TURNS: i32 = 5;
+
+/// Maximum number of recent transcriptions sent in Doubao 2.0 `dialog_ctx`.
+pub const MAX_RECENT_CONTEXT_TURNS: i32 = 10;
+
 fn default_resource_id() -> String {
     DEFAULT_DOUBAO_RESOURCE_ID.to_string()
+}
+fn default_context_prompt() -> String {
+    DEFAULT_VIBE_CODING_CONTEXT.to_string()
+}
+fn default_recent_context_turns() -> i32 {
+    DEFAULT_RECENT_CONTEXT_TURNS
 }
 fn default_capsule_position() -> String {
     "bottom-center".to_string()

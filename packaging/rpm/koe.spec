@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           koe
-Version:        0.2.2
+Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Native GNOME Wayland voice-to-text input powered by Doubao Streaming ASR
 
@@ -108,6 +108,11 @@ update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 /usr/lib/modules-load.d/koe-uinput.conf
 
 %changelog
+* Tue Dec 29 2026 SilverKurali <silverkurali@gmail.com> - 0.3.0-1
+- Add Doubao 2.0 native semantic smoothing (enable_ddc) and dialog_ctx domain prompt + recent transcription memory
+- Add zero-latency local sentence tidier (leading filler cleanup, CJK punctuation spacing, hotword canonical casing)
+- Add multi-line hotword dictionary editor with one-click Vibe Coding preset pack, deduplication, and .txt import/export
+
 * Tue Dec 29 2026 SilverKurali <silverkurali@gmail.com> - 0.2.2-1
 - Fix permanent "Connecting" / "Testing..." hang caused by missing rustls CryptoProvider (enable and install ring provider without OpenSSL)
 - Add drop/channel guards in VoiceCoordinator and GTK4 Test Connection UI so background task panics never wedge UI state

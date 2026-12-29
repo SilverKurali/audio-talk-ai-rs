@@ -16,7 +16,7 @@
 ## 核心特性
 
 - **原生 GTK4 + Libadwaita 桌面应用（`org.silverkurali.Koe`）**：自动跟随 GNOME 浅色/深色主题、强调色与 HiDPI 缩放，包含 3 个清晰页面：
-  - **语音与豆包 ASR**：实时状态与流式预览、用量统计（总次数、总字数、平均/最近语速）、按键捕获与常用预设、录音模式与 PipeWire 设备切换、软件增益、停止延迟、热词配置，以及豆包 2.0 / 1.0 版本预设、`APP ID + Access Token` / 新版 `X-Api-Key` 双鉴权与实时「测试连接」。
+  - **语音与豆包 ASR**：实时状态与流式预览、用量统计（总次数、总字数、平均/最近语速）、按键捕获与常用预设、录音模式与 PipeWire 设备切换、软件增益、停止延迟，以及 **豆包 2.0 / Vibe Coding 识别准确率优化**（云端语义顺滑 `enable_ddc`、本地零延迟口水词/标点/术语大小写整洁、2.0 `dialog_ctx` 领域背景提示与最近上文记忆、多行热词词库 + 一键 Vibe Coding 词包 + `.txt` 导入导出）、2.0 / 1.0 版本预设、`APP ID + Access Token` / 新版 `X-Api-Key` 双鉴权与实时「测试连接」。
   - **转写历史**：实时搜索、一键复制、多选删除或按日期清理，以及通过原生文件对话框导出 `.txt` / `.json`。
   - **环境诊断与日志**：异步检查 Fedora 44–45 GNOME Wayland 环境、一键复制修复命令、内联**一键启用 GNOME 原生扩展**、动态复检恢复后端以及实时日志查看。
 - **原生 GNOME Shell 50 / 51 伴生扩展（`koe@silverkurali.org`）**：
@@ -112,8 +112,12 @@ push_to_talk = "F9"
 language = "zh-CN"
 auto_submit = true                   # true：自动上屏；false：仅复制到剪贴板
 gain = 0                             # 软件增益（0..=10）
-stop_delay_ms = 0                    # 停止延迟毫秒数（0..=5000）
-hotwords = ["Koe", "Libadwaita", "PipeWire"]
+stop_delay_ms = 0                    # 停止延迟毫秒数（0..=5000，推荐 200–350）
+enable_ddc = true                    # 豆包 2.0 云端语义顺滑（去除口水词）
+tidy_text = true                     # 本地句子整洁与热词英文大小写规范
+recent_context_turns = 5             # 豆包 2.0 dialog_ctx 附带最近上文轮数（0..=10）
+context_prompt = "当前场景为软件开发与 Vibe Coding（与 AI 编程助手对话、编写与调试代码），高频涉及中英文混说、编程语言、框架、命令行工具、Linux / Fedora / GNOME / Wayland 与 Git/Docker 技术术语。"
+hotwords = ["Koe", "Libadwaita", "PipeWire", "Vibe Coding", "GitHub Actions"]
 
 [[asr_providers]]
 name = "doubao"

@@ -42,6 +42,17 @@
     <control>pointing</control>
   </recommends>
   <releases>
+    <release version="0.3.0" date="2026-12-29">
+      <description>
+        <p>
+          Doubao 2.0 Vibe Coding accuracy suite: cloud semantic smoothing (enable_ddc),
+          local zero-latency filler cleanup and hotword canonical casing tidier,
+          Doubao 2.0 dialog_ctx domain prompt and recent transcription context memory,
+          plus a multi-line hotword dictionary editor with one-click Vibe Coding preset
+          pack and .txt import/export.
+        </p>
+      </description>
+    </release>
     <release version="0.2.2" date="2026-12-29">
       <description>
         <p>
