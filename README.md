@@ -13,6 +13,22 @@
 >
 > 当前版本**仅支持字节跳动火山引擎豆包流式 ASR（`doubao`）**：低延迟实时流式识别，录音过程中可在原生 GNOME OSD 胶囊中实时预览出字，并支持自定义热词以显著提升 Vibe Coding 场景下的项目名、框架名与英文技术术语识别准确率。
 
+## 界面与效果预览
+
+### GNOME Shell 50 / 51 原生语音胶囊与顶栏快捷菜单（桌面效果样图）
+
+![Koe GNOME Shell 50/51 原生 OSD 语音胶囊、顶栏菜单与 Vibe Coding 自动上屏效果样图](docs/assets/koe-gnome-osd-preview.png)
+
+> <sub>上图展示 Fedora 44–45（GNOME 50 / 51 Wayland）下内置扩展 `koe@silverkurali.org` 的原生 `.osd-window` 无焦点抢占语音胶囊、顶栏状态图标与快捷开关菜单效果。</sub>
+
+### GTK4 + Libadwaita 桌面应用（实机界面截图）
+
+| 语音与豆包 ASR（实时预览 / 统计 / 热键） | 豆包 2.0 / Vibe Coding 准确率与热词词库 |
+| :---: | :---: |
+| ![Koe 主界面：语音与豆包 ASR](docs/assets/koe-voice-page.png) | ![Koe 识别准确率优化：云端顺滑、本地整洁、dialog_ctx 与热词词库](docs/assets/koe-vibe-coding-accuracy.png) |
+| **转写历史（搜索 / 复制 / 按日期清理 / 导出）** | **环境诊断与实时日志（Fedora 44–45 9 项健康检查）** |
+| ![Koe 转写历史页面](docs/assets/koe-history-page.png) | ![Koe 环境诊断与日志页面](docs/assets/koe-doctor-page.png) |
+
 ## 核心特性
 
 - **原生 GTK4 + Libadwaita 桌面应用（`org.silverkurali.Koe`）**：自动跟随 GNOME 浅色/深色主题、强调色与 HiDPI 缩放，包含 3 个清晰页面：

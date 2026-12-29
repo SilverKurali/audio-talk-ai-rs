@@ -13,6 +13,22 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** voice-to-text input me
 >
 > Koe currently supports **Doubao Streaming ASR (`doubao`, ByteDance Volcengine)** only — delivering fast real-time streaming recognition with live partial text preview directly inside the native GNOME OSD capsule, plus custom hotwords tailored for Vibe Coding project names, libraries, and technical terminology.
 
+## Screenshots & Previews
+
+### Native GNOME Shell 50 / 51 OSD Capsule & Top Bar Menu (Desktop Preview)
+
+![Koe GNOME Shell 50/51 native OSD voice capsule, top bar indicator menu, and Vibe Coding auto-submit preview](docs/assets/koe-gnome-osd-preview.png)
+
+> <sub>Desktop preview illustrating the bundled `koe@silverkurali.org` GNOME Shell 50/51 extension: non-focus-stealing `.osd-window` live transcript capsule, top bar status indicator, and quick-toggle menu on Fedora 44–45 Wayland.</sub>
+
+### GTK4 + Libadwaita Desktop App (Actual UI Captures)
+
+| Voice & Doubao ASR (Live Preview, Metrics & Hotkey) | Doubao 2.0 / Vibe Coding Accuracy & Hotword Dictionary |
+| :---: | :---: |
+| ![Koe Voice & Doubao ASR main page](docs/assets/koe-voice-page.png) | ![Koe Doubao 2.0 accuracy suite: enable_ddc, local tidier, dialog_ctx, and hotword editor](docs/assets/koe-vibe-coding-accuracy.png) |
+| **Transcription History (Search, Copy, Cleanup & Export)** | **Environment Diagnostics & Live Logs (9-Check Fedora Doctor)** |
+| ![Koe Transcription History page](docs/assets/koe-history-page.png) | ![Koe Environment Diagnostics & Live Logs page](docs/assets/koe-doctor-page.png) |
+
 ## Features
 
 - **Native GTK4 + Libadwaita Desktop App (`org.silverkurali.Koe`)**: Follows GNOME light/dark theme, accent color, and HiDPI scaling automatically across 3 focused pages:
