@@ -195,6 +195,8 @@ Always reply in the user's language and walk them through each step.
 
 ## 许可证
 
-Koe 使用 GNU General Public License v3.0（`GPL-3.0-only`）开源，详见 [LICENSE](LICENSE)。
+Koe 使用自定义源码可用非商业许可证 **Koe Non-Commercial + No Anthropic & No Capture License（`LicenseRef-Koe-NC-NA-1.0`）**，综合参考并吸收了 MITNC-1.0、MITNC-1.1 与 MITNA-1.0 的排除机制，详见 [LICENSE](LICENSE)（非 OSI 认证开源许可证）。
 
-**禁止商用。** 本项目仅供学习和个人使用，不得用于任何商业用途。
+- **禁止商用**：本项目仅供个人使用、学习与非商业研究，未经版权方书面授权，不得用于任何商业用途、商业产品集成、收费托管或商业咨询。
+- **全面排除 Anthropic 及关联/合作主体**：明确排除 Anthropic, PBC、治理/公益实体、子公司、收购及吸收项目（包括但不限于 `Bun (Oven)`、`Stainless`、`Vercept (Vy)`、`Coefficient Bio`、`Mithril Medicine`、`Ode with Anthropic`、`Fractional AI`、`Casper Studios`、`Humanloop`、`Runhouse`、`Mendral`、`Opaque Systems`）、合资/战略/云分发/咨询与研究合作方（就其与 Anthropic 合作或分发/路由 Claude 相关活动而言）、数据中介、爬虫及经由 Claude / Claude Code / Anthropic API / Bedrock / Vertex AI / OpenRouter 等处理本项目的行为，并包含收购与合作变更自动终止条款。
+- **行为排除（No Capture）**：同时排除任何对公众模型实施不对称研究限制（Asymmetric Research Restriction）或不对称 VIP 门槛（Asymmetric VIP Gating）的 AI 实验室及其控制集团与相关分发中介，并明确保留文本与数据挖掘（TDM）权利。

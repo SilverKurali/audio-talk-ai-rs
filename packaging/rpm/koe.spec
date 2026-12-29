@@ -5,7 +5,7 @@ Version:        0.3.0
 Release:        1%{?dist}
 Summary:        Native GNOME Wayland voice-to-text input powered by Doubao Streaming ASR
 
-License:        GPL-3.0-only
+License:        LicenseRef-Koe-NC-NA-1.0
 URL:            https://github.com/SilverKurali/koe
 Source0:        %{name}-%{version}.tar.gz
 
