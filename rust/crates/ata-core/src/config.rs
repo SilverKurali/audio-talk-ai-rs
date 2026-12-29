@@ -440,24 +440,28 @@ pub fn default_config_path() -> PathBuf {
     config_dir().join("config.toml")
 }
 
-pub fn find_config() -> Option<PathBuf> {
+fn find_config_candidates(xdg: Option<&str>, home: Option<&str>) -> Vec<PathBuf> {
     let mut candidates = vec![PathBuf::from("./config.toml")];
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-        && !xdg.trim().is_empty()
-    {
-        candidates.push(PathBuf::from(xdg).join("audio-talk-ai").join("config.toml"));
+    if let Some(xdg) = xdg.filter(|s| !s.trim().is_empty()) {
+        candidates.push(PathBuf::from(xdg).join("koe").join("config.toml"));
     }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
+    if let Some(home) = home.filter(|s| !s.trim().is_empty()) {
         candidates.push(
             PathBuf::from(home)
                 .join(".config")
-                .join("audio-talk-ai")
+                .join("koe")
                 .join("config.toml"),
         );
     }
-    candidates.into_iter().find(|p| p.exists())
+    candidates
+}
+
+pub fn find_config() -> Option<PathBuf> {
+    let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    find_config_candidates(xdg.as_deref(), home.as_deref())
+        .into_iter()
+        .find(|p| p.exists())
 }
 
 pub fn load_config_raw(path: Option<&Path>) -> Result<Config, ConfigError> {
@@ -892,5 +896,37 @@ api_key = "new-plaintext"
         assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), raw_toml);
         let bak_path = PathBuf::from(format!("{}.bak", cfg_path.display()));
         assert!(!bak_path.exists());
+    }
+
+    #[test]
+    fn default_and_candidate_config_paths_use_koe() {
+        let def = default_config_path();
+        assert_eq!(
+            def.file_name().and_then(|s| s.to_str()),
+            Some("config.toml")
+        );
+        assert_eq!(
+            def.parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str()),
+            Some("koe")
+        );
+
+        let candidates = find_config_candidates(Some("/tmp/xdg-cfg"), Some("/home/alice"));
+        assert_eq!(
+            candidates,
+            vec![
+                PathBuf::from("./config.toml"),
+                PathBuf::from("/tmp/xdg-cfg/koe/config.toml"),
+                PathBuf::from("/home/alice/.config/koe/config.toml"),
+            ]
+        );
+        assert_eq!(
+            find_config_candidates(None, Some("/home/alice")),
+            vec![
+                PathBuf::from("./config.toml"),
+                PathBuf::from("/home/alice/.config/koe/config.toml"),
+            ]
+        );
     }
 }

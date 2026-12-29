@@ -41,7 +41,7 @@ impl DoctorReport {
 
     pub fn format_report(&self) -> String {
         let mut out = String::new();
-        let _ = writeln!(out, "Audio Talk AI 环境检查");
+        let _ = writeln!(out, "Koe 环境检查");
         let _ = writeln!(out, "平台：Linux (Fedora Wayland) / evdev");
         for line in &self.info {
             if !line.trim().is_empty() {
@@ -77,7 +77,7 @@ impl DoctorReport {
         if self.healthy() {
             let _ = writeln!(out, "结果：环境正常");
         } else {
-            let _ = writeln!(out, "结果：需要处理上面的项目后再启动 Audio Talk AI。");
+            let _ = writeln!(out, "结果：需要处理上面的项目后再启动 Koe。");
         }
         out
     }
@@ -554,8 +554,10 @@ mod tests {
         });
         assert!(!rep.healthy());
         let formatted = rep.format_report();
+        assert!(formatted.contains("Koe 环境检查"));
         assert!(formatted.contains("Fedora Wayland"));
         assert!(formatted.contains("✗ 输入设备权限"));
+        assert!(formatted.contains("后再启动 Koe。"));
     }
 
     #[test]

@@ -14,15 +14,15 @@ pub fn install_self() -> io::Result<PathBuf> {
 
     let exe = std::env::current_exe()?;
     let src = fs::canonicalize(&exe).unwrap_or(exe);
-    let target = target_dir.join("audio-talk-ai");
+    let target = target_dir.join("koe");
 
     if same_path(&src, &target) {
-        println!("audio-talk-ai is already installed at {}", target.display());
+        println!("koe is already installed at {}", target.display());
         print_path_note(&target_dir);
         return Ok(target);
     }
 
-    let tmp_path = target_dir.join(format!(".audio-talk-ai.tmp.{}", std::process::id()));
+    let tmp_path = target_dir.join(format!(".koe.tmp.{}", std::process::id()));
     let copy_res = (|| -> io::Result<()> {
         let mut reader = File::open(&src)?;
         let mut writer = OpenOptions::new()
@@ -42,7 +42,7 @@ pub fn install_self() -> io::Result<PathBuf> {
         return Err(err);
     }
 
-    println!("Installed audio-talk-ai to {}", target.display());
+    println!("Installed koe to {}", target.display());
     print_path_note(&target_dir);
     Ok(target)
 }
@@ -63,7 +63,7 @@ fn print_path_note(dir: &Path) {
         .unwrap_or(false);
     if !in_path {
         println!(
-            "Note: {} is not in PATH. Add it to your shell profile to run audio-talk-ai directly.",
+            "Note: {} is not in PATH. Add it to your shell profile to run koe directly.",
             dir.display()
         );
     }

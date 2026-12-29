@@ -87,7 +87,7 @@ pub fn encode_full_client_request(common: &AsrCommon) -> Vec<u8> {
         request["corpus"] = json!({ "context": ctx });
     }
     let payload = json!({
-        "user": { "uid": "audio-talk-ai" },
+        "user": { "uid": "koe" },
         "audio": {
             "format": "pcm",
             "rate": 16000,
@@ -369,6 +369,8 @@ mod tests {
         assert_eq!(&req_frame[0..4], &[0x11, 0x10, 0x10, 0x00]);
         let req_len = u32::from_be_bytes(req_frame[4..8].try_into().unwrap()) as usize;
         assert_eq!(req_frame.len(), 8 + req_len);
+        let req_payload: serde_json::Value = serde_json::from_slice(&req_frame[8..]).unwrap();
+        assert_eq!(req_payload["user"]["uid"], "koe");
 
         // Audio frame (normal vs last)
         let audio_mid = encode_audio_frame(&[1, 2, 3, 4], false);

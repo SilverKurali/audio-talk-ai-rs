@@ -38,9 +38,9 @@ use tracing_subscriber::fmt::MakeWriter;
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "audio-talk-ai",
+    name = "koe",
     version,
-    about = "Audio Talk AI — Fedora Linux Wayland voice input tool"
+    about = "Koe — Fedora Linux Wayland voice input tool"
 )]
 struct Cli {
     /// Path to config.toml
@@ -67,7 +67,7 @@ struct Cli {
     #[arg(long)]
     verbose: bool,
 
-    /// Install audio-talk-ai to ~/.local/bin/audio-talk-ai
+    /// Install koe to ~/.local/bin/koe
     #[arg(long)]
     install: bool,
 
@@ -148,7 +148,7 @@ impl<'a> MakeWriter<'a> for LogWriter {
 }
 
 fn init_tracing(use_tui: bool, verbose: bool) {
-    let log_path = PathBuf::from("/tmp/audio-talk-ai.log");
+    let log_path = PathBuf::from("/tmp/koe.log");
     let file = OpenOptions::new()
         .create(true)
         .append(true)
@@ -248,7 +248,7 @@ async fn main() -> ExitCode {
     let _instance_lock = match lock::InstanceLock::try_acquire(&lock_path) {
         Ok(Some(guard)) => guard,
         Ok(None) => {
-            eprintln!("audio-talk-ai is already running.");
+            eprintln!("koe is already running.");
             return ExitCode::FAILURE;
         }
         Err(err) => {
@@ -362,7 +362,7 @@ async fn main() -> ExitCode {
                 }
             }
         });
-        let sock_env = std::env::var_os("AUDIO_TALK_SOCK")
+        let sock_env = std::env::var_os("KOE_SOCK")
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
         exit_code = run_tui_loop(
@@ -384,7 +384,7 @@ async fn main() -> ExitCode {
         .await;
         sigterm_task.abort();
     } else {
-        info!("audio-talk-ai started (Fedora Wayland) — press hotkeys, Ctrl+C to quit");
+        info!("koe started (Fedora Wayland) — press hotkeys, Ctrl+C to quit");
         tokio::select! {
             _ = wait_for_shutdown_signal() => {
                 info!("shutdown signal received");
@@ -596,7 +596,7 @@ async fn run_server_mode(sock: &Path) -> ExitCode {
 
     let exe = std::env::current_exe()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "audio-talk-ai".to_string());
+        .unwrap_or_else(|_| "koe".to_string());
     let args = vec![exe, "--tui-direct".to_string(), "--detach-mode".to_string()];
 
     let server_shutdown = Arc::new(AtomicBool::new(false));
@@ -751,7 +751,7 @@ fn run_di_start() -> io::Result<()> {
             {
                 return Err(io::Error::new(
                     io::ErrorKind::AlreadyExists,
-                    "会话已在运行中，使用 audio-talk-ai --di 恢复",
+                    "会话已在运行中，使用 koe --di 恢复",
                 ));
             }
             session::remove_session_files(&s.sock);
@@ -760,12 +760,12 @@ fn run_di_start() -> io::Result<()> {
 
     let exe = std::env::current_exe()?;
     let exe = fs::canonicalize(&exe).unwrap_or(exe);
-    let sock = session::unique_socket_path(&dir, "audio-talk-ai");
+    let sock = session::unique_socket_path(&dir, "koe");
     let mut meta = session::SessionMeta {
         name: sock
             .file_stem()
             .and_then(|n| n.to_str())
-            .unwrap_or("audio-talk-ai")
+            .unwrap_or("koe")
             .to_string(),
         command: vec![
             exe.display().to_string(),
@@ -805,7 +805,7 @@ fn run_di_start() -> io::Result<()> {
     }
 
     println!("  detach: Ctrl+] or b");
-    println!("  reattach: audio-talk-ai --di");
+    println!("  reattach: koe --di");
     session::attach(&sock, session::DEFAULT_INTERCEPT_B_DETACH)
 }
 
@@ -814,7 +814,7 @@ fn print_troubleshooting(err: &str) {
     eprintln!("Troubleshooting (Fedora Linux Wayland / GNOME):");
     eprintln!("  1. Ensure your user is in the 'input' group: sudo usermod -aG input $USER (then re-login)");
     eprintln!("  2. Verify PipeWire & clipboard tools: sudo dnf install pipewire-utils wl-clipboard");
-    eprintln!("  3. For GNOME auto-submit, grant /dev/uinput access via udev rule (run `audio-talk-ai --doctor`)");
+    eprintln!("  3. For GNOME auto-submit, grant /dev/uinput access via udev rule (run `koe --doctor`)");
 }
 
 #[cfg(test)]
@@ -901,11 +901,11 @@ mod tests {
         let dir = tempdir().unwrap();
 
         // 1. Session targeted by full filename WITH `.sock` suffix (as printed by --list)
-        let sock1 = dir.path().join("audio-talk-ai-111-222.sock");
+        let sock1 = dir.path().join("koe-111-222.sock");
         let listener1 = UnixListener::bind(&sock1).unwrap();
         listener1.set_nonblocking(false).unwrap();
         let mut meta1 = session::SessionMeta {
-            name: "audio-talk-ai-111-222.sock".to_string(),
+            name: "koe-111-222.sock".to_string(),
             ..Default::default()
         };
         session::write_meta(&sock1, &mut meta1).unwrap();
@@ -914,7 +914,7 @@ mod tests {
             session::read_frame(&mut stream).unwrap()
         });
 
-        detach_session_in(dir.path(), "audio-talk-ai-111-222.sock").unwrap();
+        detach_session_in(dir.path(), "koe-111-222.sock").unwrap();
         let (typ, payload) = recv_thread.join().unwrap();
         assert_eq!(typ, session::FRAME_DETACH_ALL);
         assert!(payload.is_empty());
@@ -922,13 +922,13 @@ mod tests {
         assert!(!session::meta_path(&sock1).exists());
 
         // 2. Session targeted by stem WITHOUT `.sock` suffix
-        let sock2 = dir.path().join("audio-talk-ai-333-444.sock");
+        let sock2 = dir.path().join("koe-333-444.sock");
         let _listener2 = UnixListener::bind(&sock2).unwrap();
-        detach_session_in(dir.path(), "audio-talk-ai-333-444").unwrap();
+        detach_session_in(dir.path(), "koe-333-444").unwrap();
         assert!(!sock2.exists());
 
         // 3. Session targeted by 1-based index
-        let sock3 = dir.path().join("audio-talk-ai-555-666.sock");
+        let sock3 = dir.path().join("koe-555-666.sock");
         let _listener3 = UnixListener::bind(&sock3).unwrap();
         detach_session_in(dir.path(), "1").unwrap();
         assert!(!sock3.exists());

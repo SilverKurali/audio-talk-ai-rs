@@ -35,18 +35,20 @@ pub enum CryptoError {
     Io(#[from] std::io::Error),
 }
 
+fn config_dir_from(xdg: Option<&str>, home: Option<&str>) -> PathBuf {
+    if let Some(xdg) = xdg.filter(|s| !s.trim().is_empty()) {
+        return PathBuf::from(xdg).join("koe");
+    }
+    if let Some(home) = home.filter(|s| !s.trim().is_empty()) {
+        return PathBuf::from(home).join(".config").join("koe");
+    }
+    PathBuf::from(".config/koe")
+}
+
 pub fn config_dir() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
-        && !xdg.trim().is_empty()
-    {
-        return PathBuf::from(xdg).join("audio-talk-ai");
-    }
-    if let Ok(home) = std::env::var("HOME")
-        && !home.trim().is_empty()
-    {
-        return PathBuf::from(home).join(".config").join("audio-talk-ai");
-    }
-    PathBuf::from(".config/audio-talk-ai")
+    let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    config_dir_from(xdg.as_deref(), home.as_deref())
 }
 
 pub fn key_file_path() -> PathBuf {
@@ -193,5 +195,37 @@ mod tests {
         );
         let k2 = load_or_create_key_at(&kp).unwrap();
         assert_eq!(k1, k2);
+    }
+
+    #[test]
+    fn config_dir_uses_koe_paths() {
+        assert_eq!(
+            config_dir_from(Some("/tmp/xdg-cfg"), Some("/home/alice")),
+            PathBuf::from("/tmp/xdg-cfg/koe")
+        );
+        assert_eq!(
+            config_dir_from(Some("  "), Some("/home/alice")),
+            PathBuf::from("/home/alice/.config/koe")
+        );
+        assert_eq!(
+            config_dir_from(None, Some("/home/alice")),
+            PathBuf::from("/home/alice/.config/koe")
+        );
+        assert_eq!(config_dir_from(None, None), PathBuf::from(".config/koe"));
+        assert_eq!(
+            config_dir().file_name().and_then(|s| s.to_str()),
+            Some("koe")
+        );
+        assert_eq!(
+            key_file_path().file_name().and_then(|s| s.to_str()),
+            Some("key")
+        );
+        assert_eq!(
+            key_file_path()
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str()),
+            Some("koe")
+        );
     }
 }

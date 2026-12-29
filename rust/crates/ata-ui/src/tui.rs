@@ -1055,7 +1055,7 @@ impl TuiState {
         let header_lines = vec![
             Line::from(vec![
                 Span::styled(
-                    "Audio Talk AI",
+                    "Koe",
                     Style::default()
                         .fg(Color::Cyan)
                         .add_modifier(StyleModifier::BOLD),
@@ -1447,7 +1447,7 @@ pub async fn run_tui_with_shutdown(
                             flush_local_logs(&mut ui, &state, &mut log_rx, &mut shared_logs);
                             if reason == TuiExitReason::Quit
                                 && detach_mode
-                                && let Ok(sock) = std::env::var("AUDIO_TALK_SOCK")
+                                && let Ok(sock) = std::env::var("KOE_SOCK")
                                 && !sock.is_empty()
                             {
                                 let _ = std::fs::remove_file(sock);

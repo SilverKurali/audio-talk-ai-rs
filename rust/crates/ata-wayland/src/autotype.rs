@@ -234,7 +234,7 @@ fn simulate_paste_uinput_blocking() -> Result<(), String> {
             name: [0u8; UINPUT_MAX_NAME_SIZE],
             ff_effects_max: 0,
         };
-        let label = b"audio-talk-ai virtual keyboard";
+        let label = b"koe virtual keyboard";
         setup.name[..label.len()].copy_from_slice(label);
 
         if libc::ioctl(fd, UI_DEV_SETUP, &setup) < 0 {

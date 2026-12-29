@@ -7,9 +7,9 @@ pub fn default_lock_path() -> PathBuf {
     if let Ok(rt) = std::env::var("XDG_RUNTIME_DIR")
         && !rt.trim().is_empty()
     {
-        return PathBuf::from(rt).join("audio-talk-ai.lock");
+        return PathBuf::from(rt).join("koe.lock");
     }
-    PathBuf::from("/tmp/audio-talk-ai.lock")
+    PathBuf::from("/tmp/koe.lock")
 }
 
 pub struct InstanceLock {
@@ -57,8 +57,13 @@ mod tests {
 
     #[test]
     fn single_instance_flock_blocks_second_acquire_and_releases_on_drop() {
+        assert_eq!(
+            default_lock_path().file_name().and_then(|s| s.to_str()),
+            Some("koe.lock")
+        );
+
         let dir = tempdir().unwrap();
-        let lock_path = dir.path().join("audio-talk-ai.lock");
+        let lock_path = dir.path().join("koe.lock");
 
         let guard1 = InstanceLock::try_acquire(&lock_path)
             .unwrap()

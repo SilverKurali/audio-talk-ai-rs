@@ -653,7 +653,7 @@ impl ActiveSurface {
             &surface,
             None,
             zwlr_layer_shell_v1::Layer::Overlay,
-            "audio-talk-ai-overlay".to_string(),
+            "koe-overlay".to_string(),
             &qh,
             (),
         );

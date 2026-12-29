@@ -69,16 +69,13 @@ pub fn session_dir() -> io::Result<PathBuf> {
     if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR")
         && !xdg.trim().is_empty()
     {
-        return Ok(PathBuf::from(xdg).join("audio-talk-ai"));
+        return Ok(PathBuf::from(xdg).join("koe"));
     }
     let home = std::env::var("HOME")
         .ok()
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME environment variable unset"))?;
-    Ok(PathBuf::from(home)
-        .join(".local")
-        .join("state")
-        .join("audio-talk-ai"))
+    Ok(PathBuf::from(home).join(".local").join("state").join("koe"))
 }
 
 pub fn meta_path(sock: &Path) -> PathBuf {
@@ -378,7 +375,7 @@ fn run_server_inner(
 
     let mut cmd = Command::new(&cmd_args[0]);
     cmd.args(&cmd_args[1..])
-        .env("AUDIO_TALK_SOCK", sock)
+        .env("KOE_SOCK", sock)
         .stdin(Stdio::from(stdin_fd))
         .stdout(Stdio::from(stdout_fd))
         .stderr(Stdio::from(slave_fd));
@@ -684,7 +681,7 @@ pub fn pick_and_attach() -> io::Result<()> {
     // Multiple sessions: try fzf if installed, otherwise attach to first.
     let fzf_res = Command::new("fzf")
         .args([
-            "--prompt=audio-talk-ai> ",
+            "--prompt=koe> ",
             "--height=40%",
             "--reverse",
             "--delimiter=\t",
@@ -809,6 +806,14 @@ mod tests {
 
     #[test]
     fn session_meta_roundtrip_and_stale_socket_cleanup() {
+        assert_eq!(
+            session_dir()
+                .unwrap()
+                .file_name()
+                .and_then(|s| s.to_str()),
+            Some("koe")
+        );
+
         let dir = tempdir().unwrap();
 
         // Active listening socket + metadata
@@ -816,14 +821,14 @@ mod tests {
         let _listener = UnixListener::bind(&live_sock).unwrap();
         let mut live_meta = SessionMeta {
             name: "live-session".to_string(),
-            command: vec!["audio-talk-ai".into(), "--tui-direct".into()],
+            command: vec!["koe".into(), "--tui-direct".into()],
             ..Default::default()
         };
         write_meta(&live_sock, &mut live_meta).unwrap();
 
         let read_back = read_meta(&live_sock);
         assert_eq!(read_back.name, "live-session");
-        assert_eq!(read_back.command, vec!["audio-talk-ai", "--tui-direct"]);
+        assert_eq!(read_back.command, vec!["koe", "--tui-direct"]);
         assert!(!read_back.pwd.is_empty());
         assert!(!read_back.started_at.is_empty());
 
@@ -834,7 +839,7 @@ mod tests {
         }
         let mut stale_meta = SessionMeta {
             name: "stale-session".to_string(),
-            command: vec!["audio-talk-ai".into()],
+            command: vec!["koe".into()],
             ..Default::default()
         };
         write_meta(&stale_sock, &mut stale_meta).unwrap();
