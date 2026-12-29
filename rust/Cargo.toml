@@ -4,6 +4,7 @@ members = [
     "crates/ata-core",
     "crates/ata-wayland",
     "crates/ata-asr",
+    "crates/ata-app",
 ]
 
 [workspace.package]
@@ -13,6 +14,7 @@ license = "GPL-3.0-only"
 
 [workspace.dependencies]
 ata-core = { path = "crates/ata-core" }
+ata-wayland = { path = "crates/ata-wayland" }
 aes-gcm = "0.10"
 async-trait = "0.1"
 base64 = "0.22"
@@ -20,6 +22,7 @@ bitflags = "2"
 chrono = { version = "0.4", features = ["serde"] }
 flate2 = "1"
 futures-util = "0.3"
+ksni = "0.3"
 libc = "0.2"
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }
@@ -31,3 +34,4 @@ tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 tokio-util = "0.7"
 toml = "0.8"
 tracing = "0.1"
+zbus = { version = "5", default-features = false, features = ["tokio"] }
