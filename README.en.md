@@ -89,8 +89,8 @@ koe --verbose           # Enable debug-level logging to /tmp/koe.log
 **Hotkey Rules**:
 
 - Supported global keys and modifier combos: `F9`, `Alt+F8`, `Alt+Super`, `Ctrl+Alt+Shift`, `Tab`, `CapsLock`, etc.
-- Unsupported keys: letters, digits, punctuation, Space, and other text-producing keys.
-- Use the interactive **Key Capture** button in the Voice & Doubao ASR page, or enter modifier-only combos (such as `Alt+Super`) directly if GNOME intercepts them.
+- Unsupported keys: text-producing keys (letters, digits, punctuation, Space) and single bare modifiers (combine at least two modifiers such as `Alt+Super` or pair with a function/special key).
+- Use **Key Capture** in the Voice & Doubao ASR page, or pick a built-in preset / type a combo (such as `Alt+Super`) and press `Enter` or **Apply & Save** for immediate hot-reload.
 
 ## Configuration & Security
 

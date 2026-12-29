@@ -99,9 +99,11 @@ impl KeyStateTracker {
                 }
             }
 
-            // Modifier-only combos.
+            // Modifier-only combos: require exact modifier set and no non-modifier keys held
+            // so supersets (e.g. Ctrl+Alt+Super) or chorded text keys do not falsely trigger.
+            let only_modifiers_pressed = self.pressed.keys().all(KeyCode::is_modifier);
             for (&combo, active) in &mut self.active_modifier_combos {
-                if !*active && self.active_mods.contains(combo.mods) {
+                if !*active && only_modifiers_pressed && self.active_mods == combo.mods {
                     *active = true;
                     events.push(HotkeyEvent {
                         combo,
@@ -308,5 +310,45 @@ mod tests {
         assert_eq!(tracker.active_mods(), Modifier::NONE);
         tracker.unwatch(f9);
         assert!(tracker.key_down(KeyCode::F9, t0).is_empty());
+    }
+
+    #[test]
+    fn tracker_modifier_only_requires_exact_modifier_set_and_works_in_both_orders() {
+        let mut tracker = KeyStateTracker::new();
+        let alt_super = parse_hotkey("Alt+Super").unwrap();
+        tracker.watch(alt_super);
+        let t0 = Instant::now();
+
+        // Reverse order: Super first, then Alt.
+        assert!(tracker.key_down(KeyCode::Super, t0).is_empty());
+        let evs = tracker.key_down(KeyCode::Alt, t0);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].combo, alt_super);
+        assert_eq!(evs[0].kind, HotkeyEventKind::KeyDown);
+
+        // Release Super first -> KeyUp.
+        let evs = tracker.key_up(KeyCode::Super, t0);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].kind, HotkeyEventKind::KeyUp);
+        assert!(tracker.key_up(KeyCode::Alt, t0).is_empty());
+
+        // Superset Ctrl+Alt+Super must NOT falsely trigger Alt+Super.
+        assert!(tracker.key_down(KeyCode::Ctrl, t0).is_empty());
+        assert!(tracker.key_down(KeyCode::Alt, t0).is_empty());
+        assert!(
+            tracker.key_down(KeyCode::Super, t0).is_empty(),
+            "Ctrl+Alt+Super must not falsely trigger Alt+Super"
+        );
+        assert!(tracker.key_up(KeyCode::Super, t0).is_empty());
+        assert!(tracker.key_up(KeyCode::Alt, t0).is_empty());
+        assert!(tracker.key_up(KeyCode::Ctrl, t0).is_empty());
+
+        // Non-modifier key held alongside Alt+Super must NOT falsely trigger Alt+Super.
+        assert!(tracker.key_down(KeyCode::A, t0).is_empty());
+        assert!(tracker.key_down(KeyCode::Alt, t0).is_empty());
+        assert!(
+            tracker.key_down(KeyCode::Super, t0).is_empty(),
+            "A+Alt+Super must not falsely trigger Alt+Super"
+        );
     }
 }

@@ -15,7 +15,9 @@ use libadwaita::prelude::*;
 use tokio::sync::mpsc;
 
 use crate::BackendCommand;
-use crate::viewmodel::{VoiceDoubaoForm, apply_voice_and_doubao_form, gdk_key_to_combo};
+use crate::viewmodel::{
+    GdkCaptureOutcome, VoiceDoubaoForm, apply_voice_and_doubao_form, capture_gdk_hotkey,
+};
 use crate::window::persist_config_mutation_serialized;
 
 pub(crate) struct VoicePage {
@@ -433,6 +435,15 @@ impl VoicePage {
             });
         }
 
+        {
+            let p = page.clone();
+            page.mode_row.connect_selected_notify(move |_| {
+                if !p.suppress_signals.get() {
+                    p.persist_form(false);
+                }
+            });
+        }
+
         // Selecting a detected device populates custom_device_row.
         {
             let p = page.clone();
@@ -622,7 +633,16 @@ impl VoicePage {
         }
     }
 
-    fn persist_form(&self, show_success_toast: bool) {
+    fn persist_form(self: &Rc<Self>, show_success_toast: bool) {
+        let msg = if show_success_toast {
+            Some("配置已加密保存".to_string())
+        } else {
+            None
+        };
+        self.persist_form_with_toast(msg);
+    }
+
+    fn persist_form_with_toast(self: &Rc<Self>, success_toast: Option<String>) {
         let form = self.collect_form();
         let autostart_enabled = form.autostart;
         let state = Arc::clone(&self.state);
@@ -648,6 +668,7 @@ impl VoicePage {
         });
 
         let toasts = self.toast_overlay.clone();
+        let page_ref = Rc::clone(self);
         glib::MainContext::default().spawn_local(async move {
             if let Ok(res) = rx.recv().await {
                 match res {
@@ -655,11 +676,12 @@ impl VoicePage {
                         toasts.add_toast(adw::Toast::new(&warning_msg));
                     }
                     Ok(None) => {
-                        if show_success_toast {
-                            toasts.add_toast(adw::Toast::new("配置已加密保存"));
+                        if let Some(msg) = success_toast {
+                            toasts.add_toast(adw::Toast::new(&msg));
                         }
                     }
                     Err(err) => {
+                        page_ref.apply_config_to_widgets(&page_ref.state.current_config());
                         toasts.add_toast(adw::Toast::new(&err));
                     }
                 }
@@ -809,7 +831,7 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
         .title("捕获语音热键")
         .transient_for(parent)
         .modal(true)
-        .default_width(420)
+        .default_width(480)
         .resizable(false)
         .build();
 
@@ -823,7 +845,7 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
         .build();
 
     let hint = gtk4::Label::builder()
-        .label("请直接按下想要绑定的功能键或组合键（例如 F9、Alt+F8）；如果组合键被 GNOME 拦截（如 Alt+Super），可在下方手动输入。")
+        .label("请直接按下功能键、组合键或双修饰键（如 F9、Alt+F8、Alt+Super）；若组合键被 GNOME 拦截，可直接点选下方预设或手动输入后按 Enter / 点击“应用并生效”。")
         .wrap(true)
         .xalign(0.0)
         .css_classes(["dim-label"])
@@ -836,11 +858,12 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
         .margin_bottom(14)
         .margin_start(14)
         .margin_end(14)
+        .wrap(true)
         .css_classes(["title-3", "monospace"])
         .build();
 
     let capture_subhint = gtk4::Label::builder()
-        .label("点击此区域后直接按键捕获")
+        .label("点击此区域后直接按键捕获（不支持单独修饰键或普通输入字符）")
         .margin_bottom(10)
         .css_classes(["caption", "dim-label"])
         .build();
@@ -865,9 +888,19 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
     capture_box.add_controller(click_ctrl);
 
     let manual_entry = gtk4::Entry::builder()
-        .placeholder_text("手动输入热键，如 F9、Alt+F8、Alt+Super")
+        .placeholder_text("手动输入热键，如 F9、Alt+F8、Alt+Super（按 Enter 立即生效）")
         .text(&current)
         .build();
+
+    let preset_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(6)
+        .build();
+    let preset_label = gtk4::Label::builder()
+        .label("常用预设：")
+        .css_classes(["caption", "dim-label"])
+        .build();
+    preset_row.append(&preset_label);
 
     let error_label = gtk4::Label::builder()
         .xalign(0.0)
@@ -883,18 +916,61 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
         .build();
     let cancel_btn = gtk4::Button::builder().label("取消").build();
     let apply_btn = gtk4::Button::builder()
-        .label("应用热键")
+        .label("应用并生效")
         .css_classes(["suggested-action"])
         .build();
     btn_row.append(&cancel_btn);
     btn_row.append(&apply_btn);
 
+    for preset in ["F9", "Alt+Super", "Alt+F8", "Ctrl+Alt", "CapsLock"] {
+        let chip = gtk4::Button::builder()
+            .label(preset)
+            .css_classes(["flat", "monospace"])
+            .build();
+        let entry = manual_entry.clone();
+        let preview = captured_preview.clone();
+        let err_lbl = error_label.clone();
+        let apply_ref = apply_btn.clone();
+        chip.connect_clicked(move |_| {
+            entry.set_text(preset);
+            preview.set_text(&format!("已选择：{preset}"));
+            err_lbl.set_visible(false);
+            apply_ref.set_sensitive(true);
+            apply_ref.grab_focus();
+        });
+        preset_row.append(&chip);
+    }
+
     vbox.append(&hint);
     vbox.append(&capture_box);
+    vbox.append(&preset_row);
     vbox.append(&manual_entry);
     vbox.append(&error_label);
     vbox.append(&btn_row);
     dialog.set_child(Some(&vbox));
+
+    // Keep preview, validation feedback, and apply button sensitivity in sync while editing.
+    {
+        let preview = captured_preview.clone();
+        let err_lbl = error_label.clone();
+        let apply_ref = apply_btn.clone();
+        manual_entry.connect_changed(move |entry| {
+            let raw = entry.text().to_string();
+            match parse_hotkey(&raw).and_then(|c| validate_voice_hotkey(c).map(|()| c)) {
+                Ok(combo) => {
+                    let canonical = combo.to_string();
+                    preview.set_text(&format!("将绑定：{canonical}"));
+                    err_lbl.set_visible(false);
+                    apply_ref.set_sensitive(true);
+                }
+                Err(err) => {
+                    err_lbl.set_text(&format!("无效热键：{err}"));
+                    err_lbl.set_visible(true);
+                    apply_ref.set_sensitive(false);
+                }
+            }
+        });
+    }
 
     // Attach EventControllerKey exclusively to `capture_box` (Capture phase) so typing
     // Shift/letters/+ inside `manual_entry` can never bubble into press-to-capture.
@@ -904,6 +980,7 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
         let preview = captured_preview.clone();
         let entry = manual_entry.clone();
         let err_lbl = error_label.clone();
+        let apply_ref = apply_btn.clone();
         key_ctrl.connect_key_pressed(move |_, keyval, _, state| {
             let Some(name) = keyval.name() else {
                 return glib::Propagation::Proceed;
@@ -913,11 +990,18 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
             let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
             let super_mod = state.contains(gdk::ModifierType::SUPER_MASK);
 
-            match gdk_key_to_combo(&name, ctrl, alt, shift, super_mod) {
-                Ok(combo) => {
+            match capture_gdk_hotkey(&name, ctrl, alt, shift, super_mod) {
+                Ok(GdkCaptureOutcome::Captured(combo)) => {
                     let display = combo.to_string();
-                    preview.set_text(&format!("已捕获：{display}"));
                     entry.set_text(&display);
+                    preview.set_text(&format!("已捕获：{display}"));
+                    err_lbl.set_visible(false);
+                    apply_ref.set_sensitive(true);
+                }
+                Ok(GdkCaptureOutcome::PendingModifier(mods)) => {
+                    // Do not clobber `manual_entry` while user is halfway through pressing
+                    // a multi-modifier or modifier+key combo (e.g. holding Alt before Super).
+                    preview.set_text(&format!("已按住 {mods}… 请继续按第二个键"));
                     err_lbl.set_visible(false);
                 }
                 Err(err) => {
@@ -935,12 +1019,12 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
         cancel_btn.connect_clicked(move |_| dlg.close());
     }
 
-    {
+    let apply_hotkey: Rc<dyn Fn()> = {
         let dlg = dialog.clone();
         let p = page.clone();
         let entry = manual_entry.clone();
         let err_lbl = error_label.clone();
-        apply_btn.connect_clicked(move |_| {
+        Rc::new(move || {
             let raw = entry.text().to_string();
             match parse_hotkey(&raw).and_then(|c| validate_voice_hotkey(c).map(|()| c)) {
                 Ok(combo) => {
@@ -948,13 +1032,23 @@ fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWin
                     *p.hotkey_value.borrow_mut() = canonical.clone();
                     p.hotkey_label.set_text(&canonical);
                     dlg.close();
+                    p.persist_form_with_toast(Some(format!("语音热键已切换为 {canonical}")));
                 }
                 Err(err) => {
                     err_lbl.set_text(&format!("无效热键：{err}"));
                     err_lbl.set_visible(true);
                 }
             }
-        });
+        })
+    };
+
+    {
+        let apply = apply_hotkey.clone();
+        apply_btn.connect_clicked(move |_| apply());
+    }
+    {
+        let apply = apply_hotkey.clone();
+        manual_entry.connect_activate(move |_| apply());
     }
 
     gtk4::prelude::GtkWindowExt::set_focus(&dialog, Some(&capture_box));

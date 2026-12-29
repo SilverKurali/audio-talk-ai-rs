@@ -692,4 +692,54 @@ mod tests {
             "missing device node must not pass keyboard probe"
         );
     }
+
+    #[test]
+    fn evdev_processor_rebind_from_f9_to_alt_super_handles_both_orders_and_ignores_superset() {
+        let mut proc = EvdevProcessor::new();
+        let f9 = parse_hotkey("F9").unwrap();
+        let alt_super = parse_hotkey("Alt+Super").unwrap();
+        proc.watch(f9);
+
+        let t0 = Instant::now();
+        assert_eq!(proc.process_raw_key(67, 1, t0).len(), 1);
+        let t1 = t0 + Duration::from_millis(10);
+        assert_eq!(proc.process_raw_key(67, 0, t1).len(), 1);
+
+        // Rebind F9 -> Alt+Super
+        proc.unwatch(f9);
+        proc.watch(alt_super);
+
+        // F9 must no longer fire.
+        let t2 = t1 + Duration::from_millis(10);
+        assert!(proc.process_raw_key(67, 1, t2).is_empty());
+        assert!(proc.process_raw_key(67, 0, t2 + Duration::from_millis(5)).is_empty());
+
+        // Left Alt (56) + Left Super (125) fires KeyDown, releasing either fires KeyUp.
+        let t3 = t2 + Duration::from_millis(20);
+        assert!(proc.process_raw_key(56, 1, t3).is_empty());
+        let evs = proc.process_raw_key(125, 1, t3 + Duration::from_millis(5));
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].combo, alt_super);
+        assert_eq!(evs[0].kind, HotkeyEventKind::KeyDown);
+        let evs_up = proc.process_raw_key(56, 0, t3 + Duration::from_millis(15));
+        assert_eq!(evs_up.len(), 1);
+        assert_eq!(evs_up[0].kind, HotkeyEventKind::KeyUp);
+        assert!(proc.process_raw_key(125, 0, t3 + Duration::from_millis(20)).is_empty());
+
+        // Reverse order with Right Super (126) + Right Alt (100).
+        let t4 = t3 + Duration::from_millis(40);
+        assert!(proc.process_raw_key(126, 1, t4).is_empty());
+        let evs = proc.process_raw_key(100, 1, t4 + Duration::from_millis(5));
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].combo, alt_super);
+        assert_eq!(evs[0].kind, HotkeyEventKind::KeyDown);
+        let _ = proc.process_raw_key(126, 0, t4 + Duration::from_millis(15));
+        let _ = proc.process_raw_key(100, 0, t4 + Duration::from_millis(20));
+
+        // Superset Ctrl (29) + Alt (56) + Super (125) must NOT fire Alt+Super.
+        let t5 = t4 + Duration::from_millis(40);
+        assert!(proc.process_raw_key(29, 1, t5).is_empty());
+        assert!(proc.process_raw_key(56, 1, t5 + Duration::from_millis(5)).is_empty());
+        assert!(proc.process_raw_key(125, 1, t5 + Duration::from_millis(10)).is_empty());
+    }
 }

@@ -137,9 +137,10 @@ pub fn format_history_export_json(entries: &[HistoryEntry]) -> String {
 fn map_gdk_modifier_keyval(name: &str) -> Option<Modifier> {
     match name {
         "Control_L" | "Control_R" => Some(Modifier::CTRL),
-        "Alt_L" | "Alt_R" | "ISO_Level3_Shift" => Some(Modifier::ALT),
+        // On Linux XKB (pc105), Shift + Alt_L produces Meta_L / Meta_R (level 2 of Alt).
+        "Alt_L" | "Alt_R" | "Meta_L" | "Meta_R" | "ISO_Level3_Shift" => Some(Modifier::ALT),
         "Shift_L" | "Shift_R" => Some(Modifier::SHIFT),
-        "Super_L" | "Super_R" | "Meta_L" | "Meta_R" => Some(Modifier::SUPER),
+        "Super_L" | "Super_R" | "Hyper_L" | "Hyper_R" => Some(Modifier::SUPER),
         _ => None,
     }
 }
@@ -264,13 +265,21 @@ fn map_gdk_keyval_to_keycode(name: &str) -> Option<KeyCode> {
     }
 }
 
-pub fn gdk_key_to_combo(
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GdkCaptureOutcome {
+    /// Complete, validated global voice hotkey ready to apply (e.g. `F9`, `Alt+F8`, `Alt+Super`).
+    Captured(Combo),
+    /// User pressed a single modifier (e.g. `Alt`); waiting for a second modifier or non-text key.
+    PendingModifier(Modifier),
+}
+
+pub fn capture_gdk_hotkey(
     keyval_name: &str,
     ctrl: bool,
     alt: bool,
     shift: bool,
     super_mod: bool,
-) -> Result<Combo, String> {
+) -> Result<GdkCaptureOutcome, String> {
     let trimmed = keyval_name.trim();
     if trimmed.is_empty() {
         return Err("按键名称为空".to_string());
@@ -292,6 +301,9 @@ pub fn gdk_key_to_combo(
 
     let combo = if let Some(mod_key) = map_gdk_modifier_keyval(trimmed) {
         mods |= mod_key;
+        if mods.bits().count_ones() < 2 {
+            return Ok(GdkCaptureOutcome::PendingModifier(mods));
+        }
         Combo { mods, key: None }
     } else if let Some(kc) = map_gdk_keyval_to_keycode(trimmed) {
         Combo {
@@ -303,7 +315,22 @@ pub fn gdk_key_to_combo(
     };
 
     validate_voice_hotkey(combo).map_err(|e| e.to_string())?;
-    Ok(combo)
+    Ok(GdkCaptureOutcome::Captured(combo))
+}
+
+pub fn gdk_key_to_combo(
+    keyval_name: &str,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    super_mod: bool,
+) -> Result<Combo, String> {
+    match capture_gdk_hotkey(keyval_name, ctrl, alt, shift, super_mod)? {
+        GdkCaptureOutcome::Captured(combo) => Ok(combo),
+        GdkCaptureOutcome::PendingModifier(m) => Err(format!(
+            "单独的修饰键 {m} 不能作为全局热键，请再按一个修饰键（如 Super）或功能键"
+        )),
+    }
 }
 
 fn parse_hotwords_csv(csv: &str) -> Vec<String> {
@@ -447,6 +474,34 @@ mod tests {
                 key: None
             }
         );
+
+        // Reverse capture order: holding Super then pressing Alt.
+        let super_then_alt = gdk_key_to_combo("Alt_L", false, false, false, true).unwrap();
+        assert_eq!(super_then_alt, alt_super);
+
+        // On Linux XKB (pc105), Shift + Alt_L emits Meta_L; it must map to Alt+Shift, not Shift+Super.
+        let shift_alt = gdk_key_to_combo("Meta_L", false, false, true, false).unwrap();
+        assert_eq!(
+            shift_alt,
+            Combo {
+                mods: Modifier::ALT | Modifier::SHIFT,
+                key: None
+            }
+        );
+
+        // Single bare modifiers are pending in live capture and rejected as complete voice hotkeys.
+        assert_eq!(
+            capture_gdk_hotkey("Alt_L", false, false, false, false).unwrap(),
+            GdkCaptureOutcome::PendingModifier(Modifier::ALT)
+        );
+        assert_eq!(
+            capture_gdk_hotkey("Super_L", false, false, false, false).unwrap(),
+            GdkCaptureOutcome::PendingModifier(Modifier::SUPER)
+        );
+        assert!(gdk_key_to_combo("Alt_L", false, false, false, false).is_err());
+        assert!(gdk_key_to_combo("Control_L", false, false, false, false).is_err());
+        assert!(gdk_key_to_combo("Shift_L", false, false, false, false).is_err());
+        assert!(gdk_key_to_combo("Super_L", false, false, false, false).is_err());
     }
 
     #[test]
