@@ -2,7 +2,7 @@
 name = "ata-wayland"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+license-file.workspace = true
 
 [dependencies]
 ata-core.workspace = true

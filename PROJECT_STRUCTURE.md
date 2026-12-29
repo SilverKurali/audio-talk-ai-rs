@@ -75,5 +75,5 @@ koe/
 ├── README.md / README.en.md                       # 中英文项目文档
 ├── CHANGELOG.md                                   # 版本变更日志
 ├── AGENTS.md                                      # 编码 Agent 仓库协作规范
-└── LICENSE                                        # GPL-3.0-only（附非商业使用条款）
+└── LICENSE                                        # LicenseRef-Koe-NC-NA-1.0（非商业 + 排除 Anthropic 及不对称限制 AI 实验室）
 ```

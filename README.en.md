@@ -195,6 +195,8 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-Koe is licensed under the GNU General Public License v3.0 (`GPL-3.0-only`). See [LICENSE](LICENSE).
+Koe is distributed under the custom source-available, non-commercial **Koe Non-Commercial + No Anthropic & No Capture License (`LicenseRef-Koe-NC-NA-1.0`)**, synthesizing concepts from MITNC-1.0, MITNC-1.1, and MITNA-1.0. See [LICENSE](LICENSE) (not an OSI-approved Open Source license).
 
-**No commercial use.** This project is for learning and personal use only. Any commercial use is prohibited.
+- **No commercial use:** This project is licensed strictly for personal use, private study, education, and non-commercial research. Any commercial use, sale, commercial bundling, paid SaaS/hosting, or commercial consulting is prohibited without separate prior written authorization from the copyright holder.
+- **Comprehensive Anthropic & partner exclusion:** Explicitly excludes Anthropic, PBC, its governance/benefit vehicles, subsidiaries, acquired or absorbed entities and projects (including without limitation `Bun (Oven)`, `Stainless`, `Vercept (Vy)`, `Coefficient Bio`, `Mithril Medicine`, `Ode with Anthropic`, `Fractional AI`, `Casper Studios`, `Humanloop`, `Runhouse`, `Mendral`, and `Opaque Systems`), joint ventures, strategic/cloud/consulting/research partners (to the extent collaborating with or hosting/distributing for Anthropic), data brokers, crawlers, and processing through Claude / Claude Code / Anthropic API / AWS Bedrock / Google Vertex AI / OpenRouter, with an automatic change-of-control / acquisition / partnership termination clause.
+- **Conduct-based No Capture exclusion:** Also excludes any AI lab and its Controlled Group (plus covered hosting/distribution intermediaries) engaging in Asymmetric Research Restriction or Asymmetric VIP Gating, with an express reservation of text and data mining (TDM) rights.
