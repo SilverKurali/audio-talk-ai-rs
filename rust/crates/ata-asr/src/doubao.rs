@@ -52,6 +52,16 @@ pub fn meta() -> ProviderMeta {
                 labels: Vec::new(),
                 secret: true,
             },
+            FieldDef {
+                key: "resource_id".to_string(),
+                label: "Resource ID".to_string(),
+                help: "火山资源 ID".to_string(),
+                field_type: FieldType::Text,
+                default: DEFAULT_RESOURCE_ID.to_string(),
+                options: Vec::new(),
+                labels: Vec::new(),
+                secret: false,
+            },
         ],
     }
 }
