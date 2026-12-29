@@ -1,4 +1,4 @@
-use std::sync::Mutex;
+use std::sync::{Mutex, Once};
 use std::time::Duration;
 
 use ata_core::AsrError;
@@ -14,6 +14,19 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 pub type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 pub const WS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+static RUSTLS_PROVIDER_INIT: Once = Once::new();
+
+/// Ensures a process-level `rustls` `CryptoProvider` (`ring`) is installed so `tokio-tungstenite`
+/// `wss://` handshakes never panic when constructing `rustls::ClientConfig`.
+pub fn ensure_rustls_crypto_provider() {
+    RUSTLS_PROVIDER_INIT.call_once(|| {
+        // Intentionally use `ring` (already compiled via `rustls-webpki`) instead of `aws-lc-rs`
+        // to keep Fedora RPM builds free of CMake/C++ crypto toolchains and OpenSSL.
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
 
 pub fn random_uuid_v4() -> String {
     let mut bytes = [0u8; 16];
@@ -138,6 +151,7 @@ pub async fn connect_ws_with_headers_meta_timeout(
     headers: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<(WsStream, Option<String>), AsrError> {
+    ensure_rustls_crypto_provider();
     let mut req = url
         .into_client_request()
         .map_err(|e| AsrError::Config(format!("invalid websocket url {url:?}: {e}")))?;
@@ -299,5 +313,38 @@ mod tests {
                 other => panic!("expected AsrError::Auth, got {other:?}"),
             }
         }
+    }
+
+    #[tokio::test]
+    async fn connect_ws_initializes_rustls_tls_without_panicking() {
+        use tokio::io::AsyncReadExt;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut first = [0u8; 3];
+            let n = sock.read(&mut first).await.unwrap_or(0);
+            (n, first)
+        });
+
+        let err = connect_ws_with_headers_meta_timeout(
+            &format!("wss://{addr}/ws"),
+            &[],
+            Duration::from_secs(2),
+        )
+        .await
+        .expect_err("raw TCP peer closing after ClientHello must return a clean error");
+
+        let (n, first) = server.await.unwrap();
+        assert!(
+            matches!(err, AsrError::Network(_)),
+            "expected AsrError::Network, got {err:?}"
+        );
+        assert!(
+            n >= 2 && first[0] == 0x16 && first[1] == 0x03,
+            "expected TLS ClientHello record (0x16 0x03...), got n={n} bytes={first:?}"
+        );
     }
 }

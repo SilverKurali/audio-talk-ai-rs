@@ -2,6 +2,13 @@
 
 All notable project changes are tracked here.
 
+## [0.2.2] - 2026-12-29
+
+### Fixed
+
+- **修复语音输入与「测试连接」永久卡在「连接中 / 测试中...」的问题**：移除旧版 HTTP 依赖后，`rustls 0.23` 未启用默认加密提供程序导致每次发起 `wss://` 握手时在后台 Tokio 线程触发 `CryptoProvider` panic；现已启用 `rustls` 的 `ring` + `tls12` 特性并在连接前自动注册默认 `CryptoProvider`（继续保持零 OpenSSL 依赖），并通过离线 `wss://` TLS 单元测试与实时火山引擎端到端握手回归覆盖。
+- **加固后台连接任务异常恢复**：在 `VoiceCoordinator::start_recording` 新增 `Drop` 守卫并在 GTK4「测试连接」回调中处理通道关闭错误，确保即使后台异步任务异常中止也绝不会再卡死在「连接中」或「测试中...」状态。
+
 ## [0.2.1] - 2026-12-29
 
 ### Added

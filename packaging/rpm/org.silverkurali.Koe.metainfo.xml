@@ -42,6 +42,15 @@
     <control>pointing</control>
   </recommends>
   <releases>
+    <release version="0.2.2" date="2026-12-29">
+      <description>
+        <p>
+          Fixes permanent "Connecting" / "Testing..." hang during Doubao WSS TLS
+          handshakes by installing the rustls ring CryptoProvider and adds panic-safe
+          recovery guards in VoiceCoordinator and the GTK4 connection test UI.
+        </p>
+      </description>
+    </release>
     <release version="0.2.1" date="2026-12-29">
       <description>
         <p>
