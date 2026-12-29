@@ -3,16 +3,13 @@ use std::io::Write;
 use std::mem;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
-use std::process::Stdio;
 use std::time::Duration;
 
 use ata_core::OutputDispatcher;
 use async_trait::async_trait;
-use tokio::process::Command;
 use tracing::debug;
 
 use crate::clipboard::{clipboard_read, clipboard_write};
-use crate::env::{find_in_path, is_gnome, is_kde_plasma};
 
 const UINPUT_DEV: &str = "/dev/uinput";
 const EV_SYN: u16 = 0x00;
@@ -52,42 +49,13 @@ const UI_DEV_SETUP: libc::c_ulong = ioc(1, b'U', 3, mem::size_of::<UinputSetup>(
 const UI_SET_EVBIT: libc::c_ulong = ioc(1, b'U', 100, mem::size_of::<libc::c_int>());
 const UI_SET_KEYBIT: libc::c_ulong = ioc(1, b'U', 101, mem::size_of::<libc::c_int>());
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PasteStrategy {
-    Wtype,
-    Uinput,
-}
-
-pub fn select_paste_strategy(is_kde: bool, has_wtype: bool) -> PasteStrategy {
-    if !is_kde && has_wtype {
-        PasteStrategy::Wtype
-    } else {
-        PasteStrategy::Uinput
-    }
-}
-
-/// Selects the optimal Wayland paste backend taking into account compositors
-/// (KDE Plasma KWin and Fedora Workstation GNOME Mutter) that do not expose
-/// `zwp_virtual_keyboard_v1` required by `wtype`.
-pub fn select_paste_strategy_for_desktop(
-    is_kde: bool,
-    is_gnome: bool,
-    has_wtype: bool,
-) -> PasteStrategy {
-    if !is_kde && !is_gnome && has_wtype {
-        PasteStrategy::Wtype
-    } else {
-        PasteStrategy::Uinput
-    }
-}
-
 #[derive(Debug, Default, Clone)]
 pub struct WaylandOutputDispatcher;
 
 #[async_trait]
 impl OutputDispatcher for WaylandOutputDispatcher {
     async fn copy_clipboard(&self, text: &str) -> Result<(), String> {
-        clipboard_write(text, false).await
+        clipboard_write(text).await
     }
 
     async fn paste_autotype(&self, text: &str) -> Result<(), String> {
@@ -100,31 +68,15 @@ impl OutputDispatcher for WaylandOutputDispatcher {
             }
         };
 
-        let kde = is_kde_plasma();
-        let gnome = is_gnome();
-        // Set both CLIPBOARD and PRIMARY on non-KDE compositors (including GNOME),
-        // since terminals and GTK apps may read PRIMARY on Shift+Insert.
-        clipboard_write(text, !kde).await?;
+        // Write both CLIPBOARD and PRIMARY on GNOME Wayland so GTK apps, browsers,
+        // and terminals reliably paste the recognized text on Shift+Insert.
+        clipboard_write(text).await?;
 
         tokio::time::sleep(Duration::from_millis(50)).await;
 
-        let has_wtype = find_in_path("wtype").is_some();
-        let strategy = select_paste_strategy_for_desktop(kde, gnome, has_wtype);
-
-        let paste_res = match strategy {
-            PasteStrategy::Wtype => match run_wtype_shift_insert().await {
-                Ok(()) => Ok(()),
-                Err(wtype_err) => {
-                    debug!("wtype failed ({wtype_err}), falling back to /dev/uinput");
-                    run_uinput_shift_insert().await
-                }
-            },
-            PasteStrategy::Uinput => run_uinput_shift_insert().await,
-        };
-
-        if let Err(err) = paste_res {
+        if let Err(err) = run_uinput_shift_insert().await {
             if let Some(prev) = orig
-                && let Err(rerr) = clipboard_write(&prev, false).await
+                && let Err(rerr) = clipboard_write(&prev).await
             {
                 debug!("failed to restore clipboard after paste failure: {rerr}");
             }
@@ -133,29 +85,14 @@ impl OutputDispatcher for WaylandOutputDispatcher {
 
         if let Some(prev) = orig {
             tokio::time::sleep(Duration::from_millis(300)).await;
-            if let Err(rerr) = clipboard_write(&prev, false).await {
+            if let Err(rerr) = clipboard_write(&prev).await {
                 debug!("failed to restore Wayland clipboard: {rerr}");
             }
         }
 
-        debug!(text_len = text.len(), ?strategy, "wayland autotype done");
+        debug!(text_len = text.len(), "wayland uinput autotype done");
         Ok(())
     }
-}
-
-async fn run_wtype_shift_insert() -> Result<(), String> {
-    let status = Command::new("wtype")
-        .args(["-M", "shift", "-k", "Insert", "-m", "shift"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .await
-        .map_err(|e| format!("run wtype: {e}"))?;
-    if !status.success() {
-        return Err(format!("wtype exited with status {status}"));
-    }
-    Ok(())
 }
 
 async fn run_uinput_shift_insert() -> Result<(), String> {
@@ -278,21 +215,6 @@ fn simulate_paste_uinput_blocking() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn kde_plasma_bypasses_wtype_for_uinput() {
-        assert_eq!(select_paste_strategy(true, true), PasteStrategy::Uinput);
-        assert_eq!(select_paste_strategy(false, true), PasteStrategy::Wtype);
-        assert_eq!(select_paste_strategy(false, false), PasteStrategy::Uinput);
-        assert_eq!(
-            select_paste_strategy_for_desktop(false, true, true),
-            PasteStrategy::Uinput
-        );
-        assert_eq!(
-            select_paste_strategy_for_desktop(false, false, true),
-            PasteStrategy::Wtype
-        );
-    }
 
     #[test]
     fn uinput_setup_registers_ev_syn_ev_key_and_standard_keyboard_range() {

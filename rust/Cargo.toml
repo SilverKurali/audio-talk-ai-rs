@@ -12,27 +12,18 @@ edition = "2024"
 license = "GPL-3.0-only"
 
 [workspace.dependencies]
-ata-asr = { path = "crates/ata-asr" }
 ata-core = { path = "crates/ata-core" }
-ata-wayland = { path = "crates/ata-wayland" }
 aes-gcm = "0.10"
 async-trait = "0.1"
 base64 = "0.22"
 bitflags = "2"
 chrono = { version = "0.4", features = ["serde"] }
-clap = { version = "4", features = ["derive"] }
 flate2 = "1"
 futures-util = "0.3"
-hmac = "0.12"
 libc = "0.2"
-md-5 = "0.10"
-notify = "8"
 rand = "0.8"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots", "json", "multipart"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha1 = "0.10"
-sha2 = "0.10"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["full"] }
@@ -40,6 +31,3 @@ tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
 tokio-util = "0.7"
 toml = "0.8"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-wayland-client = "0.31"
-wayland-protocols-wlr = { version = "0.3", features = ["client"] }

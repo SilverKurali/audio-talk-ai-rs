@@ -40,9 +40,6 @@ pub struct Config {
     pub asr_providers: Vec<AsrProviderConfig>,
     #[serde(default)]
     pub debug: DebugConfig,
-    // Temporary: retained until Task 3 removes `ata-wayland/src/overlay.rs`.
-    #[serde(skip)]
-    pub overlay: OverlayConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -161,29 +158,6 @@ impl Default for AppConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct OverlayConfig {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default = "default_overlay_position")]
-    pub position: String,
-    #[serde(default)]
-    pub idle_visible: bool,
-    #[serde(default = "default_overlay_scale")]
-    pub scale: f64,
-}
-
-impl Default for OverlayConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            position: default_overlay_position(),
-            idle_visible: false,
-            scale: default_overlay_scale(),
-        }
-    }
-}
-
 fn default_true() -> bool {
     true
 }
@@ -201,12 +175,6 @@ fn default_resource_id() -> String {
 }
 fn default_capsule_position() -> String {
     "bottom-center".to_string()
-}
-fn default_overlay_position() -> String {
-    "bottom-center".to_string()
-}
-fn default_overlay_scale() -> f64 {
-    1.0
 }
 
 impl Config {
