@@ -1,5 +1,16 @@
 # Koe
 
+<p>
+  <a href="https://github.com/SilverKurali/koe/releases/latest"><img src="https://img.shields.io/github/v/release/SilverKurali/koe?display_name=tag&style=flat-square&color=3584e4&label=Release" alt="Latest Release"></a>
+  <a href="https://github.com/SilverKurali/koe/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/SilverKurali/koe/ci.yml?branch=main&style=flat-square&label=Fedora%2044%2F45%20CI" alt="Fedora 44/45 CI"></a>
+  <img src="https://img.shields.io/badge/Fedora-44%20%7C%2045-51a2da?style=flat-square&logo=fedora&logoColor=white" alt="Fedora 44 | 45">
+  <img src="https://img.shields.io/badge/GNOME-50%20%7C%2051%20Wayland-4a86cf?style=flat-square&logo=gnome&logoColor=white" alt="GNOME 50 | 51 Wayland">
+  <img src="https://img.shields.io/badge/Rust-GTK4%20%2B%20Libadwaita-de5833?style=flat-square&logo=rust&logoColor=white" alt="Rust GTK4 + Libadwaita">
+  <img src="https://img.shields.io/badge/ASR-%E8%B1%86%E5%8C%85%E6%B5%81%E5%BC%8F%202.0-1c71d8?style=flat-square" alt="豆包流式 ASR 2.0">
+  <img src="https://img.shields.io/badge/Package-Fedora%20RPM-cc0000?style=flat-square" alt="Fedora RPM">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Koe--NC--NA--1.0%20(%E9%9D%9E%E5%95%86%E7%94%A8)-6e40c9?style=flat-square" alt="LicenseRef-Koe-NC-NA-1.0"></a>
+</p>
+
 [English](README.en.md) | [更新日志](CHANGELOG.md) | [许可证](LICENSE)
 
 为 Vibe Coding 与聊天软件打造的 **Fedora Linux 44–45（GNOME 50 / 51 Wayland）** 原生语音转文字输入法。基于 Rust + GTK4 / Libadwaita 构建，内置原生 GNOME Shell OSD 语音胶囊与顶栏状态图标，让你少敲键盘、直接开口输入。
@@ -12,6 +23,22 @@
 > **🎙️ ASR 服务说明**
 >
 > 当前版本**仅支持字节跳动火山引擎豆包流式 ASR（`doubao`）**：低延迟实时流式识别，录音过程中可在原生 GNOME OSD 胶囊中实时预览出字，并支持自定义热词以显著提升 Vibe Coding 场景下的项目名、框架名与英文技术术语识别准确率。
+
+## 界面与效果预览
+
+### GNOME Shell 50 / 51 原生语音胶囊与顶栏快捷菜单（桌面效果样图）
+
+![Koe GNOME Shell 50/51 原生 OSD 语音胶囊、顶栏菜单与 Vibe Coding 自动上屏效果样图](docs/assets/koe-gnome-osd-preview.png)
+
+> <sub>上图展示 Fedora 44–45（GNOME 50 / 51 Wayland）下内置扩展 `koe@silverkurali.org` 的原生 `.osd-window` 无焦点抢占语音胶囊、顶栏状态图标与快捷开关菜单效果。</sub>
+
+### GTK4 + Libadwaita 桌面应用（实机界面截图）
+
+| 语音与豆包 ASR（实时预览 / 统计 / 热键） | 豆包 2.0 / Vibe Coding 准确率与热词词库 |
+| :---: | :---: |
+| ![Koe 主界面：语音与豆包 ASR](docs/assets/koe-voice-page.png) | ![Koe 识别准确率优化：云端顺滑、本地整洁、dialog_ctx 与热词词库](docs/assets/koe-vibe-coding-accuracy.png) |
+| **转写历史（搜索 / 复制 / 按日期清理 / 导出）** | **环境诊断与实时日志（Fedora 44–45 9 项健康检查）** |
+| ![Koe 转写历史页面](docs/assets/koe-history-page.png) | ![Koe 环境诊断与日志页面](docs/assets/koe-doctor-page.png) |
 
 ## 核心特性
 

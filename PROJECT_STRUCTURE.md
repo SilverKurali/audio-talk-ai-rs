@@ -69,7 +69,9 @@ koe/
 │   ├── ci.yml                                     # Fedora 44/45 容器 CI：测试、Clippy、RPM 构建与安装烟测
 │   └── release.yml                                # Tag 发布：构建 Fedora 44/45 (x86_64 + aarch64) RPM 并发布
 │
-├── docs/superpowers/                              # 架构设计文档与实现计划
+├── docs/
+│   ├── assets/                                    # README 产品实机界面截图与 GNOME 桌面效果样图
+│   └── superpowers/                               # 架构设计文档与实现计划
 ├── config.toml.example                            # Koe + 豆包流式 ASR 最小配置示例
 ├── Makefile                                       # 常用构建、测试、检查与 RPM 打包快捷命令
 ├── README.md / README.en.md                       # 中英文项目文档

@@ -1,5 +1,16 @@
 # Koe
 
+<p>
+  <a href="https://github.com/SilverKurali/koe/releases/latest"><img src="https://img.shields.io/github/v/release/SilverKurali/koe?display_name=tag&style=flat-square&color=3584e4&label=Release" alt="Latest Release"></a>
+  <a href="https://github.com/SilverKurali/koe/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/SilverKurali/koe/ci.yml?branch=main&style=flat-square&label=Fedora%2044%2F45%20CI" alt="Fedora 44/45 CI"></a>
+  <img src="https://img.shields.io/badge/Fedora-44%20%7C%2045-51a2da?style=flat-square&logo=fedora&logoColor=white" alt="Fedora 44 | 45">
+  <img src="https://img.shields.io/badge/GNOME-50%20%7C%2051%20Wayland-4a86cf?style=flat-square&logo=gnome&logoColor=white" alt="GNOME 50 | 51 Wayland">
+  <img src="https://img.shields.io/badge/Rust-GTK4%20%2B%20Libadwaita-de5833?style=flat-square&logo=rust&logoColor=white" alt="Rust GTK4 + Libadwaita">
+  <img src="https://img.shields.io/badge/ASR-Doubao%20Streaming%202.0-1c71d8?style=flat-square" alt="Doubao Streaming ASR 2.0">
+  <img src="https://img.shields.io/badge/Package-Fedora%20RPM-cc0000?style=flat-square" alt="Fedora RPM">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Koe--NC--NA--1.0%20(Non--Commercial)-6e40c9?style=flat-square" alt="LicenseRef-Koe-NC-NA-1.0"></a>
+</p>
+
 [中文](README.md) | [Changelog](CHANGELOG.md) | [License](LICENSE)
 
 A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** voice-to-text input method built for **Vibe Coding** and **chat applications**. Written in Rust with GTK4 / Libadwaita and paired with a bundled GNOME Shell OSD voice capsule and top bar indicator — type less, speak more.
@@ -12,6 +23,22 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** voice-to-text input me
 > **🎙️ ASR Provider**
 >
 > Koe currently supports **Doubao Streaming ASR (`doubao`, ByteDance Volcengine)** only — delivering fast real-time streaming recognition with live partial text preview directly inside the native GNOME OSD capsule, plus custom hotwords tailored for Vibe Coding project names, libraries, and technical terminology.
+
+## Screenshots & Previews
+
+### Native GNOME Shell 50 / 51 OSD Capsule & Top Bar Menu (Desktop Preview)
+
+![Koe GNOME Shell 50/51 native OSD voice capsule, top bar indicator menu, and Vibe Coding auto-submit preview](docs/assets/koe-gnome-osd-preview.png)
+
+> <sub>Desktop preview illustrating the bundled `koe@silverkurali.org` GNOME Shell 50/51 extension: non-focus-stealing `.osd-window` live transcript capsule, top bar status indicator, and quick-toggle menu on Fedora 44–45 Wayland.</sub>
+
+### GTK4 + Libadwaita Desktop App (Actual UI Captures)
+
+| Voice & Doubao ASR (Live Preview, Metrics & Hotkey) | Doubao 2.0 / Vibe Coding Accuracy & Hotword Dictionary |
+| :---: | :---: |
+| ![Koe Voice & Doubao ASR main page](docs/assets/koe-voice-page.png) | ![Koe Doubao 2.0 accuracy suite: enable_ddc, local tidier, dialog_ctx, and hotword editor](docs/assets/koe-vibe-coding-accuracy.png) |
+| **Transcription History (Search, Copy, Cleanup & Export)** | **Environment Diagnostics & Live Logs (9-Check Fedora Doctor)** |
+| ![Koe Transcription History page](docs/assets/koe-history-page.png) | ![Koe Environment Diagnostics & Live Logs page](docs/assets/koe-doctor-page.png) |
 
 ## Features
 
