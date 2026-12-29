@@ -4,7 +4,21 @@ All notable project changes are tracked here.
 
 ## Unreleased
 
-### New
+### Koe — Rust Rewrite (Fedora Linux 44–45 Wayland GNOME Only)
+
+- **Exclusive platform scope**: Project renamed to **Koe** (`koe`) and rewritten in pure Rust under `rust/` (`ata-core`, `ata-wayland`, `ata-asr`, `ata-ui`, `ata-cli`), targeting **exclusively Fedora Linux 44–45 on Wayland with GNOME (Mutter)**. Other Linux distributions, compositors/desktops (X11, KDE Plasma, Sway, Hyprland, etc.), macOS, and Windows are not supported. Legacy Go source files at the repo root remain for historical reference only.
+- **Zero cgo / OpenSSL / X11 / GTK / Qt**: Pure-Rust Cargo workspace using `rustls` (`webpki-roots`) for TLS/WebSockets.
+- **Fedora 44–45 GNOME Wayland integration**:
+  - Global hotkeys via non-grabbing `evdev` (`/dev/input/event*`, `input` group, `O_RDONLY | O_NONBLOCK`, 2ms cross-device dedup).
+  - Audio capture via PipeWire (`pw-record` / `wpctl` / `pactl`) with ALSA (`arecord`) fallback.
+  - Clipboard via `wl-clipboard` (`wl-copy` / `wl-paste`) and GNOME auto-submit via `/dev/uinput` (`Shift+Insert`, with clipboard save/restore) since GNOME Mutter does not implement `zwp_virtual_keyboard_v1`.
+  - Recording status overlay gracefully disabled on GNOME Mutter (no `zwlr_layer_shell_v1`).
+  - Fedora `dnf` environment diagnostics via `koe --doctor`.
+- **All 12 ASR providers**: `doubao`, `openai-realtime`, `openai-whisper`, `xfyun-spark`, `xfyun-iat`, `xfyun-rtasr`, `xfyun-rtasr-std`, `xfyun-lfasr`, `xfyun-lfasr-llm`, `xfyun-lfasr-fast`, `xiaomi-mimo-asr`, `xiaomi-mimo-asr-TokenPlan`.
+- **UI, sessions & storage**: Interactive Ratatui TUI, embedded Axum WebUI (`http://127.0.0.1:8391`), detachable PTY sessions (`--d`, `--di`, `--list`, `--detach`), single-instance lock (`$XDG_RUNTIME_DIR/koe.lock`), and AES-256-GCM encrypted config/key/state under `~/.config/koe/` and `~/.local/state/koe/`.
+- **Fedora RPM distribution**: Switched official installation method to Fedora RPM (`sudo dnf install ./koe-*.x86_64.rpm`), bundling `/usr/bin/koe`, runtime dependency declarations (`pipewire-utils`, `wl-clipboard`), and `/usr/lib/udev/rules.d/99-koe-uinput.rules` (`koe --install` retained for local development convenience).
+
+### New (Legacy Go History)
 
 - **Windows 平台支持**：Windows 10/11 现已完整支持，无需 CGO 编译。
   - 全局热键：`WH_KEYBOARD_LL` 低级键盘钩子 + 消息泵，可靠捕获包括 Win 键在内的修饰键组合。

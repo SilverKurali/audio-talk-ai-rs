@@ -1,125 +1,148 @@
-# Audio Talk AI
+# Koe
 
-[English](README.en.md) | [项目结构](PROJECT_STRUCTURE.md) | [ASR 服务商配置指南](docs/asr-providers-guide.md) | [讯飞 ASR 详细指南](docs/xfyun-guide.md)
+[English](README.en.md) | [ASR 服务商配置指南](docs/asr-providers-guide.md) | [讯飞 ASR 详细指南](docs/xfyun-guide.md) | [更新日志](CHANGELOG.md)
+
+> [!IMPORTANT]
+> **平台支持范围**：本项目**仅支持 Fedora Linux 44–45 + Wayland + GNOME（Mutter）桌面环境**。其它 Linux 发行版、桌面环境或合成器（X11、KDE Plasma、Sway、Hyprland 等）、macOS 与 Windows **一概不支持**。
 
 减少用键盘的次数，改用口喷吧。
 
-Audio Talk AI 是一个面向桌面环境的语音输入工具。它通过全局快捷键录音，把语音识别结果复制到剪贴板，或直接上屏到当前输入框。适合写代码、聊天、记笔记和处理长文本输入。
+**Koe**（命令行程序名 `koe`）是专为 **Fedora Linux 44–45 Wayland（GNOME）** 打造的纯 Rust 语音输入工具。它通过全局热键触发录音，将音频流式或批量发送到语音识别（ASR）服务，把识别文本自动复制到剪贴板，或直接上屏到当前焦点输入框。适合写代码、聊天、记笔记与长文本输入。
 
-支持多个语音识别服务商，可在 TUI 中一键切换。
+内置 12 个语音识别服务商，可在 TUI 或 WebUI 中一键切换。
 
 ## 截图
 
 ### TUI 界面
 
-![TUI](docs/screenshot-webui.png)
+![TUI](docs/screenshot-tui.png)
 
 ### Web 管理界面 — 配置
 
-![WebUI 配置](docs/screenshot-webui-history.png)
+![WebUI 配置](docs/screenshot-webui.png)
 
 ### Web 管理界面 — 转写历史
 
-![WebUI 历史](docs/screenshot-tui.png)
+![WebUI 历史](docs/screenshot-webui-history.png)
 
-## 功能
+## 亮点与架构
 
-- 全局快捷键录音，支持 `toggle`（按一下开始、再按一下停止）和 `hold`（按住说话）两种模式。
-- 支持 12 个语音识别服务商，可在 TUI 中动态切换：
-  - **豆包**（火山引擎）— 流式 ASR，实时出字
-  - **OpenAI Realtime** — 流式 ASR，WebSocket 实时转写
-  - **OpenAI Whisper** — 批量转写，录完后识别，兼容 Ollama 等第三方
-  - **讯飞星火** — 流式 ASR，支持动态修正和 202 种方言
-  - **讯飞语音听写** — 流式 ASR，垂直领域（医疗/政务/金融）+ 方言免切
-  - **讯飞实时转写** — 流式 ASR，大模型，最长 8 小时，说话人分离
-  - **讯飞实时转写标准版** — 流式 ASR，标准版，最长 5 小时，apiKey 认证
-  - **讯飞录音转写** — 批量转写，标准版，最长 5 小时
-  - **讯飞转写大模型** — 批量转写，202 种方言 / 37 语种免切
-  - **讯飞极速转写** — 批量转写，1 小时音频约 20 秒出结果
-  - **小米 MiMo** — 批量转写，支持中英双语和方言
-  - **小米 MiMo Token Plan** — 批量转写，国内节点
-- 自动复制到剪贴板，支持自动上屏到当前输入框。
-- Wayland / X11 / macOS / Windows 顶层录音状态胶囊提示。
-- TUI 配置界面，支持添加/删除/切换 ASR 服务商，动态显示对应凭据字段，所有下拉选项均有交互提示。
-- 热词增强识别，适合项目名、人名、英文术语和专有名词。
-- 录音历史统计，包括历史次数、总字数、平均速度和最近速度。
+- **纯 Rust 独立工作区**：位于 `rust/` 目录，包含 5 个 crate（`ata-core`、`ata-wayland`、`ata-asr`、`ata-ui`、`ata-cli` → 最终二进制 `koe`），**零 cgo、零 OpenSSL（使用 `rustls`）、零 X11 / GTK / Qt 依赖**。
+  > 说明：仓库根目录保留了早期 Go 版本源码，仅供历史参考；当前活跃开发与发布的 Rust 实现全部位于 `rust/`。
+- **全局热键录音**：基于 Linux `evdev` 非独占读取（`O_RDONLY | O_NONBLOCK`，2ms 跨设备去重），支持 `toggle`（按一下开始、再按一下停止）和 `hold`（按住说话）两种模式，以及 `Esc` 取消、`R` 重试。
+- **12 个语音识别服务商**，可在 TUI / WebUI 中动态切换：
+  - **豆包**（`doubao`，火山引擎）— 流式 ASR，实时出字
+  - **OpenAI Realtime**（`openai-realtime`）— 流式 ASR，WebSocket 实时转写
+  - **OpenAI Whisper**（`openai-whisper`）— 批量转写，兼容 Ollama 等 OpenAI 协议服务
+  - **讯飞星火**（`xfyun-spark`）— 流式 ASR，支持动态修正与 202 种方言
+  - **讯飞语音听写**（`xfyun-iat`）— 流式 ASR，垂直领域（医疗/政务/金融）+ 方言免切
+  - **讯飞实时转写**（`xfyun-rtasr`）— 流式 ASR，大模型，最长 8 小时，说话人分离
+  - **讯飞实时转写标准版**（`xfyun-rtasr-std`）— 流式 ASR，标准版，最长 5 小时，apiKey 认证
+  - **讯飞录音转写**（`xfyun-lfasr`）— 批量转写，标准版，最长 5 小时
+  - **讯飞转写大模型**（`xfyun-lfasr-llm`）— 批量转写，202 种方言 / 37 语种免切
+  - **讯飞极速转写**（`xfyun-lfasr-fast`）— 批量转写，1 小时音频约 20 秒出结果
+  - **小米 MiMo**（`xiaomi-mimo-asr`）— 批量转写，支持中英双语与方言
+  - **小米 MiMo Token Plan**（`xiaomi-mimo-asr-TokenPlan`）— 批量转写，国内节点
+- **自动复制与自动上屏**：通过 `wl-clipboard` 复制，并通过 `/dev/uinput` 模拟 `Shift+Insert` 实现 GNOME Wayland 自动上屏（上屏后自动恢复原剪贴板内容）。
+- **交互式 TUI 与内置 WebUI**：基于 Ratatui 的终端界面和内置 Axum Web 管理界面（`http://127.0.0.1:8391`），支持配置热重载、服务商动态表单、热键捕获、音频输入设备选择与转写历史查看。
+- **凭据静态加密、热词与统计**：API 密钥采用 AES-256-GCM 静态加密，支持热词增强与历史次数/字数/速度统计。
 
-## 平台状态
+## 支持平台
 
-| 平台 | 状态 | 说明 |
+本项目**仅支持 Fedora Linux 44–45 Wayland GNOME 桌面**，其它系统与桌面环境一概不支持：
+
+| 平台 | 状态 | 实现说明 |
 | --- | --- | --- |
-| Linux Wayland | 已支持 | 快捷键基于 evdev，需要 input 权限；剪贴板用 wl-clipboard，上屏用 wtype 或 uinput |
-| Linux X11 | 已支持 | 使用 X11 原生全局热键和 XTest 上屏 |
-| macOS | 已支持 | 快捷键基于 CGEventTap，录音用 CoreAudio，剪贴板用 NSPasteboard |
-| Windows | 已支持 | 快捷键基于 WH_KEYBOARD_LL 低级键盘钩子，录音用 ffmpeg/sox，剪贴板用 Win32 原生 API，上屏用 SendInput 模拟 Ctrl+V（纯 Go，无 CGO） |
+| **Fedora Linux 44–45（Wayland / GNOME Mutter）** | **唯一支持** | 快捷键：`/dev/input/event*`（`input` 组，非独占 `O_RDONLY\|O_NONBLOCK`，2ms 去重）；录音：PipeWire（`pw-record` / `wpctl` / `pactl`）并支持 ALSA（`arecord`）回退；剪贴板：`wl-clipboard`（`wl-copy` / `wl-paste`）；自动上屏：`/dev/uinput`（`Shift+Insert`，因 GNOME Mutter 未实现 `zwp_virtual_keyboard_v1`）；悬浮状态胶囊：因 GNOME Mutter 未实现 `zwlr_layer_shell_v1`，自动优雅禁用，录音状态在 TUI 与 WebUI 中展示 |
+| 其它 Linux 发行版 / X11 / KDE Plasma / Sway / Hyprland 等 | 不支持 | 不在支持范围内 |
+| macOS / Windows | 不支持 | 不在支持范围内 |
 
-## 构建
+## 安装（Fedora Linux 44–45 Wayland GNOME）
 
-Audio Talk AI 依赖平台原生能力：Linux / macOS 构建时需要启用 cgo，Windows 构建为纯 Go（无需 CGO，通过 `golang.org/x/sys/windows` 调用 Win32 API）。
+### 方式一：安装 Fedora RPM 包（官方推荐）
 
-```bash
-# Linux (Debian / Ubuntu)
-sudo apt install golang-go build-essential libx11-dev libxtst-dev libxext-dev libxinerama-dev libwayland-dev
-
-# Linux (Arch)
-sudo pacman -S --needed go gcc libx11 libxtst libxext wayland
-
-# macOS
-xcode-select --install
-```
+后续正式版本均通过 **Fedora RPM** 分发。从 [GitHub Releases](https://github.com/SilverKurali/koe/releases) 下载对应 `x86_64` 的 `.rpm` 包并使用 `dnf` 安装：
 
 ```bash
-git clone https://gitee.com/AY77-OP/audio-talk-ai.git
-cd audio-talk-ai
-make build          # 或 go build -o build/audio-talk-ai ./cmd/audio-talk-ai
-make install        # 安装到 ~/.local/bin/
+sudo dnf install ./koe-*.x86_64.rpm
 ```
 
-**Windows 构建**（无需 cgo）：
+RPM 包会自动完成以下配置：
+- 自动声明并安装运行时依赖（`pipewire-utils`、`wl-clipboard`；可选手动安装 `alsa-utils` 作为 ALSA 录音回退，以及 `fzf` 用于多会话 `--di` 选择）。
+- 将可执行文件安装到 `/usr/bin/koe`。
+- 安装 `/usr/lib/udev/rules.d/99-koe-uinput.rules`，为 GNOME Wayland 自动上屏配置 `/dev/uinput` 权限。
 
-```powershell
-# 需要 Go 1.25+；录音依赖 ffmpeg（推荐）或 sox，安装后需加入 PATH
-go build -o audio-talk-ai.exe ./cmd/audio-talk-ai
-# 或使用 Makefile（git-bash / WSL 下）：make build
-# 运行 --install 安装到 %LOCALAPPDATA%\Programs\audio-talk-ai\
-audio-talk-ai.exe --install
+安装完成后，只需将当前用户加入 `input` 组、**注销并重新登录 GNOME**，然后运行环境体检：
+
+```bash
+sudo usermod -aG input "$USER"
+# 注销并重新登录 GNOME 使 input 组权限生效，然后执行：
+koe --doctor
 ```
+
+### 方式二：从源码构建 / 本地打包 RPM（开发者）
+
+如果你在开发或需要自行构建（需要 Rust 2024 edition / Rust 1.85+ 工具链，建议通过 `rustup` 安装，或执行 `sudo dnf install cargo rust`）：
+
+1. 安装运行时依赖（若未安装 RPM）：
+
+```bash
+sudo dnf install pipewire-utils wl-clipboard
+# 可选：sudo dnf install alsa-utils fzf
+```
+
+2. 手动配置 `input` 组与 `/dev/uinput` udev 规则（仅未通过 RPM 安装时需要）：
+
+```bash
+sudo usermod -aG input "$USER"
+echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/99-koe-uinput.rules
+sudo modprobe uinput
+sudo udevadm control --reload-rules && sudo udevadm trigger /dev/uinput
+# 注销并重新登录 GNOME 使 input 组权限生效
+```
+
+3. 克隆仓库并编译 Release 二进制：
+
+```bash
+git clone https://github.com/SilverKurali/koe.git
+cd koe/rust
+cargo build --release
+./target/release/koe --doctor
+```
+
+4. 构建本地 RPM 包或开发期本地安装：
+   - **打包 RPM（推荐用于部署）**：使用仓库中的 Fedora RPM Spec（`packaging/rpm/koe.spec`）通过 `rpmbuild` 打包，再用 `sudo dnf install` 安装。
+   - **开发期便捷安装**：`./target/release/koe --install` 会将二进制复制到 `~/.local/bin/koe`，仅用于本地开发调试，正式环境请使用 RPM 安装。
 
 ## 使用
 
 ```bash
-audio-talk-ai              # TUI 模式（默认，单实例）
-audio-talk-ai --no-tui     # 后台模式
-audio-talk-ai --doctor     # 环境检查
-audio-talk-ai --backend wayland   # 强制 Wayland
-audio-talk-ai --backend x11      # 强制 X11
+koe                         # TUI 模式（默认，单实例）
+koe --no-tui                # 无界面后台守护模式
+koe --doctor                # Fedora 44-45 GNOME Wayland 环境检查
+koe --d                     # 启动可断开的 TUI 会话
+koe --di                    # 恢复已有会话
+koe --list                  # 列出活跃会话
+koe --detach <NAME|INDEX>   # 按名称或编号停止会话
+koe --install               # （开发便捷）安装到 ~/.local/bin/koe
 ```
 
 ### 可断开会话
 
-> **注意**：可断开会话模式（`--d`/`--di`）基于 Unix Socket + PTY，**仅 Linux / macOS 可用**；在 Windows 上调用会返回明确的错误提示。
-
-启动后按 `Ctrl+]` 或 `b` 断开，Audio Talk AI 继续后台运行（热键仍有效）。按 `q` 结束会话。需要 `fzf` 来选择会话（仅一个会话时自动连接）。
-
-```bash
-audio-talk-ai --d          # 启动可断开的 TUI 会话
-audio-talk-ai --di         # 恢复已有会话
-audio-talk-ai --list       # 列出活跃会话
-audio-talk-ai --detach 1   # 按编号停止会话
-```
+启动可断开会话（`koe --d`）后，按 `Ctrl+]` 或 `b` 即可断开到后台，Koe 会继续在后台监听全局热键；按 `q` 结束会话。若存在多个活跃会话，`koe --di` 可借助 `fzf` 选择要恢复的会话（仅有一个会话时自动连接）。
 
 | 按键 | 作用 |
-|------|------|
-| `Ctrl+]` 或 `b` | 断开到后台（会话保留） |
+| --- | --- |
+| `Ctrl+]` 或 `b` | 断开到后台（会话与热键保持运行） |
 | `q` | 结束会话 |
 
 ### Web 管理界面
 
-启动后浏览器打开 `http://localhost:8391`，可以：
+启动后浏览器打开 `http://127.0.0.1:8391`（或 `http://localhost:8391`），可以：
 
-- 配置语音设置（热键、模式、自动上屏等）
-- 添加/删除/编辑 ASR 服务商
-- 查看转写历史记录
+- 配置语音设置（热键、模式、音频设备、自动上屏等）
+- 添加 / 删除 / 编辑 / 切换 ASR 服务商
+- 查看、搜索与导出转写历史记录
 
 端口可在 TUI 中修改，或在配置文件中设置：
 
@@ -129,33 +152,42 @@ enabled = true
 port = 8391
 ```
 
-## 配置
+## 配置与存储
 
-配置文件路径：`~/.config/audio-talk-ai/config.toml`（Windows 为 `%APPDATA%\audio-talk-ai\config.toml`）
+### 文件路径
+
+| 用途 | 默认路径 | 说明 |
+| --- | --- | --- |
+| 配置文件 | `~/.config/koe/config.toml` | 也支持 `./config.toml` 或 `$XDG_CONFIG_HOME/koe/config.toml` |
+| 加密密钥 | `~/.config/koe/key` | 权限 `0600`，用于 AES-256-GCM 加解密 |
+| 转写历史 | `~/.local/state/koe/history.json` | 遵循 `$XDG_STATE_HOME/koe/` |
+| 使用统计 | `~/.local/state/koe/stats.json` | 遵循 `$XDG_STATE_HOME/koe/` |
+| 单实例锁 | `$XDG_RUNTIME_DIR/koe.lock` | 回退路径 `/tmp/koe.lock` |
+| 运行日志 | `/tmp/koe.log` | 后台与 TUI 运行日志 |
+| 会话目录 | `$XDG_RUNTIME_DIR/koe/` | 可断开会话 PTY Unix Socket 目录 |
 
 ### 密钥加密与迁移
 
-从本版本起，配置文件中的 API 密钥会以 **AES-256-GCM** 加密后存储为 `enc:<base64>` 形式，解密用的钥匙文件位于 `~/.config/audio-talk-ai/key`（权限 `0600`，仅本人可读；Windows 上为 `%APPDATA%\audio-talk-ai\key`，依赖用户目录 ACL 保护）。明文密钥只在程序运行时存在于内存中。
+配置文件中的 API 密钥会以 **AES-256-GCM** 加密存储为 `enc:<base64>` 形式，密钥文件位于 `~/.config/koe/key`（权限 `0600`，仅当前用户可读）。明文密钥仅在程序运行时存在于内存中。
 
-- **旧版明文配置升级**：首次用新版本启动（或保存配置）时，明文密钥会被自动加密并写回；迁移前会先备份原文件、并验证密文可正常解密后才覆盖，不会损坏你的数据。
-- **降级回旧版本不兼容**：旧版本不认识 `enc:` 前缀，会把密文当作真实密钥，导致鉴权失败。如有降级需要，请在降级前从 TUI / WebUI 重新查看并记下明文密钥。
-- **备份与迁移**：`config.toml` 与 `key` 必须**成对**处理。只复制密文而丢失 `key`，或在其他机器上缺少 `key`，都会导致密文无法解密、程序无法启动。
-- **体检**：运行 `audio-talk-ai --doctor` 可查看"密钥加密"一项，确认是否存在明文密钥、钥匙文件权限是否正确。
+- **明文配置自动安全迁移**：首次启动或保存配置时，明文密钥会被自动加密并写回；迁移前会验证密文可正常回环解密、先创建 `.bak` 备份后再原子替换，不会损坏原配置。
+- **备份与迁移**：`config.toml` 与 `key` 必须**成对**保管。丢失 `key` 将导致密文无法解密。
+- **体检**：运行 `koe --doctor` 可检查“密钥加密”状态与密钥文件权限。
 
 ### 基本配置
 
 ```toml
 [voice]
 mode = "toggle"
-push_to_talk = "F9"              # 默认 F9；也可用 Alt+Super 等修饰键组合
+push_to_talk = "F9"              # 默认 F9；也支持 Alt+Super 等修饰键组合
 language = "zh-CN"
-auto_submit = true               # 自动上屏；false 则只复制到剪贴板
+auto_submit = true               # 自动上屏；false 则仅复制到剪贴板
 # hotwords = ["项目名", "人名", "术语"]
 ```
 
 ### ASR 服务商配置
 
-可以配置多个服务商，在 TUI 中切换。不配置 `[[asr_providers]]` 时，直接在 `[voice]` 中写 `app_key` / `access_key` 也能用（兼容旧配置）。
+可以配置多个服务商并在 TUI / WebUI 中动态切换。完整字段请参考 `config.toml.example`、[ASR 服务商配置指南](docs/asr-providers-guide.md) 和 [讯飞 ASR 详细指南](docs/xfyun-guide.md)。
 
 ```toml
 # 豆包 ASR（流式，推荐）
@@ -204,111 +236,85 @@ access_key = "your_access_key"
 # model = "mimo-v2.5-asr"
 ```
 
-### Web 管理界面配置
-
-```toml
-[web]
-enabled = true
-port = 8391
-```
-
 ### 热键说明
 
-语音热键只支持适合作为全局快捷键的按键：
+录音热键仅支持适合作为全局快捷键的按键：
 
-- 支持：`Alt+Super`、`Ctrl+Alt+Shift`、`F9`、`Alt+F8`、`Tab`、`CapsLock` 等
-- 不支持：字母、数字、标点、空格等会输入文本的按键
-
-macOS 热键写法：`Option` = Alt，`Command`/`Cmd` = Super
-
-```toml
-push_to_talk = "Option+Command"
-```
-
-Windows 热键写法：`Win` 键 = Super（如 `Win+Alt`），`Ctrl` = Control
-
-```toml
-push_to_talk = "Win+Alt"
-```
-
-## 快捷键
+- **支持**：`F9`、`Alt+Super`、`Ctrl+Alt+Shift`、`Alt+F8`、`Tab`、`CapsLock` 等
+- **不支持**：字母、数字、标点、空格等会产生文本输入的按键
 
 | 快捷键 | 作用 |
-|--------|------|
-| 录音热键 | 开始/停止录音 |
+| --- | --- |
+| 录音热键（默认 `F9`） | 开始 / 停止录音（支持 `toggle` 与 `hold` 模式） |
 | `Esc` | 取消当前录音 |
 | `R` | 重试上次识别错误 |
 
 ## 让你的 AI agent 帮你安装这个项目
 
-把下面的提示词复制给你的 AI 助手，它会自动帮你安装和配置 Audio Talk AI。
+把下面的提示词复制给你的 AI 助手，它会自动在 **Fedora Linux 44–45 Wayland（GNOME）** 环境下为你安装和配置 Koe。
 
 <details>
 <summary>点击展开提示词</summary>
 
 ```
-You are helping a user install Audio Talk AI (桌面语音输入工具).
+You are helping a user install Koe (`koe`), a Rust voice-to-text input tool exclusively for Fedora Linux 44–45 Wayland (GNOME).
 
-INSTALLATION:
-First, ask the user which installation method they prefer:
-- **Binary** (pre-built, ~9MB, no compiler needed — recommended for most users)
-- **Source** (build from source, requires Go 1.25+ and build tools)
-If the user has no preference, default to Binary.
+STRICT PLATFORM CHECK (run BEFORE installing):
+1. Check `/etc/os-release`: verify `ID=fedora` and `VERSION_ID` is `44` or `45`.
+2. Check `$XDG_SESSION_TYPE` is `wayland` and `$XDG_CURRENT_DESKTOP` contains `GNOME`.
+3. If the host is NOT Fedora Linux 44–45 running GNOME on Wayland, STOP immediately and inform the user that Koe ONLY supports Fedora Linux 44–45 Wayland GNOME and no other distros, desktops/compositors (X11, KDE Plasma, Sway, Hyprland, etc.), macOS, or Windows.
 
-ENVIRONMENT DETECTION (run these checks BEFORE installing):
-1. Sudo access: run `sudo -n true 2>/dev/null`. If exit code is 0, set HAS_SUDO=true; otherwise HAS_SUDO=false.
-2. Config directory (in this priority order):
-   a. If $XDG_CONFIG_HOME is set → CONFIG_DIR=$XDG_CONFIG_HOME/audio-talk-ai
-   b. Otherwise (Linux, macOS etc.) → CONFIG_DIR=~/.config/audio-talk-ai
-3. Install path:
-   a. If HAS_SUDO=true → INSTALL_DIR=/usr/local/bin
-   b. Otherwise → INSTALL_DIR=~/.local/bin (create it if needed, and remind user to add to PATH)
+ENVIRONMENT DETECTION:
+1. Sudo access: run `sudo -n true 2>/dev/null` (or ask the user to run privileged `sudo` commands if interactive).
+2. Config directory:
+   - If `$XDG_CONFIG_HOME` is set → `CONFIG_DIR=$XDG_CONFIG_HOME/koe`
+   - Otherwise → `CONFIG_DIR=~/.config/koe`
 
-REPOSITORIES (use whichever is accessible to the user):
-- Gitee (primary, China-friendly): https://gitee.com/AY77-OP/audio-talk-ai
-- GitHub (mirror, international): https://github.com/SilverKurali/audio-talk-Ai
+REPOSITORY:
+- GitHub: https://github.com/SilverKurali/koe
 
-Method A — Pre-built binary:
-1. TMPDIR=$(mktemp -d) && cd "$TMPDIR"
-2. Get latest release URL dynamically:
-   curl -s https://gitee.com/api/v5/repos/AY77-OP/audio-talk-ai/releases/latest | python3 -c "import sys,json; r=json.load(sys.stdin); print(next(a['browser_download_url'] for a in r['assets'] if 'audio-talk-ai' in a['name'] and not a['name'].endswith('.zip') and not a['name'].endswith('.tar.gz')))"
-   If the API call fails or returns no valid URL, fall back to:
-   https://gitee.com/AY77-OP/audio-talk-ai/releases/download/v0.1.0/audio-talk-ai
-3. curl -L -o audio-talk-ai "$DOWNLOAD_URL"
-   (If Gitee is unreachable, fall back to Method B using the GitHub mirror)
-4. chmod +x audio-talk-ai && mv audio-talk-ai "$INSTALL_DIR/"
-5. If INSTALL_DIR=~/.local/bin and it is NOT in $PATH, warn user:
-   echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc  (or ~/.zshrc)
-6. mkdir -p "$CONFIG_DIR"
-7. Download config example: curl -L -o "$CONFIG_DIR/config.toml.example" https://gitee.com/AY77-OP/audio-talk-ai/raw/master/config.toml.example
-8. If "$CONFIG_DIR/config.toml" does NOT exist: cp "$CONFIG_DIR/config.toml.example" "$CONFIG_DIR/config.toml"
-9. Cleanup: cd ~ && rm -rf "$TMPDIR"
-10. Verify: audio-talk-ai --doctor
-11. If any step fails → fall back to Method B.
+INSTALLATION (prefer Method A — Fedora RPM):
 
-Method B — Build from source (requires Go 1.25+ and build tools):
-1. TMPDIR=$(mktemp -d) && cd "$TMPDIR"
-2. git clone --depth 1 <repo_url> .  (use Gitee or GitHub URL from above)
-3. Check build deps (Linux): build-essential, libx11-dev, libxtst-dev, libxext-dev, libxinerama-dev, libwayland-dev
-   - If HAS_SUDO: sudo apt install -y <missing_deps>
-   - If NO sudo: list missing packages and ask the user to install them manually, then retry
-4. Build: CGO_ENABLED=1 go build -o audio-talk-ai ./cmd/audio-talk-ai
-5. mv audio-talk-ai "$INSTALL_DIR/"
-6. If INSTALL_DIR=~/.local/bin and it is NOT in $PATH, warn user (see Method A step 5)
-7. mkdir -p "$CONFIG_DIR" && cp config.toml.example "$CONFIG_DIR/config.toml.example"
-8. If "$CONFIG_DIR/config.toml" does NOT exist: cp "$CONFIG_DIR/config.toml.example" "$CONFIG_DIR/config.toml"
-9. Cleanup: cd ~ && rm -rf "$TMPDIR"
-10. Verify: audio-talk-ai --doctor
+Method A — Official Fedora RPM (recommended):
+1. Check https://github.com/SilverKurali/koe/releases (or GitHub API `https://api.github.com/repos/SilverKurali/koe/releases/latest`) for a `.x86_64.rpm` asset.
+2. If an RPM asset exists:
+   a. Download it to a temporary directory (`TMPDIR=$(mktemp -d)`).
+   b. Install via dnf (this installs `/usr/bin/koe`, runtime deps `pipewire-utils` & `wl-clipboard`, and `/usr/lib/udev/rules.d/99-koe-uinput.rules`):
+      `sudo dnf install -y "$TMPDIR"/koe-*.x86_64.rpm`
+   c. Clean up `$TMPDIR`.
+3. If no release RPM is published yet, fall back to Method B.
 
-CONFIGURE:
-- Edit "$CONFIG_DIR/config.toml" — user must fill in at least one ASR provider's API keys.
-- For provider details, read "$CONFIG_DIR/config.toml.example" or docs/asr-providers-guide.md from the repo.
+Method B — Build from source / RPM (developer fallback, requires Rust 1.85+ / 2024 edition):
+1. Install runtime dependencies:
+   `sudo dnf install -y pipewire-utils wl-clipboard`
+   (Optional: `alsa-utils`, `fzf` for multi-session `--di`.)
+2. Ensure Rust (`cargo`, `rustc` supporting edition 2024) is installed (via `rustup` or `sudo dnf install -y cargo rust`).
+3. Clone into a temp or user workspace:
+   `git clone --depth 1 https://github.com/SilverKurali/koe.git`
+4. If `packaging/rpm/koe.spec` exists and `rpmbuild` is available, prefer building and installing the Fedora RPM via `sudo dnf install -y`.
+   Otherwise build directly and install for local use:
+   - `cd koe/rust && cargo build --release`
+   - `./target/release/koe --install`  (installs to `~/.local/bin/koe`; remind user to add `~/.local/bin` to `$PATH` if missing)
+   - Configure the `/dev/uinput` udev rule manually (since RPM did not install it):
+     `echo 'KERNEL=="uinput", GROUP="input", MODE="0660", OPTIONS+="static_node=uinput"' | sudo tee /etc/udev/rules.d/99-koe-uinput.rules`
+     `sudo modprobe uinput && sudo udevadm control --reload-rules && sudo udevadm trigger /dev/uinput`
+
+PERMISSIONS & CONFIGURE:
+1. Ensure user is in the `input` group (required for `/dev/input/event*` hotkeys and `/dev/uinput` GNOME auto-submit):
+   `id -nG | grep -qw input || sudo usermod -aG input "$USER"`
+   If the user was just added to `input`, clearly tell them to log out of GNOME and log back in before hotkeys/auto-submit will work.
+2. Prepare config directory:
+   `mkdir -p "$CONFIG_DIR"`
+   If `"$CONFIG_DIR/config.toml"` does NOT exist, download or copy `config.toml.example` from the repo to `"$CONFIG_DIR/config.toml.example"` and copy it to `"$CONFIG_DIR/config.toml"`.
+3. Verify installation:
+   `koe --doctor`
+4. Ask the user to fill in at least one ASR provider's credentials in `"$CONFIG_DIR/config.toml"` (or via TUI / WebUI). Reference `docs/asr-providers-guide.md` and `docs/xfyun-guide.md` for provider details.
 
 IMPORTANT RULES:
 - Always reply in the same language the user writes in (Chinese→Chinese, English→English, etc.).
-- Walk the user through each step. If a step fails, troubleshoot before moving on.
-- After installation, explain: hotkey (default F9) to start recording, how to switch ASR providers in TUI (press e on the provider field), and the WebUI at http://localhost:8391.
-- Supported providers: doubao, openai-realtime, openai-whisper, xfyun-spark, xfyun-iat, xfyun-rtasr, xfyun-rtasr-std, xfyun-lfasr, xfyun-lfasr-llm, xfyun-lfasr-fast, xiaomi-mimo-asr, xiaomi-mimo-asr-TokenPlan.
+- Walk the user through each step and troubleshoot failures before moving on.
+- After installation, explain: default recording hotkey (`F9`), cancel (`Esc`), retry (`R`), switching ASR providers in TUI, and the WebUI at `http://127.0.0.1:8391` (`http://localhost:8391`).
+- Supported ASR providers: `doubao`, `openai-realtime`, `openai-whisper`, `xfyun-spark`, `xfyun-iat`, `xfyun-rtasr`, `xfyun-rtasr-std`, `xfyun-lfasr`, `xfyun-lfasr-llm`, `xfyun-lfasr-fast`, `xiaomi-mimo-asr`, `xiaomi-mimo-asr-TokenPlan`.
 ```
 
 </details>
@@ -324,6 +330,6 @@ IMPORTANT RULES:
 
 ## 许可证
 
-Audio Talk AI 使用 GNU General Public License v3.0 开源。
+Koe 使用 GNU General Public License v3.0 开源。
 
 **禁止商用。** 本项目仅供学习和个人使用，不得用于任何商业用途。
