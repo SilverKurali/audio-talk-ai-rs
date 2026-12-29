@@ -52,6 +52,16 @@ pub fn meta() -> ProviderMeta {
                 labels: Vec::new(),
                 secret: true,
             },
+            FieldDef {
+                key: "resource_id".to_string(),
+                label: "Resource ID".to_string(),
+                help: "火山资源 ID".to_string(),
+                field_type: FieldType::Text,
+                default: DEFAULT_RESOURCE_ID.to_string(),
+                options: Vec::new(),
+                labels: Vec::new(),
+                secret: false,
+            },
         ],
     }
 }
@@ -129,14 +139,6 @@ struct ServerResp {
 struct ServerResult {
     #[serde(default)]
     text: String,
-    #[serde(default)]
-    utterances: Vec<ServerUtterance>,
-}
-
-#[derive(Deserialize)]
-struct ServerUtterance {
-    #[serde(default)]
-    definite: bool,
 }
 
 pub fn parse_server_response(data: &[u8]) -> Option<(String, bool)> {
@@ -183,10 +185,10 @@ pub fn parse_server_response(data: &[u8]) -> Option<(String, bool)> {
     };
 
     let parsed: ServerResp = serde_json::from_slice(json_slice).ok()?;
-    let mut is_final = flags == 0x02 || flags == 0x03;
-    if parsed.result.utterances.iter().any(|u| u.definite) {
-        is_final = true;
-    }
+    // Volcengine SAUC v3 marks the stream's final packet via header flags 0x02 or 0x03.
+    // Mid-recording utterances can have `definite: true` after pauses while the user is
+    // still speaking, so `definite` must not terminate `wait_final()`.
+    let is_final = flags == 0x02 || flags == 0x03;
     if parsed.result.text.is_empty() {
         return None;
     }
@@ -422,5 +424,29 @@ mod tests {
 
         // Truncated header / payload must safely return None
         assert_eq!(parse_server_response(&[0x11, 0x90, 0x10, 0x00, 0, 0, 0, 5]), None);
+    }
+
+    #[test]
+    fn doubao_mid_recording_definite_utterance_does_not_mark_stream_final() {
+        // flags == 0x01 (non-final mid-stream packet) with utterances[0].definite == true
+        let mid_definite_json = r#"{"result":{"text":"第一句结束了。","utterances":[{"text":"第一句结束了。","definite":true}]}}"#.as_bytes();
+        let mut mid_frame = vec![0x11, 0x91, 0x10, 0x00, 0, 0, 0, 1];
+        mid_frame.extend_from_slice(&(mid_definite_json.len() as u32).to_be_bytes());
+        mid_frame.extend_from_slice(mid_definite_json);
+        assert_eq!(
+            parse_server_response(&mid_frame),
+            Some(("第一句结束了。".to_string(), false)),
+            "mid-stream definite utterance must not prematurely mark stream final"
+        );
+
+        // flags == 0x02 (final packet without sequence number? bit 1 set => has sequence)
+        let final_json = r#"{"result":{"text":"第一句结束了。第二句。"}}"#.as_bytes();
+        let mut final_frame = vec![0x11, 0x92, 0x10, 0x00, 0, 0, 0, 2];
+        final_frame.extend_from_slice(&(final_json.len() as u32).to_be_bytes());
+        final_frame.extend_from_slice(final_json);
+        assert_eq!(
+            parse_server_response(&final_frame),
+            Some(("第一句结束了。第二句。".to_string(), true))
+        );
     }
 }

@@ -8,7 +8,11 @@ use ata_core::{
     load_config_raw,
 };
 
-use crate::env::{desktop_info, find_in_path, is_gnome, is_kde_plasma, is_wayland_session};
+use crate::env::{
+    FedoraRelease, GNOME_EXTENSION_UUID, GnomeExtensionStatus, desktop_info,
+    detect_koe_gnome_extension_with_appindicator, find_in_path, is_gnome,
+    is_supported_fedora_44_45, is_wayland_session, read_host_os_release,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -42,7 +46,7 @@ impl DoctorReport {
     pub fn format_report(&self) -> String {
         let mut out = String::new();
         let _ = writeln!(out, "Koe 环境检查");
-        let _ = writeln!(out, "平台：Linux (Fedora Wayland) / evdev");
+        let _ = writeln!(out, "平台：Fedora Linux 44–45 (Wayland / GNOME 50–51) / evdev");
         for line in &self.info {
             if !line.trim().is_empty() {
                 let _ = writeln!(out, "{line}");
@@ -90,24 +94,21 @@ pub fn run_doctor(cfg: &Config, config_path: Option<&Path>) -> DoctorReport {
     if !desktop.is_empty() {
         report.info.push(format!("桌面环境：{desktop}"));
     }
-    if is_gnome() {
-        report.info.push(
-            "GNOME 说明：Mutter 不支持 zwlr_layer_shell_v1 与 wtype 虚拟键盘协议，悬浮胶囊会自动禁用，自动上屏将使用 /dev/uinput。"
-                .to_string(),
-        );
-    }
 
-    report.checks.push(check_wayland_session());
+    let host_release = read_host_os_release();
+    report
+        .checks
+        .push(check_fedora_os_release(host_release.as_ref()));
+    report.checks.push(check_wayland_gnome_session());
     report.checks.push(check_input_access());
     report.checks.push(check_recording_backend());
     report.checks.push(check_wayland_clipboard());
-    report.checks.push(check_wayland_autotype());
+    report.checks.push(check_uinput(cfg.voice.auto_submit));
+    report.checks.push(check_gnome_extension());
     report
         .checks
         .push(check_secret_encryption(config_path, &key_file_path()));
-    if cfg.voice.enabled {
-        report.checks.push(check_asr_config(cfg));
-    }
+    report.checks.push(check_asr_config(cfg));
 
     report
 }
@@ -124,14 +125,98 @@ fn env_detail(names: &[&str]) -> String {
         .join(" / ")
 }
 
-fn check_wayland_session() -> Check {
+fn non_empty_or(val: &str) -> &str {
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        "<empty>"
+    } else {
+        trimmed
+    }
+}
+
+pub fn check_fedora_os_release(release: Option<&FedoraRelease>) -> Check {
+    match release {
+        Some(rel) if is_supported_fedora_44_45(rel) => {
+            let detail = if rel.pretty_name.trim().is_empty() {
+                format!("Fedora Linux {}", rel.version_id.trim())
+            } else {
+                rel.pretty_name.trim().to_string()
+            };
+            Check {
+                name: "操作系统 (Fedora 44–45)".to_string(),
+                ok: true,
+                severity: Severity::Required,
+                detail,
+                notes: Vec::new(),
+                fix: String::new(),
+            }
+        }
+        Some(rel) => {
+            let detail = if rel.pretty_name.trim().is_empty() {
+                format!(
+                    "不支持的系统：ID={}, VERSION_ID={}",
+                    non_empty_or(&rel.id),
+                    non_empty_or(&rel.version_id)
+                )
+            } else {
+                format!(
+                    "不支持的系统：{} (ID={}, VERSION_ID={})",
+                    rel.pretty_name.trim(),
+                    non_empty_or(&rel.id),
+                    non_empty_or(&rel.version_id)
+                )
+            };
+            Check {
+                name: "操作系统 (Fedora 44–45)".to_string(),
+                ok: false,
+                severity: Severity::Required,
+                detail,
+                notes: Vec::new(),
+                fix: "Koe 仅支持 Fedora Linux 44–45 (GNOME 50–51 Wayland)，不支持其他 Linux 发行版、版本或操作系统。"
+                    .to_string(),
+            }
+        }
+        None => Check {
+            name: "操作系统 (Fedora 44–45)".to_string(),
+            ok: false,
+            severity: Severity::Required,
+            detail: "无法读取 /etc/os-release".to_string(),
+            notes: Vec::new(),
+            fix: "请在 Fedora Linux 44 或 45 (Workstation / GNOME Wayland) 上运行 Koe。"
+                .to_string(),
+        },
+    }
+}
+
+fn check_wayland_gnome_session() -> Check {
+    let detail = env_detail(&["WAYLAND_DISPLAY", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP"]);
+    check_wayland_gnome_session_with(is_wayland_session(), is_gnome(), detail)
+}
+
+pub(crate) fn check_wayland_gnome_session_with(
+    wayland: bool,
+    gnome: bool,
+    detail: String,
+) -> Check {
+    let ok = wayland && gnome;
+    let formatted_detail = match (wayland, gnome) {
+        (true, true) => detail,
+        (false, false) => format!("非 Wayland 且非 GNOME 会话（{detail}）"),
+        (false, true) => format!("非 Wayland 会话（{detail}）"),
+        (true, false) => format!("非 GNOME 桌面会话（{detail}）"),
+    };
     Check {
-        name: "Wayland 会话".to_string(),
-        ok: is_wayland_session(),
+        name: "Wayland 与 GNOME 会话".to_string(),
+        ok,
         severity: Severity::Required,
-        detail: env_detail(&["WAYLAND_DISPLAY", "XDG_SESSION_TYPE"]),
+        detail: formatted_detail,
         notes: Vec::new(),
-        fix: "请在 Fedora Wayland 会话（如 GNOME on Wayland）中运行本程序。".to_string(),
+        fix: if ok {
+            String::new()
+        } else {
+            "请在 Fedora Linux 44–45 的 GNOME on Wayland 会话中运行 Koe（不支持 X11、KDE Plasma、Sway、Hyprland 等其他会话）。"
+                .to_string()
+        },
     }
 }
 
@@ -174,12 +259,12 @@ fn check_input_access() -> Check {
     }
 
     for dev in &events {
-        if fs::File::open(dev).is_ok() {
+        if crate::hotkey::probe_readable_keyboard(dev) {
             return Check {
                 name: "输入设备权限".to_string(),
                 ok: true,
                 severity: Severity::Required,
-                detail: format!("{} 可读", dev.display()),
+                detail: format!("{} 可读（键盘设备）", dev.display()),
                 notes: Vec::new(),
                 fix: String::new(),
             };
@@ -191,9 +276,9 @@ fn check_input_access() -> Check {
         name: "输入设备权限".to_string(),
         ok: false,
         severity: Severity::Required,
-        detail: format!("无法读取 /dev/input/event*；{group_note}"),
+        detail: format!("未找到可读的键盘设备（/dev/input/event*）；{group_note}"),
         notes: Vec::new(),
-        fix: "将当前用户加入 input 组：sudo usermod -aG input $USER，然后注销并重新登录。"
+        fix: "将当前用户加入 input 组：sudo usermod -aG input \"$USER\"，然后注销并重新登录。"
             .to_string(),
     }
 }
@@ -267,77 +352,121 @@ fn check_wayland_clipboard() -> Check {
     }
 }
 
-fn check_wayland_autotype() -> Check {
-    let gnome = is_gnome();
-    let kde = is_kde_plasma();
+pub fn check_uinput(auto_submit: bool) -> Check {
     let uinput_writable = OpenOptions::new().write(true).open("/dev/uinput").is_ok();
-    let wtype_path = find_in_path("wtype");
+    check_uinput_with(auto_submit, uinput_writable)
+}
 
-    // On GNOME (Mutter) and KDE Plasma (KWin), wtype's virtual-keyboard protocol is unsupported;
-    // /dev/uinput is required for reliable auto-submit.
-    if gnome || kde {
-        let desktop_label = if gnome { "GNOME" } else { "KDE Plasma" };
-        if uinput_writable {
-            return Check {
-                name: "Wayland 自动上屏".to_string(),
-                ok: true,
-                severity: Severity::Required,
-                detail: format!("/dev/uinput 可写（{desktop_label} Wayland）"),
-                notes: Vec::new(),
-                fix: String::new(),
-            };
-        }
-        return Check {
-            name: "Wayland 自动上屏".to_string(),
-            ok: false,
-            severity: Severity::Required,
-            detail: format!("检测到 {desktop_label} Wayland，且当前用户无权写入 /dev/uinput"),
-            notes: vec![format!(
-                "{desktop_label} 不支持 wtype 的虚拟键盘协议，必须使用 /dev/uinput 实现自动上屏。"
-            )],
-            fix: uinput_permission_fix(desktop_label),
-        };
-    }
+pub(crate) fn check_uinput_with(auto_submit: bool, uinput_writable: bool) -> Check {
+    let severity = if auto_submit {
+        Severity::Required
+    } else {
+        Severity::Warning
+    };
 
-    if let Some(p) = wtype_path {
-        return Check {
-            name: "Wayland 自动上屏".to_string(),
-            ok: true,
-            severity: Severity::Required,
-            detail: format!("wtype={}", p.display()),
-            notes: Vec::new(),
-            fix: String::new(),
-        };
-    }
     if uinput_writable {
         return Check {
-            name: "Wayland 自动上屏".to_string(),
+            name: "自动上屏 (/dev/uinput)".to_string(),
             ok: true,
-            severity: Severity::Required,
-            detail: "/dev/uinput 可写".to_string(),
+            severity,
+            detail: "/dev/uinput 可写（GNOME Wayland Shift+Insert）".to_string(),
             notes: Vec::new(),
             fix: String::new(),
         };
     }
+
+    let detail = if auto_submit {
+        "当前用户无权写入 /dev/uinput（已开启自动上屏）".to_string()
+    } else {
+        "当前用户无权写入 /dev/uinput（当前为仅剪贴板模式，自动上屏暂不可用）".to_string()
+    };
+
     Check {
-        name: "Wayland 自动上屏".to_string(),
+        name: "自动上屏 (/dev/uinput)".to_string(),
         ok: false,
-        severity: Severity::Required,
-        detail: "wtype 不可用，且当前用户不能写 /dev/uinput".to_string(),
-        notes: Vec::new(),
-        fix: format!(
-            "wlroots 合成器可执行：sudo dnf install wtype；或配置 /dev/uinput：{}",
-            uinput_permission_fix("Wayland")
-        ),
+        severity,
+        detail,
+        notes: vec![
+            "Fedora GNOME Wayland 使用 /dev/uinput 模拟 Shift+Insert 自动上屏；安装官方 RPM 会自动部署 udev 规则与模块加载配置。"
+                .to_string(),
+        ],
+        fix: uinput_permission_fix(),
     }
 }
 
-fn uinput_permission_fix(desktop: &str) -> String {
-    format!(
-        "{desktop} 建议使用 /dev/uinput。执行：sudo groupadd -f uinput && sudo usermod -aG uinput $USER；\
-写入 /etc/udev/rules.d/70-uinput.rules：KERNEL==\"uinput\", MODE=\"0660\", GROUP=\"uinput\", OPTIONS+=\"static_node=uinput\"；\
-然后执行 sudo modprobe uinput && sudo udevadm control --reload-rules && sudo udevadm trigger /dev/uinput，最后注销并重新登录。"
-    )
+fn uinput_permission_fix() -> String {
+    "安装 Koe Fedora RPM（自动部署 /usr/lib/udev/rules.d/70-koe-uinput.rules 与 /usr/lib/modules-load.d/koe-uinput.conf），\
+或手动写入 /usr/lib/udev/rules.d/70-koe-uinput.rules：\
+KERNEL==\"uinput\", SUBSYSTEM==\"misc\", GROUP=\"input\", MODE=\"0660\", TAG+=\"uaccess\", OPTIONS+=\"static_node=uinput\"，\
+并在 /usr/lib/modules-load.d/koe-uinput.conf 写入 uinput；\
+然后执行 sudo modprobe uinput && sudo udevadm control --reload-rules && sudo udevadm trigger /dev/uinput，\
+并确保当前用户已加入 input 组（sudo usermod -aG input \"$USER\" 后注销并重新登录）。"
+        .to_string()
+}
+
+pub fn check_gnome_extension() -> Check {
+    let (status, appindicator_enabled) = detect_koe_gnome_extension_with_appindicator();
+    check_gnome_extension_status(status, appindicator_enabled)
+}
+
+pub fn check_gnome_extension_status(
+    status: GnomeExtensionStatus,
+    appindicator_enabled: bool,
+) -> Check {
+    match status {
+        GnomeExtensionStatus::Enabled => Check {
+            name: "GNOME 原生胶囊与顶栏扩展".to_string(),
+            ok: true,
+            severity: Severity::Warning,
+            detail: format!("{GNOME_EXTENSION_UUID} 已启用"),
+            notes: Vec::new(),
+            fix: String::new(),
+        },
+        GnomeExtensionStatus::InstalledDisabled => {
+            let mut notes =
+                vec!["启用后可获得 GNOME 原生 OSD 录音胶囊与顶栏状态图标。".to_string()];
+            if appindicator_enabled {
+                notes.push(
+                    "检测到已启用 AppIndicator 扩展（gnome-shell-extension-appindicator），当前可回退使用托盘图标。"
+                        .to_string(),
+                );
+            }
+            Check {
+                name: "GNOME 原生胶囊与顶栏扩展".to_string(),
+                ok: false,
+                severity: Severity::Warning,
+                detail: format!("{GNOME_EXTENSION_UUID} 已安装但未启用"),
+                notes,
+                fix: format!(
+                    "执行：gnome-extensions enable {GNOME_EXTENSION_UUID}（或在 Koe 诊断页点击“一键启用 GNOME 原生扩展”）。"
+                ),
+            }
+        }
+        GnomeExtensionStatus::NotInstalled => {
+            let mut notes = Vec::new();
+            if appindicator_enabled {
+                notes.push(
+                    "检测到已启用 AppIndicator 扩展（gnome-shell-extension-appindicator），当前将回退使用托盘图标。"
+                        .to_string(),
+                );
+            } else {
+                notes.push(
+                    "未检测到原生扩展；安装官方 Fedora RPM 可获得 GNOME 原生 OSD 胶囊与顶栏图标，或启用 gnome-shell-extension-appindicator 作为托盘回退。"
+                        .to_string(),
+                );
+            }
+            Check {
+                name: "GNOME 原生胶囊与顶栏扩展".to_string(),
+                ok: false,
+                severity: Severity::Warning,
+                detail: format!("未安装 {GNOME_EXTENSION_UUID}"),
+                notes,
+                fix: format!(
+                    "通过 Fedora RPM 安装 Koe（将自动部署 /usr/share/gnome-shell/extensions/{GNOME_EXTENSION_UUID}），然后执行：gnome-extensions enable {GNOME_EXTENSION_UUID}"
+                ),
+            }
+        }
+    }
 }
 
 pub fn check_secret_encryption(config_path: Option<&Path>, key_path: &Path) -> Check {
@@ -402,7 +531,7 @@ fn check_secret_encryption_resolved(
                         "配置中已有加密密钥，但解密钥匙文件 {} 不存在，密钥将无法解密。",
                         key_path.display()
                     )],
-                    fix: "恢复该钥匙文件，或删除配置中的对应服务商后重新填写密钥。".to_string(),
+                    fix: "恢复该钥匙文件，或在 Koe 设置中重新保存豆包 ASR 凭据。".to_string(),
                 };
             }
         };
@@ -440,80 +569,44 @@ fn check_secret_encryption_resolved(
     }
 }
 
-fn required_fields_for_provider(provider_type: &str) -> Option<&'static [&'static str]> {
-    match provider_type {
-        "doubao" => Some(&["app_key", "access_key"]),
-        "openai-realtime"
-        | "openai-whisper"
-        | "xiaomi-mimo-asr"
-        | "xiaomi-mimo-asr-TokenPlan" => Some(&["api_key"]),
-        "xfyun-rtasr-std" => Some(&["app_id", "api_key"]),
-        "xfyun-spark" | "xfyun-iat" | "xfyun-rtasr" | "xfyun-lfasr" | "xfyun-lfasr-llm"
-        | "xfyun-lfasr-fast" => Some(&["app_id", "api_key", "api_secret"]),
-        _ => None,
-    }
-}
-
 pub fn check_asr_config(cfg: &Config) -> Check {
-    let providers = cfg.resolve_asr_providers();
-    if providers.is_empty() {
+    let Some(doubao) = cfg.resolve_doubao_provider() else {
         return Check {
-            name: "ASR 配置".to_string(),
+            name: "豆包流式 ASR 配置".to_string(),
             ok: false,
             severity: Severity::Warning,
-            detail: "未配置任何 ASR 服务商".to_string(),
+            detail: "未配置豆包流式 ASR (doubao) 凭据".to_string(),
             notes: Vec::new(),
-            fix: "在 TUI、WebUI 或 config.toml 中添加至少一个 [[asr_providers]] 配置。".to_string(),
-        };
-    }
-
-    let active = providers
-        .iter()
-        .find(|p| p.default)
-        .unwrap_or(&providers[0]);
-
-    let Some(required) = required_fields_for_provider(&active.provider_type) else {
-        return Check {
-            name: "ASR 配置".to_string(),
-            ok: false,
-            severity: Severity::Warning,
-            detail: format!(
-                "默认服务商 {} 使用了未知类型：{}",
-                active.name, active.provider_type
-            ),
-            notes: Vec::new(),
-            fix: "请在 TUI、WebUI 或 config.toml 中将 type 修改为支持的 ASR 服务商类型。"
+            fix: "请在 Koe 窗口的“语音与豆包 ASR”页面填写 App Key 与 Access Key（或配置 ~/.config/koe/config.toml）。"
                 .to_string(),
         };
     };
 
-    let missing: Vec<&str> = required
-        .iter()
-        .copied()
-        .filter(|key| active.get(key).trim().is_empty())
-        .collect();
+    let mut missing = Vec::new();
+    if doubao.app_key.trim().is_empty() {
+        missing.push("app_key");
+    }
+    if doubao.access_key.trim().is_empty() {
+        missing.push("access_key");
+    }
 
     if !missing.is_empty() {
         return Check {
-            name: "ASR 配置".to_string(),
+            name: "豆包流式 ASR 配置".to_string(),
             ok: false,
             severity: Severity::Warning,
-            detail: format!(
-                "默认服务商 {} ({}) 缺少必填字段：{}",
-                active.name,
-                active.provider_type,
-                missing.join(", ")
-            ),
+            detail: format!("豆包流式 ASR (doubao) 缺少必填字段：{}", missing.join(", ")),
             notes: Vec::new(),
-            fix: "请在 TUI、WebUI 或 config.toml 中补全对应凭据字段。".to_string(),
+            fix: "请在 Koe 窗口的“语音与豆包 ASR”页面补全 App Key 与 Access Key。".to_string(),
         };
     }
 
+    let resource_id = doubao.resource_id.trim();
     Check {
-        name: "ASR 配置".to_string(),
+        name: "豆包流式 ASR 配置".to_string(),
         ok: true,
         severity: Severity::Warning,
-        detail: format!("默认服务商：{} ({})", active.name, active.provider_type),
+        detail: format!("豆包流式 ASR (doubao) 已配置（resource_id={resource_id}）"),
         notes: Vec::new(),
         fix: String::new(),
     }
@@ -555,49 +648,195 @@ mod tests {
         assert!(!rep.healthy());
         let formatted = rep.format_report();
         assert!(formatted.contains("Koe 环境检查"));
-        assert!(formatted.contains("Fedora Wayland"));
+        assert!(formatted.contains("Fedora Linux 44–45 (Wayland / GNOME 50–51) / evdev"));
         assert!(formatted.contains("✗ 输入设备权限"));
         assert!(formatted.contains("后再启动 Koe。"));
     }
 
     #[test]
-    fn asr_check_validates_required_fields_for_all_12_types() {
-        let all_12 = [
-            ("doubao", &["app_key", "access_key"][..]),
-            ("openai-realtime", &["api_key"]),
-            ("openai-whisper", &["api_key"]),
-            ("xiaomi-mimo-asr", &["api_key"]),
-            ("xiaomi-mimo-asr-TokenPlan", &["api_key"]),
-            ("xfyun-rtasr-std", &["app_id", "api_key"]),
-            ("xfyun-spark", &["app_id", "api_key", "api_secret"]),
-            ("xfyun-iat", &["app_id", "api_key", "api_secret"]),
-            ("xfyun-rtasr", &["app_id", "api_key", "api_secret"]),
-            ("xfyun-lfasr", &["app_id", "api_key", "api_secret"]),
-            ("xfyun-lfasr-llm", &["app_id", "api_key", "api_secret"]),
-            ("xfyun-lfasr-fast", &["app_id", "api_key", "api_secret"]),
-        ];
+    fn uinput_check_is_required_when_auto_submit_enabled_and_warning_when_disabled() {
+        let req_fail = check_uinput_with(true, false);
+        assert!(!req_fail.ok);
+        assert_eq!(req_fail.severity, Severity::Required);
+        assert!(
+            req_fail.fix.contains("70-koe-uinput.rules"),
+            "expected 70-koe-uinput.rules in fix, got: {}",
+            req_fail.fix
+        );
+        assert!(req_fail.fix.contains("TAG+=\"uaccess\""));
+        assert!(req_fail.fix.contains("koe-uinput.conf"));
 
-        for (ptype, required_keys) in all_12 {
-            let mut cfg = Config::default();
-            cfg.asr_providers.push(AsrProviderConfig {
-                name: ptype.to_string(),
-                provider_type: ptype.to_string(),
-                default: true,
-                ..Default::default()
-            });
-            let chk = check_asr_config(&cfg);
-            assert!(!chk.ok, "expected failure for empty {ptype}");
+        let warn_fail = check_uinput_with(false, false);
+        assert!(!warn_fail.ok);
+        assert_eq!(warn_fail.severity, Severity::Warning);
+        assert!(
+            warn_fail.fix.contains("70-koe-uinput.rules"),
+            "expected 70-koe-uinput.rules in fix, got: {}",
+            warn_fail.fix
+        );
 
-            for k in required_keys {
-                cfg.asr_providers[0].set(k, "val".to_string());
-            }
-            let chk_ok = check_asr_config(&cfg);
-            assert!(
-                chk_ok.ok,
-                "expected pass for populated {ptype}: {}",
-                chk_ok.detail
-            );
+        let report_clipboard_only = DoctorReport {
+            info: vec![],
+            checks: vec![warn_fail],
+        };
+        assert!(
+            report_clipboard_only.healthy(),
+            "missing /dev/uinput must not fail healthy() when auto_submit is disabled"
+        );
+
+        let report_auto_submit = DoctorReport {
+            info: vec![],
+            checks: vec![req_fail],
+        };
+        assert!(
+            !report_auto_submit.healthy(),
+            "missing /dev/uinput must fail healthy() when auto_submit is enabled"
+        );
+
+        let req_ok = check_uinput_with(true, true);
+        assert!(req_ok.ok);
+        assert_eq!(req_ok.severity, Severity::Required);
+
+        let warn_ok = check_uinput_with(false, true);
+        assert!(warn_ok.ok);
+        assert_eq!(warn_ok.severity, Severity::Warning);
+    }
+
+    #[test]
+    fn asr_check_validates_doubao_credentials_only() {
+        // Empty config -> warning failure
+        let empty_cfg = Config::default();
+        let chk_empty = check_asr_config(&empty_cfg);
+        assert!(!chk_empty.ok);
+        assert_eq!(chk_empty.severity, Severity::Warning);
+
+        // Legacy non-Doubao entry only -> still fails Doubao check
+        let mut legacy_only = Config::default();
+        legacy_only.asr_providers.push(AsrProviderConfig {
+            name: "legacy-oai".to_string(),
+            provider_type: "openai-whisper".to_string(),
+            default: true,
+            api_key: "sk-legacy".to_string(),
+            ..Default::default()
+        });
+        let chk_legacy_only = check_asr_config(&legacy_only);
+        assert!(!chk_legacy_only.ok);
+        assert_eq!(chk_legacy_only.severity, Severity::Warning);
+
+        // Doubao missing access_key -> flags access_key
+        let mut missing_access = Config::default();
+        missing_access.asr_providers.push(AsrProviderConfig {
+            name: "doubao".to_string(),
+            provider_type: "doubao".to_string(),
+            default: true,
+            app_key: "app-123".to_string(),
+            ..Default::default()
+        });
+        let chk_missing_access = check_asr_config(&missing_access);
+        assert!(!chk_missing_access.ok);
+        assert_eq!(chk_missing_access.severity, Severity::Warning);
+        assert!(chk_missing_access.detail.contains("access_key"));
+
+        // Doubao missing app_key -> flags app_key
+        let mut missing_app = Config::default();
+        missing_app.asr_providers.push(AsrProviderConfig {
+            name: "doubao".to_string(),
+            provider_type: "doubao".to_string(),
+            default: true,
+            access_key: "acc-456".to_string(),
+            ..Default::default()
+        });
+        let chk_missing_app = check_asr_config(&missing_app);
+        assert!(!chk_missing_app.ok);
+        assert_eq!(chk_missing_app.severity, Severity::Warning);
+        assert!(chk_missing_app.detail.contains("app_key"));
+
+        // Valid Doubao credentials pass even when a legacy non-Doubao entry exists as default=true
+        let mut mixed = Config::default();
+        mixed.asr_providers.push(AsrProviderConfig {
+            name: "legacy-oai".to_string(),
+            provider_type: "openai-whisper".to_string(),
+            default: true,
+            api_key: "sk-legacy".to_string(),
+            ..Default::default()
+        });
+        mixed.asr_providers.push(AsrProviderConfig {
+            name: "doubao".to_string(),
+            provider_type: "doubao".to_string(),
+            default: false,
+            app_key: "app-123".to_string(),
+            access_key: "acc-456".to_string(),
+            ..Default::default()
+        });
+        let chk_mixed = check_asr_config(&mixed);
+        assert!(
+            chk_mixed.ok,
+            "expected valid Doubao credentials to pass alongside legacy entry, got: {}",
+            chk_mixed.detail
+        );
+        assert_eq!(chk_mixed.severity, Severity::Warning);
+
+        // Legacy [voice] app_key/access_key fallback resolves via resolve_doubao_provider()
+        let mut legacy_voice = Config::default();
+        legacy_voice.voice.app_key = "app-legacy".to_string();
+        legacy_voice.voice.access_key = "acc-legacy".to_string();
+        let chk_legacy_voice = check_asr_config(&legacy_voice);
+        assert!(chk_legacy_voice.ok);
+        assert_eq!(chk_legacy_voice.severity, Severity::Warning);
+    }
+
+    #[test]
+    fn gnome_extension_check_reports_enabled_disabled_and_missing() {
+        use crate::env::{GNOME_EXTENSION_UUID, GnomeExtensionStatus};
+
+        let enabled = check_gnome_extension_status(GnomeExtensionStatus::Enabled, false);
+        assert!(enabled.ok);
+        assert_eq!(enabled.severity, Severity::Warning);
+        assert!(enabled.detail.contains(GNOME_EXTENSION_UUID));
+        let formatted_enabled = DoctorReport {
+            info: vec![],
+            checks: vec![enabled],
         }
+        .format_report();
+        assert!(formatted_enabled.contains("✓ GNOME 原生胶囊与顶栏扩展"));
+
+        let disabled =
+            check_gnome_extension_status(GnomeExtensionStatus::InstalledDisabled, true);
+        assert!(!disabled.ok);
+        assert_eq!(disabled.severity, Severity::Warning);
+        assert!(
+            disabled
+                .fix
+                .contains(&format!("gnome-extensions enable {GNOME_EXTENSION_UUID}")),
+            "unexpected disabled fix: {}",
+            disabled.fix
+        );
+        assert!(
+            disabled
+                .notes
+                .iter()
+                .any(|n| n.contains("gnome-shell-extension-appindicator"))
+        );
+        let formatted_disabled = DoctorReport {
+            info: vec![],
+            checks: vec![disabled],
+        }
+        .format_report();
+        assert!(formatted_disabled.contains("! GNOME 原生胶囊与顶栏扩展"));
+        assert!(
+            formatted_disabled.contains(&format!("gnome-extensions enable {GNOME_EXTENSION_UUID}"))
+        );
+
+        let missing = check_gnome_extension_status(GnomeExtensionStatus::NotInstalled, false);
+        assert!(!missing.ok);
+        assert_eq!(missing.severity, Severity::Warning);
+        assert!(missing.detail.contains(GNOME_EXTENSION_UUID));
+        assert!(missing.fix.contains("RPM"));
+        assert!(
+            missing
+                .fix
+                .contains(&format!("gnome-extensions enable {GNOME_EXTENSION_UUID}"))
+        );
     }
 
     #[test]
@@ -609,7 +848,7 @@ mod tests {
         // Plaintext secret on disk -> Warning fail
         fs::write(
             &cfg_path,
-            "[[asr_providers]]\nname = \"oai\"\ntype = \"openai-whisper\"\napi_key = \"sk-plain\"\n",
+            "[[asr_providers]]\nname = \"doubao\"\ntype = \"doubao\"\napp_key = \"app-plain\"\naccess_key = \"acc-plain\"\n",
         )
         .unwrap();
         let chk_plain = check_secret_encryption(Some(&cfg_path), &key_path);
@@ -620,10 +859,11 @@ mod tests {
         let _ = load_or_create_key_at(&key_path).unwrap();
         let mut cfg = Config::default();
         cfg.asr_providers.push(AsrProviderConfig {
-            name: "oai".to_string(),
-            provider_type: "openai-whisper".to_string(),
+            name: "doubao".to_string(),
+            provider_type: "doubao".to_string(),
             default: true,
-            api_key: "sk-plain".to_string(),
+            app_key: "app-plain".to_string(),
+            access_key: "acc-plain".to_string(),
             ..Default::default()
         });
         save_config(&cfg, Some(&cfg_path), Some(&key_path)).unwrap();
@@ -668,20 +908,85 @@ mod tests {
     }
 
     #[test]
-    fn asr_check_flags_unknown_provider_type() {
-        let mut cfg = Config::default();
-        cfg.asr_providers.push(AsrProviderConfig {
-            name: "typo".to_string(),
-            provider_type: "doubao-typo".to_string(),
-            default: true,
-            ..Default::default()
-        });
-        let chk = check_asr_config(&cfg);
-        assert!(
-            !chk.ok,
-            "unknown provider_type must fail check instead of silently passing"
+    fn fedora_os_check_requires_fedora_44_or_45() {
+        let f44 = FedoraRelease {
+            id: "fedora".to_string(),
+            version_id: "44".to_string(),
+            pretty_name: "Fedora Linux 44 (Workstation Edition)".to_string(),
+        };
+        let chk_44 = check_fedora_os_release(Some(&f44));
+        assert!(chk_44.ok);
+        assert_eq!(chk_44.severity, Severity::Required);
+        assert!(chk_44.detail.contains("Fedora Linux 44"));
+
+        let f43 = FedoraRelease {
+            id: "fedora".to_string(),
+            version_id: "43".to_string(),
+            pretty_name: "Fedora Linux 43".to_string(),
+        };
+        let chk_43 = check_fedora_os_release(Some(&f43));
+        assert!(!chk_43.ok);
+        assert_eq!(chk_43.severity, Severity::Required);
+
+        let ubuntu = FedoraRelease {
+            id: "ubuntu".to_string(),
+            version_id: "24.04".to_string(),
+            pretty_name: "Ubuntu 24.04 LTS".to_string(),
+        };
+        let chk_ubuntu = check_fedora_os_release(Some(&ubuntu));
+        assert!(!chk_ubuntu.ok);
+        assert_eq!(chk_ubuntu.severity, Severity::Required);
+
+        let chk_none = check_fedora_os_release(None);
+        assert!(!chk_none.ok);
+        assert_eq!(chk_none.severity, Severity::Required);
+    }
+
+    #[test]
+    fn wayland_gnome_session_check_rejects_non_wayland_and_non_gnome() {
+        let ok = check_wayland_gnome_session_with(
+            true,
+            true,
+            "WAYLAND_DISPLAY=wayland-0 / XDG_SESSION_TYPE=wayland / XDG_CURRENT_DESKTOP=GNOME"
+                .to_string(),
         );
-        assert_eq!(chk.severity, Severity::Warning);
-        assert!(chk.detail.contains("doubao-typo"));
+        assert!(ok.ok);
+        assert_eq!(ok.severity, Severity::Required);
+
+        let x11_gnome = check_wayland_gnome_session_with(false, true, "X11".to_string());
+        assert!(!x11_gnome.ok);
+        assert_eq!(x11_gnome.severity, Severity::Required);
+
+        let wayland_kde = check_wayland_gnome_session_with(true, false, "KDE".to_string());
+        assert!(!wayland_kde.ok);
+        assert_eq!(wayland_kde.severity, Severity::Required);
+
+        let neither = check_wayland_gnome_session_with(false, false, "none".to_string());
+        assert!(!neither.ok);
+        assert_eq!(neither.severity, Severity::Required);
+    }
+
+    #[test]
+    fn run_doctor_emits_all_9_checks() {
+        let dir = tempdir().unwrap();
+        let missing_cfg = dir.path().join("nonexistent.toml");
+        let mut cfg = Config::default();
+        cfg.voice.auto_submit = true;
+        let report_auto = run_doctor(&cfg, Some(&missing_cfg));
+        assert_eq!(report_auto.checks.len(), 9);
+        assert_eq!(report_auto.checks[0].severity, Severity::Required);
+        assert_eq!(report_auto.checks[1].severity, Severity::Required);
+        assert_eq!(report_auto.checks[2].severity, Severity::Required);
+        assert_eq!(report_auto.checks[3].severity, Severity::Required);
+        assert_eq!(report_auto.checks[4].severity, Severity::Required);
+        assert_eq!(report_auto.checks[5].severity, Severity::Required);
+        assert_eq!(report_auto.checks[6].severity, Severity::Warning);
+        assert_eq!(report_auto.checks[7].severity, Severity::Warning);
+        assert_eq!(report_auto.checks[8].severity, Severity::Warning);
+
+        cfg.voice.auto_submit = false;
+        let report_clip = run_doctor(&cfg, Some(&missing_cfg));
+        assert_eq!(report_clip.checks.len(), 9);
+        assert_eq!(report_clip.checks[5].severity, Severity::Warning);
     }
 }

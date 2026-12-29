@@ -180,6 +180,7 @@ pub struct VoiceCoordinator {
     retry_registered: bool,
     ledger: Arc<Mutex<SessionLedger>>,
     cancel_notify: Arc<tokio::sync::Notify>,
+    partial_guard: Arc<Mutex<u64>>,
 }
 
 impl VoiceCoordinator {
@@ -234,6 +235,7 @@ impl VoiceCoordinator {
             retry_registered: false,
             ledger: Arc::new(Mutex::new(SessionLedger::default())),
             cancel_notify: Arc::new(tokio::sync::Notify::new()),
+            partial_guard: Arc::new(Mutex::new(0)),
         }
     }
 
@@ -441,17 +443,24 @@ impl VoiceCoordinator {
                 self.state.push_log("✅ ASR 已连接".to_string());
                 self.publish_status().await;
 
-                // Spawn result log listener for TUI visibility.
+                // Spawn result listener for logs and live partial transcript preview.
                 let mut res_rx = client.results();
                 let state = self.state.clone();
+                let partial_guard = self.partial_guard.clone();
                 tokio::spawn(async move {
                     loop {
                         match res_rx.recv().await {
                             Ok(res) => {
                                 if let Some(err) = res.error {
                                     state.push_log(format!("❌ ASR 错误: {err}"));
-                                } else if res.is_final && !res.text.is_empty() {
-                                    state.push_log(format!("🎤 最终: {}", res.text));
+                                } else if !res.text.is_empty() {
+                                    if res.is_final {
+                                        state.push_log(format!("🎤 最终: {}", res.text));
+                                    }
+                                    let guard = partial_guard.lock().unwrap();
+                                    if *guard == session_id {
+                                        state.set_partial_text(res.text);
+                                    }
                                 }
                             }
                             Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
@@ -493,6 +502,7 @@ impl VoiceCoordinator {
                     self.state.push_log(format!("❌ {detail}"));
                     self.publish_error(detail, session_id, internal_tx).await;
                 } else {
+                    self.clear_partial_if_session(session_id);
                     self.publish_status().await;
                 }
             }
@@ -520,6 +530,7 @@ impl VoiceCoordinator {
             } => {
                 let (was_canceled, _remaining) =
                     self.ledger.lock().unwrap().finish_done(session_id);
+                self.clear_partial_if_session(session_id);
                 if !was_canceled
                     && let Some(err_detail) = timeout_error
                 {
@@ -541,21 +552,14 @@ impl VoiceCoordinator {
         if self.active.is_some() {
             return;
         }
-        let providers = self.cfg.resolve_asr_providers();
-        if providers.is_empty() {
+        let Some(provider_cfg) = self.cfg.resolve_doubao_provider() else {
             self.next_session_id += 1;
             let sid = self.next_session_id;
-            self.state.push_log("❌ 未配置 ASR 提供商".to_string());
-            self.publish_error("未配置 ASR 提供商".to_string(), sid, internal_tx)
+            self.state.push_log("❌ 未配置豆包流式 ASR".to_string());
+            self.publish_error("未配置豆包流式 ASR".to_string(), sid, internal_tx)
                 .await;
             return;
-        }
-
-        let provider_cfg = providers
-            .iter()
-            .find(|p| p.default)
-            .cloned()
-            .unwrap_or_else(|| providers[0].clone());
+        };
 
         let device = if self.cfg.voice.device.is_empty() {
             None
@@ -586,6 +590,7 @@ impl VoiceCoordinator {
         self.next_session_gen += 1;
         let session_id = self.next_session_id;
         let session_gen = self.next_session_gen;
+        self.begin_partial_session(session_id);
 
         let connect_cancel = CancellationToken::new();
         let audio_stop = CancellationToken::new();
@@ -736,6 +741,7 @@ impl VoiceCoordinator {
             self.cancel_notify.notify_waiters();
         }
         self.clear_error();
+        self.clear_partial_any();
         self.publish_status().await;
 
         if let Some(session) = detached {
@@ -945,6 +951,7 @@ impl VoiceCoordinator {
             let _ = tx.send(InternalEvent::ErrorExpired { error_gen });
         }));
 
+        self.clear_partial_any();
         let pending = self.ledger.lock().unwrap().active_pending_count();
         self.state.update_status(|s| {
             s.state = VoiceState::Error;
@@ -1063,8 +1070,29 @@ impl VoiceCoordinator {
         }
     }
 
+    fn begin_partial_session(&self, session_id: u64) {
+        let mut guard = self.partial_guard.lock().unwrap();
+        *guard = session_id;
+        self.state.set_partial_text(String::new());
+    }
+
+    fn clear_partial_if_session(&self, session_id: u64) {
+        let mut guard = self.partial_guard.lock().unwrap();
+        if *guard == session_id {
+            *guard = 0;
+            self.state.set_partial_text(String::new());
+        }
+    }
+
+    fn clear_partial_any(&self) {
+        let mut guard = self.partial_guard.lock().unwrap();
+        *guard = 0;
+        self.state.set_partial_text(String::new());
+    }
+
     async fn shutdown_cleanup(&mut self) {
         self.clear_error();
+        self.clear_partial_any();
         if let Some(session) = self.detach_active() {
             session.connect_cancel.cancel();
             session.audio_stop.cancel();
@@ -1401,7 +1429,7 @@ mod tests {
         cfg.voice.auto_submit = true;
         cfg.asr_providers.push(AsrProviderConfig {
             name: "mock-asr".to_string(),
-            provider_type: "mock".to_string(),
+            provider_type: "doubao".to_string(),
             default: true,
             ..Default::default()
         });
@@ -2278,6 +2306,321 @@ mod tests {
             saw_final,
             "result log listener must continue after RecvError::Lagged and log final text"
         );
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    struct StreamingPartialAsrClient {
+        results_tx: broadcast::Sender<AsrResult>,
+        final_text: String,
+        text_store: Mutex<String>,
+        final_notify: Notify,
+    }
+
+    impl StreamingPartialAsrClient {
+        fn new(final_text: &str) -> Arc<Self> {
+            let (results_tx, _) = broadcast::channel(16);
+            Arc::new(Self {
+                results_tx,
+                final_text: final_text.to_string(),
+                text_store: Mutex::new(String::new()),
+                final_notify: Notify::new(),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl AsrClient for StreamingPartialAsrClient {
+        async fn connect(&self) -> Result<(), AsrError> {
+            Ok(())
+        }
+
+        async fn send_audio(&self, _pcm: &[u8], is_last: bool) -> Result<(), AsrError> {
+            if is_last {
+                let text = self.final_text.clone();
+                *self.text_store.lock().unwrap() = text.clone();
+                let _ = self.results_tx.send(AsrResult {
+                    text,
+                    is_final: true,
+                    error: None,
+                });
+                self.final_notify.notify_waiters();
+            }
+            Ok(())
+        }
+
+        fn results(&self) -> broadcast::Receiver<AsrResult> {
+            self.results_tx.subscribe()
+        }
+
+        async fn wait_final(&self) -> Result<(), AsrError> {
+            if !self.text_store.lock().unwrap().is_empty() {
+                return Ok(());
+            }
+            self.final_notify.notified().await;
+            Ok(())
+        }
+
+        fn last_text(&self) -> String {
+            self.text_store.lock().unwrap().clone()
+        }
+
+        async fn close(&self) -> Result<(), AsrError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn streaming_partial_result_updates_app_state_and_clears_on_finish() {
+        let dir = tempdir().unwrap();
+        let cfg = base_config("toggle", 0);
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+        let mut partial_rx = state.partial_text_rx();
+        let mut tr_rx = state.transcription_rx();
+
+        let client = StreamingPartialAsrClient::new("你好世界");
+        let registry = Arc::new(MockAsrRegistry::with_clients(vec![client.clone()]));
+        let rec_factory = Arc::new(MockRecorderFactory::new(0));
+        let registrar = Arc::new(MockHotkeyRegistrar::default());
+        let output = Arc::new(MockOutputDispatcher::default());
+
+        let (tx, rx) = mpsc::channel(32);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::new(state.clone(), registry, rec_factory, registrar, output);
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+
+        let f9 = parse_hotkey("F9").unwrap();
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+
+        // Wait until the results() listener task is subscribed.
+        for _ in 0..50 {
+            if client.results_tx.receiver_count() > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(client.results_tx.receiver_count() > 0);
+
+        let _ = client.results_tx.send(AsrResult {
+            text: "你好".to_string(),
+            is_final: false,
+            error: None,
+        });
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            if *partial_rx.borrow_and_update() == "你好" {
+                break;
+            }
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(
+                !rem.is_zero(),
+                "timed out waiting for partial_text == \"你好\", got {:?}",
+                state.current_partial_text()
+            );
+            tokio::time::timeout(rem, partial_rx.changed())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        assert_eq!(state.current_partial_text(), "你好");
+
+        // Stop recording and wait for final transcription and Idle state.
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+
+        let ev = tokio::time::timeout(Duration::from_secs(2), tr_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev.text, "你好世界");
+
+        wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
+        assert_eq!(state.current_partial_text(), "");
+        assert_eq!(&*partial_rx.borrow_and_update(), "");
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn multi_session_partial_text_isolated_and_clears_on_escape_and_error() {
+        let dir = tempdir().unwrap();
+        let cfg = base_config("toggle", 120);
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+        let mut partial_rx = state.partial_text_rx();
+
+        let client1 = StreamingPartialAsrClient::new("第一句完成");
+        let client2 = StreamingPartialAsrClient::new("第二句完成");
+        let registry = Arc::new(MockAsrRegistry::with_clients(vec![
+            client1.clone(),
+            client2.clone(),
+        ]));
+        let rec_factory = Arc::new(MockRecorderFactory::new(0));
+        let registrar = Arc::new(MockHotkeyRegistrar::default());
+        let output = Arc::new(MockOutputDispatcher::default());
+
+        let (tx, rx) = mpsc::channel(32);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::new(state.clone(), registry, rec_factory, registrar, output);
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+
+        let f9 = parse_hotkey("F9").unwrap();
+        // Start session 1
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+        for _ in 0..50 {
+            if client1.results_tx.receiver_count() > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // Mid-recording final utterance also updates live partial_text (never freezes!).
+        let _ = client1.results_tx.send(AsrResult {
+            text: "第一句".to_string(),
+            is_final: true,
+            error: None,
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while *partial_rx.borrow_and_update() != "第一句" {
+                partial_rx.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+
+        // Enter StoppingDelayed for session 1, then press F9 again to start session 2 immediately.
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::StoppingDelayed, Duration::from_secs(1)).await;
+
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+        for _ in 0..50 {
+            if client2.results_tx.receiver_count() > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+
+        // Session 2 emits live partial; stale session 1 late partial & finish must not clobber it.
+        let _ = client2.results_tx.send(AsrResult {
+            text: "第二句实时".to_string(),
+            is_final: false,
+            error: None,
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while *partial_rx.borrow_and_update() != "第二句实时" {
+                partial_rx.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+
+        let _ = client1.results_tx.send(AsrResult {
+            text: "过期会话1".to_string(),
+            is_final: false,
+            error: None,
+        });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(
+            state.current_partial_text(),
+            "第二句实时",
+            "stale session 1 partial/finish must never overwrite or clear session 2 partial_text"
+        );
+
+        // Escape cancels session 2 and clears partial_text immediately.
+        tx.send(HotkeyEvent {
+            combo: CANCEL_COMBO,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
+        assert_eq!(state.current_partial_text(), "");
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn non_doubao_only_config_fails_before_starting_recorder() {
+        let dir = tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.voice.mode = "toggle".to_string();
+        cfg.voice.push_to_talk = "F9".to_string();
+        cfg.asr_providers.push(AsrProviderConfig {
+            name: "legacy-whisper".to_string(),
+            provider_type: "openai-whisper".to_string(),
+            default: true,
+            api_key: "sk-legacy".to_string(),
+            ..Default::default()
+        });
+
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+        let registry = Arc::new(MockAsrRegistry::with_clients(Vec::new()));
+        let rec_factory = Arc::new(MockRecorderFactory::new(0));
+        let registrar = Arc::new(MockHotkeyRegistrar::default());
+        let output = Arc::new(MockOutputDispatcher::default());
+
+        let (tx, rx) = mpsc::channel(16);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::new(
+            state.clone(),
+            registry,
+            rec_factory.clone(),
+            registrar,
+            output,
+        );
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+
+        tx.send(HotkeyEvent {
+            combo: parse_hotkey("F9").unwrap(),
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+
+        wait_for_state(&state, VoiceState::Error, Duration::from_secs(1)).await;
+        assert_eq!(
+            rec_factory.starts.load(Ordering::SeqCst),
+            0,
+            "recorder must not start when no Doubao provider is configured"
+        );
+        assert_eq!(state.current_partial_text(), "");
 
         shutdown.cancel();
         let _ = handle.await;

@@ -1,0 +1,607 @@
+use std::collections::HashSet;
+
+use ata_core::{
+    Combo, Config, HistoryEntry, KeyCode, Modifier, parse_hotkey, validate_voice_hotkey,
+};
+use ata_wayland::{DoctorReport, GnomeExtensionStatus, Severity};
+use chrono::SecondsFormat;
+
+const DEFAULT_DOUBAO_RESOURCE_ID: &str = "volc.bigasr.sauc.duration";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceDoubaoForm {
+    pub enabled: bool,
+    pub auto_submit: bool,
+    pub push_to_talk: String,
+    pub mode: String,
+    pub device: String,
+    pub gain: i32,
+    pub stop_delay_ms: i32,
+    pub hotwords_csv: String,
+    pub capsule_enabled: bool,
+    pub capsule_position: String,
+    pub autostart: bool,
+    pub notify_on_error: bool,
+    pub app_key: String,
+    pub access_key: String,
+    pub resource_id: String,
+}
+
+impl VoiceDoubaoForm {
+    pub fn from_config(cfg: &Config) -> Self {
+        let doubao = cfg.resolve_doubao_provider();
+        let (app_key, access_key, resource_id) = match doubao {
+            Some(p) => (
+                p.app_key,
+                p.access_key,
+                if p.resource_id.is_empty() {
+                    DEFAULT_DOUBAO_RESOURCE_ID.to_string()
+                } else {
+                    p.resource_id
+                },
+            ),
+            None => (
+                String::new(),
+                String::new(),
+                DEFAULT_DOUBAO_RESOURCE_ID.to_string(),
+            ),
+        };
+
+        Self {
+            enabled: cfg.voice.enabled,
+            auto_submit: cfg.voice.auto_submit,
+            push_to_talk: cfg.voice.push_to_talk.clone(),
+            mode: if cfg.voice.mode == "hold" {
+                "hold".to_string()
+            } else {
+                "toggle".to_string()
+            },
+            device: cfg.voice.device.clone(),
+            gain: cfg.voice.gain.clamp(0, 10),
+            stop_delay_ms: cfg.voice.stop_delay_ms.clamp(0, 5000),
+            hotwords_csv: cfg.voice.hotwords.join(", "),
+            capsule_enabled: cfg.app.capsule_enabled,
+            capsule_position: if cfg.app.capsule_position == "top-center" {
+                "top-center".to_string()
+            } else {
+                "bottom-center".to_string()
+            },
+            autostart: cfg.app.autostart,
+            notify_on_error: cfg.app.notify_on_error,
+            app_key,
+            access_key,
+            resource_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoctorSummary {
+    pub healthy: bool,
+    pub passed: usize,
+    pub warnings: usize,
+    pub failures: usize,
+    pub headline: String,
+}
+
+/// UTF-8 char-safe tail truncation with leading `"…"` for the live GNOME OSD capsule.
+pub fn truncate_capsule_text(text: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
+    let clean = text
+        .replace(['\r', '\n'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let chars: Vec<char> = clean.chars().collect();
+    if chars.len() <= max_chars {
+        return clean;
+    }
+    if max_chars == 1 {
+        return "…".to_string();
+    }
+    let keep = max_chars - 1;
+    let tail: String = chars[chars.len() - keep..].iter().collect();
+    format!("…{tail}")
+}
+
+pub fn filter_history(entries: &[HistoryEntry], query: &str) -> Vec<HistoryEntry> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return entries.to_vec();
+    }
+    entries
+        .iter()
+        .filter(|entry| entry.text.to_lowercase().contains(&q))
+        .cloned()
+        .collect()
+}
+
+pub fn format_history_export_txt(entries: &[HistoryEntry]) -> String {
+    let mut out = String::new();
+    for entry in entries {
+        let ts = entry.created_at.to_rfc3339_opts(SecondsFormat::Secs, true);
+        out.push_str(&format!(
+            "[{ts}] ({}, {:.1}s) {}\n",
+            entry.provider, entry.duration_sec, entry.text
+        ));
+    }
+    out
+}
+
+pub fn format_history_export_json(entries: &[HistoryEntry]) -> String {
+    serde_json::to_string_pretty(entries).unwrap_or_else(|_| "[]".to_string())
+}
+
+fn map_gdk_modifier_keyval(name: &str) -> Option<Modifier> {
+    match name {
+        "Control_L" | "Control_R" => Some(Modifier::CTRL),
+        "Alt_L" | "Alt_R" | "ISO_Level3_Shift" => Some(Modifier::ALT),
+        "Shift_L" | "Shift_R" => Some(Modifier::SHIFT),
+        "Super_L" | "Super_R" | "Meta_L" | "Meta_R" => Some(Modifier::SUPER),
+        _ => None,
+    }
+}
+
+fn map_gdk_keyval_to_keycode(name: &str) -> Option<KeyCode> {
+    if name.len() == 1 {
+        let ch = name.chars().next()?;
+        return match ch.to_ascii_lowercase() {
+            'a' => Some(KeyCode::A),
+            'b' => Some(KeyCode::B),
+            'c' => Some(KeyCode::C),
+            'd' => Some(KeyCode::D),
+            'e' => Some(KeyCode::E),
+            'f' => Some(KeyCode::F),
+            'g' => Some(KeyCode::G),
+            'h' => Some(KeyCode::H),
+            'i' => Some(KeyCode::I),
+            'j' => Some(KeyCode::J),
+            'k' => Some(KeyCode::K),
+            'l' => Some(KeyCode::L),
+            'm' => Some(KeyCode::M),
+            'n' => Some(KeyCode::N),
+            'o' => Some(KeyCode::O),
+            'p' => Some(KeyCode::P),
+            'q' => Some(KeyCode::Q),
+            'r' => Some(KeyCode::R),
+            's' => Some(KeyCode::S),
+            't' => Some(KeyCode::T),
+            'u' => Some(KeyCode::U),
+            'v' => Some(KeyCode::V),
+            'w' => Some(KeyCode::W),
+            'x' => Some(KeyCode::X),
+            'y' => Some(KeyCode::Y),
+            'z' => Some(KeyCode::Z),
+            '0' => Some(KeyCode::Digit0),
+            '1' => Some(KeyCode::Digit1),
+            '2' => Some(KeyCode::Digit2),
+            '3' => Some(KeyCode::Digit3),
+            '4' => Some(KeyCode::Digit4),
+            '5' => Some(KeyCode::Digit5),
+            '6' => Some(KeyCode::Digit6),
+            '7' => Some(KeyCode::Digit7),
+            '8' => Some(KeyCode::Digit8),
+            '9' => Some(KeyCode::Digit9),
+            _ => None,
+        };
+    }
+
+    match name {
+        "F1" | "f1" => Some(KeyCode::F1),
+        "F2" | "f2" => Some(KeyCode::F2),
+        "F3" | "f3" => Some(KeyCode::F3),
+        "F4" | "f4" => Some(KeyCode::F4),
+        "F5" | "f5" => Some(KeyCode::F5),
+        "F6" | "f6" => Some(KeyCode::F6),
+        "F7" | "f7" => Some(KeyCode::F7),
+        "F8" | "f8" => Some(KeyCode::F8),
+        "F9" | "f9" => Some(KeyCode::F9),
+        "F10" | "f10" => Some(KeyCode::F10),
+        "F11" | "f11" => Some(KeyCode::F11),
+        "F12" | "f12" => Some(KeyCode::F12),
+        "F13" | "f13" => Some(KeyCode::F13),
+        "F14" | "f14" => Some(KeyCode::F14),
+        "F15" | "f15" => Some(KeyCode::F15),
+        "F16" | "f16" => Some(KeyCode::F16),
+        "F17" | "f17" => Some(KeyCode::F17),
+        "F18" | "f18" => Some(KeyCode::F18),
+        "F19" | "f19" => Some(KeyCode::F19),
+        "F20" | "f20" => Some(KeyCode::F20),
+        "F21" | "f21" => Some(KeyCode::F21),
+        "F22" | "f22" => Some(KeyCode::F22),
+        "F23" | "f23" => Some(KeyCode::F23),
+        "F24" | "f24" => Some(KeyCode::F24),
+        "KP_0" => Some(KeyCode::Num0),
+        "KP_1" => Some(KeyCode::Num1),
+        "KP_2" => Some(KeyCode::Num2),
+        "KP_3" => Some(KeyCode::Num3),
+        "KP_4" => Some(KeyCode::Num4),
+        "KP_5" => Some(KeyCode::Num5),
+        "KP_6" => Some(KeyCode::Num6),
+        "KP_7" => Some(KeyCode::Num7),
+        "KP_8" => Some(KeyCode::Num8),
+        "KP_9" => Some(KeyCode::Num9),
+        "KP_Multiply" => Some(KeyCode::NumMultiply),
+        "KP_Add" => Some(KeyCode::NumAdd),
+        "KP_Subtract" => Some(KeyCode::NumSubtract),
+        "KP_Divide" => Some(KeyCode::NumDivide),
+        "KP_Decimal" => Some(KeyCode::NumDecimal),
+        "KP_Enter" => Some(KeyCode::NumEnter),
+        "Num_Lock" => Some(KeyCode::NumLock),
+        "space" | "Space" => Some(KeyCode::Space),
+        "grave" | "asciitilde" => Some(KeyCode::Backtick),
+        "minus" | "underscore" => Some(KeyCode::Minus),
+        "equal" | "plus" => Some(KeyCode::Equal),
+        "bracketleft" | "braceleft" => Some(KeyCode::LeftBracket),
+        "bracketright" | "braceright" => Some(KeyCode::RightBracket),
+        "backslash" | "bar" => Some(KeyCode::Backslash),
+        "semicolon" | "colon" => Some(KeyCode::Semicolon),
+        "apostrophe" | "quotedbl" => Some(KeyCode::Quote),
+        "comma" | "less" => Some(KeyCode::Comma),
+        "period" | "greater" => Some(KeyCode::Period),
+        "slash" | "question" => Some(KeyCode::Slash),
+        "Tab" | "ISO_Left_Tab" => Some(KeyCode::Tab),
+        "Return" | "Enter" => Some(KeyCode::Enter),
+        "Escape" => Some(KeyCode::Escape),
+        "BackSpace" => Some(KeyCode::Backspace),
+        "Caps_Lock" => Some(KeyCode::CapsLock),
+        "Print" | "Sys_Req" => Some(KeyCode::PrintScreen),
+        "Scroll_Lock" => Some(KeyCode::ScrollLock),
+        "Pause" | "Break" => Some(KeyCode::Pause),
+        "Insert" => Some(KeyCode::Insert),
+        "Delete" => Some(KeyCode::Delete),
+        "Home" => Some(KeyCode::Home),
+        "End" => Some(KeyCode::End),
+        "Page_Up" | "Prior" => Some(KeyCode::PageUp),
+        "Page_Down" | "Next" => Some(KeyCode::PageDown),
+        "Up" => Some(KeyCode::ArrowUp),
+        "Down" => Some(KeyCode::ArrowDown),
+        "Left" => Some(KeyCode::ArrowLeft),
+        "Right" => Some(KeyCode::ArrowRight),
+        _ => None,
+    }
+}
+
+pub fn gdk_key_to_combo(
+    keyval_name: &str,
+    ctrl: bool,
+    alt: bool,
+    shift: bool,
+    super_mod: bool,
+) -> Result<Combo, String> {
+    let trimmed = keyval_name.trim();
+    if trimmed.is_empty() {
+        return Err("按键名称为空".to_string());
+    }
+
+    let mut mods = Modifier::NONE;
+    if ctrl {
+        mods |= Modifier::CTRL;
+    }
+    if alt {
+        mods |= Modifier::ALT;
+    }
+    if shift {
+        mods |= Modifier::SHIFT;
+    }
+    if super_mod {
+        mods |= Modifier::SUPER;
+    }
+
+    let combo = if let Some(mod_key) = map_gdk_modifier_keyval(trimmed) {
+        mods |= mod_key;
+        Combo { mods, key: None }
+    } else if let Some(kc) = map_gdk_keyval_to_keycode(trimmed) {
+        Combo {
+            mods,
+            key: Some(kc),
+        }
+    } else {
+        return Err(format!("不支持的按键：{trimmed}"));
+    };
+
+    validate_voice_hotkey(combo).map_err(|e| e.to_string())?;
+    Ok(combo)
+}
+
+fn parse_hotwords_csv(csv: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for raw in csv.split([',', '，', '\n']) {
+        let word = raw.trim();
+        if !word.is_empty() && seen.insert(word.to_string()) {
+            out.push(word.to_string());
+        }
+    }
+    out
+}
+
+pub fn apply_voice_and_doubao_form(cfg: &Config, form: VoiceDoubaoForm) -> Result<Config, String> {
+    let combo = parse_hotkey(&form.push_to_talk).map_err(|e| e.to_string())?;
+    validate_voice_hotkey(combo).map_err(|e| e.to_string())?;
+
+    let mode = match form.mode.trim() {
+        "toggle" => "toggle".to_string(),
+        "hold" => "hold".to_string(),
+        other => return Err(format!("不支持的录音模式：{other}")),
+    };
+
+    let capsule_position = match form.capsule_position.trim() {
+        "top-center" => "top-center".to_string(),
+        "bottom-center" | "" => "bottom-center".to_string(),
+        other => return Err(format!("不支持的胶囊位置：{other}")),
+    };
+
+    let mut next = cfg.clone();
+    next.voice.enabled = form.enabled;
+    next.voice.auto_submit = form.auto_submit;
+    next.voice.push_to_talk = combo.to_string();
+    next.voice.mode = mode;
+    next.voice.device = form.device.trim().to_string();
+    next.voice.gain = form.gain.clamp(0, 10);
+    next.voice.stop_delay_ms = form.stop_delay_ms.clamp(0, 5000);
+    next.voice.hotwords = parse_hotwords_csv(&form.hotwords_csv);
+
+    next.app.capsule_enabled = form.capsule_enabled;
+    next.app.capsule_position = capsule_position;
+    next.app.autostart = form.autostart;
+    next.app.notify_on_error = form.notify_on_error;
+
+    next.set_doubao_credentials(
+        form.app_key.trim().to_string(),
+        form.access_key.trim().to_string(),
+        form.resource_id.trim().to_string(),
+    );
+
+    Ok(next)
+}
+
+pub fn summarize_doctor_report(report: &DoctorReport) -> DoctorSummary {
+    let mut passed = 0usize;
+    let mut warnings = 0usize;
+    let mut failures = 0usize;
+    for check in &report.checks {
+        if check.ok {
+            passed += 1;
+        } else if check.severity == Severity::Required {
+            failures += 1;
+        } else {
+            warnings += 1;
+        }
+    }
+    let healthy = failures == 0;
+    let headline = if !healthy {
+        format!("发现 {failures} 项必需问题，语音引擎已暂停")
+    } else if warnings > 0 {
+        format!("环境就绪（{warnings} 项可选建议）")
+    } else {
+        "环境检查全部通过".to_string()
+    };
+    DoctorSummary {
+        healthy,
+        passed,
+        warnings,
+        failures,
+        headline,
+    }
+}
+
+pub fn can_offer_enable_extension(status: GnomeExtensionStatus) -> bool {
+    matches!(status, GnomeExtensionStatus::InstalledDisabled)
+}
+
+#[cfg(test)]
+mod tests {
+    use ata_core::{AsrProviderConfig, KeyCode, Modifier};
+    use ata_wayland::Check;
+    use chrono::{TimeZone, Utc};
+
+    use super::*;
+
+    #[test]
+    fn truncate_capsule_text_handles_multibyte_cjk_without_panic() {
+        let fifty_cjk: String = (0..50).map(|i| if i % 2 == 0 { '你' } else { '好' }).collect();
+        assert_eq!(fifty_cjk.chars().count(), 50);
+
+        let truncated = truncate_capsule_text(&fifty_cjk, 20);
+        assert!(truncated.starts_with('…'));
+        assert_eq!(truncated.chars().count(), 20);
+        assert!(truncated.ends_with("你好你好"));
+
+        assert_eq!(truncate_capsule_text("短文本", 20), "短文本");
+        assert_eq!(truncate_capsule_text("你好世界", 0), "");
+        assert_eq!(truncate_capsule_text("你好世界", 1), "…");
+    }
+
+    #[test]
+    fn gdk_key_capture_rejects_plain_text_and_accepts_f9_and_mod_combo() {
+        assert!(gdk_key_to_combo("a", false, false, false, false).is_err());
+        assert!(gdk_key_to_combo("A", true, false, false, false).is_err());
+        assert!(gdk_key_to_combo("space", false, false, false, false).is_err());
+
+        let f9 = gdk_key_to_combo("F9", false, false, false, false).unwrap();
+        assert_eq!(
+            f9,
+            Combo {
+                mods: Modifier::NONE,
+                key: Some(KeyCode::F9)
+            }
+        );
+
+        let alt_f8 = gdk_key_to_combo("F8", false, true, false, false).unwrap();
+        assert_eq!(
+            alt_f8,
+            Combo {
+                mods: Modifier::ALT,
+                key: Some(KeyCode::F8)
+            }
+        );
+
+        let alt_super = gdk_key_to_combo("Super_L", false, true, false, true).unwrap();
+        assert_eq!(
+            alt_super,
+            Combo {
+                mods: Modifier::ALT | Modifier::SUPER,
+                key: None
+            }
+        );
+    }
+
+    #[test]
+    fn history_filter_and_export_txt_json_roundtrip() {
+        let entries = vec![
+            HistoryEntry {
+                id: 2,
+                text: "Hello Rust GNOME".to_string(),
+                provider: "doubao".to_string(),
+                duration_sec: 2.5,
+                chars: 16,
+                created_at: Utc.with_ymd_and_hms(2026, 12, 28, 10, 30, 0).unwrap(),
+            },
+            HistoryEntry {
+                id: 1,
+                text: "中文转写测试".to_string(),
+                provider: "doubao".to_string(),
+                duration_sec: 1.2,
+                chars: 6,
+                created_at: Utc.with_ymd_and_hms(2026, 12, 28, 9, 0, 0).unwrap(),
+            },
+        ];
+
+        assert_eq!(filter_history(&entries, "").len(), 2);
+        let filtered = filter_history(&entries, "rust");
+        assert_eq!(filtered.len(), 1);
+        assert_eq!(filtered[0].id, 2);
+
+        let filtered_zh = filter_history(&entries, "转写");
+        assert_eq!(filtered_zh.len(), 1);
+        assert_eq!(filtered_zh[0].id, 1);
+
+        let txt = format_history_export_txt(&entries);
+        assert!(txt.contains("Hello Rust GNOME"));
+        assert!(txt.contains("中文转写测试"));
+        assert!(txt.contains("2026-12-28"));
+
+        let json = format_history_export_json(&entries);
+        let roundtrip: Vec<HistoryEntry> = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtrip, entries);
+    }
+
+    #[test]
+    fn apply_voice_and_doubao_form_validates_hotkey_and_preserves_legacy_providers() {
+        let mut cfg = Config::default();
+        cfg.voice.app_key = "legacy-app".to_string();
+        cfg.voice.access_key = "legacy-access".to_string();
+        cfg.asr_providers.push(AsrProviderConfig {
+            name: "old-whisper".to_string(),
+            provider_type: "openai-whisper".to_string(),
+            default: true,
+            api_key: "sk-keep-me".to_string(),
+            ..Default::default()
+        });
+
+        let bad_form = VoiceDoubaoForm {
+            enabled: true,
+            auto_submit: true,
+            push_to_talk: "A".to_string(),
+            mode: "toggle".to_string(),
+            device: String::new(),
+            gain: 2,
+            stop_delay_ms: 200,
+            hotwords_csv: "Koe, PipeWire".to_string(),
+            capsule_enabled: true,
+            capsule_position: "bottom-center".to_string(),
+            autostart: false,
+            notify_on_error: true,
+            app_key: "new-app".to_string(),
+            access_key: "new-access".to_string(),
+            resource_id: String::new(),
+        };
+        assert!(apply_voice_and_doubao_form(&cfg, bad_form.clone()).is_err());
+
+        let mut good_form = bad_form;
+        good_form.push_to_talk = "Alt+F8".to_string();
+        good_form.capsule_position = "top-center".to_string();
+        good_form.autostart = true;
+        good_form.hotwords_csv = "Koe, PipeWire， Wayland , ".to_string();
+
+        let next = apply_voice_and_doubao_form(&cfg, good_form).unwrap();
+        assert_eq!(next.voice.push_to_talk, "Alt+F8");
+        assert_eq!(next.voice.hotwords, vec!["Koe", "PipeWire", "Wayland"]);
+        assert_eq!(next.app.capsule_position, "top-center");
+        assert!(next.app.autostart);
+        assert!(next.voice.app_key.is_empty());
+        assert!(next.voice.access_key.is_empty());
+
+        let doubao = next.resolve_doubao_provider().unwrap();
+        assert!(doubao.default);
+        assert_eq!(doubao.app_key, "new-app");
+        assert_eq!(doubao.access_key, "new-access");
+        assert_eq!(doubao.resource_id, "volc.bigasr.sauc.duration");
+
+        let preserved = next
+            .asr_providers
+            .iter()
+            .find(|p| p.provider_type == "openai-whisper")
+            .unwrap();
+        assert!(!preserved.default);
+        assert_eq!(preserved.api_key, "sk-keep-me");
+
+        // Round-trip via VoiceDoubaoForm::from_config
+        let roundtrip_form = VoiceDoubaoForm::from_config(&next);
+        assert_eq!(roundtrip_form.push_to_talk, "Alt+F8");
+        assert_eq!(roundtrip_form.app_key, "new-app");
+        assert_eq!(roundtrip_form.access_key, "new-access");
+        assert_eq!(roundtrip_form.resource_id, "volc.bigasr.sauc.duration");
+        assert_eq!(roundtrip_form.hotwords_csv, "Koe, PipeWire, Wayland");
+    }
+
+    #[test]
+    fn doctor_summary_and_extension_enable_offer_reflect_status() {
+        let report = DoctorReport {
+            info: Vec::new(),
+            checks: vec![
+                Check {
+                    name: "os".to_string(),
+                    ok: true,
+                    severity: Severity::Required,
+                    detail: "ok".to_string(),
+                    notes: Vec::new(),
+                    fix: String::new(),
+                },
+                Check {
+                    name: "ext".to_string(),
+                    ok: false,
+                    severity: Severity::Warning,
+                    detail: "disabled".to_string(),
+                    notes: Vec::new(),
+                    fix: "enable".to_string(),
+                },
+                Check {
+                    name: "evdev".to_string(),
+                    ok: false,
+                    severity: Severity::Required,
+                    detail: "no access".to_string(),
+                    notes: Vec::new(),
+                    fix: "usermod".to_string(),
+                },
+            ],
+        };
+        let summary = summarize_doctor_report(&report);
+        assert!(!summary.healthy);
+        assert_eq!(summary.passed, 1);
+        assert_eq!(summary.warnings, 1);
+        assert_eq!(summary.failures, 1);
+        assert!(summary.headline.contains("1"));
+
+        assert!(!can_offer_enable_extension(GnomeExtensionStatus::Enabled));
+        assert!(can_offer_enable_extension(
+            GnomeExtensionStatus::InstalledDisabled
+        ));
+        assert!(!can_offer_enable_extension(
+            GnomeExtensionStatus::NotInstalled
+        ));
+    }
+}

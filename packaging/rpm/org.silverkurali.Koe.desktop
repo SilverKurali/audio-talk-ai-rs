@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Koe
+GenericName=Voice Input
+GenericName[zh_CN]=语音输入
+Comment=Native GNOME Wayland voice-to-text input powered by Doubao Streaming ASR
+Comment[zh_CN]=Fedora GNOME Wayland 原生流式语音输入工具（豆包流式 ASR）
+Exec=koe
+Icon=org.silverkurali.Koe
+Terminal=false
+Categories=Utility;Audio;
+Keywords=voice;speech;asr;dictation;input;wayland;doubao;koe;
+StartupNotify=true
+StartupWMClass=org.silverkurali.Koe
+DBusActivatable=false

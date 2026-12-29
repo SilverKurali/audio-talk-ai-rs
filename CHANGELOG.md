@@ -2,6 +2,30 @@
 
 All notable project changes are tracked here.
 
+## [0.2.0] - 2026-12-28
+
+### Added
+
+- **Koe 原生 GTK4 + Libadwaita 桌面应用（`org.silverkurali.Koe`）**：专为 **Fedora Linux 44（GNOME 50）与 Fedora Linux 45（GNOME 51）Wayland** 重新打造的 Rust 原生桌面语音输入法。
+  - 3 页面 `AdwNavigationSplitView` 界面：**语音与豆包 ASR**（实时状态与流式预览、用量统计、按键捕获、PipeWire 设备选择、热词与豆包凭据）、**转写历史**（搜索、复制、多选/按日期删除、原生文件对话框导出 `.txt`/`.json`）、**环境诊断与日志**（异步环境检查、一键复制修复命令、内联一键启用 GNOME 原生扩展、实时日志与后端热恢复）。
+  - 静默驻留与单实例激活：`koe --background` 静默启动到后台（通过 `~/.config/autostart/koe.desktop` 管理开机自启），点击顶栏图标打开/隐藏主窗口，点击关闭按钮隐藏到后台而不中断语音引擎。
+  - `BackendSupervisor` 实时自恢复：严格校验 Fedora 44–45 GNOME Wayland 必需环境项，并在“重新检查”恢复健康后原地热启动 evdev 热键与语音引擎。
+- **原生 GNOME Shell 50 / 51 伴生扩展（`koe@silverkurali.org`）与 Session D-Bus 桥接**：
+  - 通过 `zbus` 暴露 `org.silverkurali.Koe.Shell`（`/org/silverkurali/Koe/Shell`），实时推送状态快照与豆包流式部分转写文本。
+  - 原生 `.osd-window` 磨砂语音胶囊（`bottom-center` / `top-center`、呼吸红点 + 实时流式预览、`reactive: false` 零焦点抢占、全屏可见）。
+  - 原生 GNOME 顶栏 `PanelMenu.Button` 状态指示器与快捷菜单；扩展激活时通过 `RegisterExtension(true)` 自动隐藏纯 Rust `ksni` 回退托盘图标，避免重复图标。
+- **官方 Fedora RPM 打包（`packaging/rpm/`）**：
+  - 提供 `koe.spec` 与 `build-rpm.sh`，一键打包并部署 `/usr/bin/koe`、`.desktop`、SVG 图标、`metainfo.xml`、`/usr/share/gnome-shell/extensions/koe@silverkurali.org/`、`/usr/lib/udev/rules.d/70-koe-uinput.rules` 与 `/usr/lib/modules-load.d/koe-uinput.conf`，自动声明 `gtk4`、`libadwaita`、`pipewire-utils`、`wl-clipboard` 依赖。
+
+### Changed
+
+- **平台独占精简**：严格限定为 Fedora Linux 44–45（GNOME 50 / 51 Wayland），配置与状态目录迁移至 `~/.config/koe/` 与 `~/.local/state/koe/`，日志路径为 `/tmp/koe.log`，CLI 精简为 `--background`、`--doctor`、`--config`、`--verbose` 4 个参数。
+- **豆包流式 ASR 专用化**：`ata-asr` 精简为仅保留火山引擎豆包流式 ASR（`doubao`），同时在 `config.rs` 中保留非破坏性保存逻辑与 AES-256-GCM 静态密钥加密。
+
+### Removed
+
+- 移除旧版 Ratatui TUI、Axum WebUI、Unix PTY 可断开会话（`--d`/`--di`/`--list`/`--detach`）、`--install`、wlroots `zwlr_layer_shell_v1` 胶囊、`wtype` 以及豆包之外的其余 11 个 ASR 服务商模块，大幅精简依赖树并移除 `reqwest` / OpenSSL 等依赖。
+
 ## Unreleased
 
 ### New

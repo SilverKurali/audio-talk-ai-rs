@@ -35,11 +35,12 @@ async fn run_clipboard_read_cmd(
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-pub async fn clipboard_write(text: &str, include_primary: bool) -> Result<(), String> {
-    pipe_to_wl_copy(text, &["--type", "text/plain;charset=utf-8"]).await?;
-    if include_primary {
-        pipe_to_wl_copy(text, &["--primary", "--type", "text/plain;charset=utf-8"]).await?;
-    }
+const WL_COPY_CLIPBOARD_ARGS: &[&str] = &["--type", "text/plain;charset=utf-8"];
+const WL_COPY_PRIMARY_ARGS: &[&str] = &["--primary", "--type", "text/plain;charset=utf-8"];
+
+pub async fn clipboard_write(text: &str) -> Result<(), String> {
+    pipe_to_wl_copy(text, WL_COPY_CLIPBOARD_ARGS).await?;
+    pipe_to_wl_copy(text, WL_COPY_PRIMARY_ARGS).await?;
     Ok(())
 }
 
@@ -96,6 +97,18 @@ mod tests {
         assert!(
             mime == "text" || mime.starts_with("text/plain"),
             "unexpected wl-paste --type value: {mime}"
+        );
+    }
+
+    #[test]
+    fn wl_copy_targets_both_clipboard_and_primary_utf8() {
+        assert_eq!(
+            WL_COPY_CLIPBOARD_ARGS,
+            &["--type", "text/plain;charset=utf-8"]
+        );
+        assert_eq!(
+            WL_COPY_PRIMARY_ARGS,
+            &["--primary", "--type", "text/plain;charset=utf-8"]
         );
     }
 

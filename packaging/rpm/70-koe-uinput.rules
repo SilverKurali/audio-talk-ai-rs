@@ -1,0 +1,4 @@
+# Allow logged-in local desktop users (uaccess) and members of the input group
+# to open /dev/uinput for Koe Wayland auto-submit (Shift+Insert).
+# Numbered 70 (< 73) so systemd's 73-seat-late.rules processes TAG+="uaccess".
+KERNEL=="uinput", SUBSYSTEM=="misc", GROUP="input", MODE="0660", TAG+="uaccess", OPTIONS+="static_node=uinput"

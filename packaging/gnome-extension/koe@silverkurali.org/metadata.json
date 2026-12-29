@@ -1,0 +1,7 @@
+{
+  "uuid": "koe@silverkurali.org",
+  "name": "Koe Voice Input",
+  "description": "Native GNOME OSD voice recording capsule and top bar indicator for Koe",
+  "shell-version": ["50", "51"],
+  "url": "https://github.com/SilverKurali/koe"
+}

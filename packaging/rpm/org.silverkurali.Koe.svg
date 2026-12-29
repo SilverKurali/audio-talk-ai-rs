@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="koe-bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3584e4" />
+      <stop offset="55%" stop-color="#1c71d8" />
+      <stop offset="100%" stop-color="#1a5fb4" />
+    </linearGradient>
+    <linearGradient id="koe-sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  <!-- GNOME HIG squircle base depth -->
+  <rect x="12" y="18" width="104" height="98" rx="24" fill="#134284" />
+  <!-- Main squircle surface -->
+  <rect x="12" y="12" width="104" height="98" rx="24" fill="url(#koe-bg)" />
+  <rect x="13" y="13" width="102" height="96" rx="23" fill="none" stroke="url(#koe-sheen)" stroke-width="2" />
+  <!-- Outer soundwaves -->
+  <path d="M 30 32 A 25 25 0 0 0 30 62" fill="none" stroke="#99c1f1" stroke-opacity="0.78" stroke-width="4.5" stroke-linecap="round" />
+  <path d="M 98 32 A 25 25 0 0 1 98 62" fill="none" stroke="#99c1f1" stroke-opacity="0.78" stroke-width="4.5" stroke-linecap="round" />
+  <!-- Inner soundwaves -->
+  <path d="M 38 38 A 15 15 0 0 0 38 56" fill="none" stroke="#ffffff" stroke-opacity="0.92" stroke-width="4.5" stroke-linecap="round" />
+  <path d="M 90 38 A 15 15 0 0 1 90 56" fill="none" stroke="#ffffff" stroke-opacity="0.92" stroke-width="4.5" stroke-linecap="round" />
+  <!-- Microphone capsule -->
+  <rect x="53" y="28" width="22" height="38" rx="11" fill="#ffffff" />
+  <!-- Microphone cradle and stand -->
+  <path d="M 45 55 A 19 19 0 0 0 83 55" fill="none" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" />
+  <line x1="64" y1="74" x2="64" y2="88" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" />
+  <line x1="50" y1="88" x2="78" y2="88" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" />
+</svg>

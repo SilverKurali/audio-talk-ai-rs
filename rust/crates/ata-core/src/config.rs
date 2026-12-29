@@ -33,15 +33,13 @@ pub enum ConfigError {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default)]
+    pub app: AppConfig,
+    #[serde(default)]
     pub voice: VoiceConfig,
     #[serde(default)]
     pub asr_providers: Vec<AsrProviderConfig>,
     #[serde(default)]
     pub debug: DebugConfig,
-    #[serde(default)]
-    pub overlay: OverlayConfig,
-    #[serde(default)]
-    pub web: WebConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -137,42 +135,25 @@ pub struct DebugConfig {
     pub hotkeys: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct OverlayConfig {
-    #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default = "default_overlay_position")]
-    pub position: String,
-    #[serde(default)]
-    pub idle_visible: bool,
-    #[serde(default = "default_overlay_scale")]
-    pub scale: f64,
-}
-
-impl Default for OverlayConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            position: default_overlay_position(),
-            idle_visible: false,
-            scale: default_overlay_scale(),
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WebConfig {
+pub struct AppConfig {
+    #[serde(default)]
+    pub autostart: bool,
     #[serde(default = "default_true")]
-    pub enabled: bool,
-    #[serde(default = "default_web_port")]
-    pub port: u16,
+    pub notify_on_error: bool,
+    #[serde(default = "default_true")]
+    pub capsule_enabled: bool,
+    #[serde(default = "default_capsule_position")]
+    pub capsule_position: String,
 }
 
-impl Default for WebConfig {
+impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            enabled: true,
-            port: default_web_port(),
+            autostart: false,
+            notify_on_error: true,
+            capsule_enabled: true,
+            capsule_position: default_capsule_position(),
         }
     }
 }
@@ -192,14 +173,8 @@ fn default_language() -> String {
 fn default_resource_id() -> String {
     "volc.bigasr.sauc.duration".to_string()
 }
-fn default_overlay_position() -> String {
+fn default_capsule_position() -> String {
     "bottom-center".to_string()
-}
-fn default_overlay_scale() -> f64 {
-    1.0
-}
-fn default_web_port() -> u16 {
-    8391
 }
 
 impl Config {
@@ -224,6 +199,94 @@ impl Config {
             }];
         }
         Vec::new()
+    }
+
+    pub fn resolve_doubao_provider(&self) -> Option<AsrProviderConfig> {
+        let found = self
+            .asr_providers
+            .iter()
+            .find(|p| p.provider_type == "doubao" && p.default)
+            .or_else(|| {
+                self.asr_providers
+                    .iter()
+                    .find(|p| p.provider_type == "doubao")
+            });
+        if let Some(p) = found {
+            let mut out = p.clone();
+            if out.resource_id.trim().is_empty() {
+                out.resource_id = default_resource_id();
+            }
+            return Some(out);
+        }
+        if !self.voice.app_key.is_empty() || !self.voice.access_key.is_empty() {
+            let resource_id = if self.voice.resource_id.trim().is_empty() {
+                default_resource_id()
+            } else {
+                self.voice.resource_id.clone()
+            };
+            return Some(AsrProviderConfig {
+                name: "doubao".to_string(),
+                provider_type: "doubao".to_string(),
+                default: true,
+                app_key: self.voice.app_key.clone(),
+                access_key: self.voice.access_key.clone(),
+                resource_id,
+                ..Default::default()
+            });
+        }
+        None
+    }
+
+    pub fn set_doubao_credentials(
+        &mut self,
+        app_key: String,
+        access_key: String,
+        resource_id: String,
+    ) {
+        let resource_id = if resource_id.trim().is_empty() {
+            default_resource_id()
+        } else {
+            resource_id
+        };
+
+        let existing_idx = self
+            .asr_providers
+            .iter()
+            .position(|p| p.provider_type == "doubao" && p.default)
+            .or_else(|| {
+                self.asr_providers
+                    .iter()
+                    .position(|p| p.provider_type == "doubao")
+            });
+
+        for p in &mut self.asr_providers {
+            p.default = false;
+        }
+
+        if let Some(idx) = existing_idx {
+            let entry = &mut self.asr_providers[idx];
+            if entry.name.is_empty() {
+                entry.name = "doubao".to_string();
+            }
+            entry.default = true;
+            entry.app_key = app_key;
+            entry.access_key = access_key;
+            entry.resource_id = resource_id;
+        } else {
+            self.asr_providers.push(AsrProviderConfig {
+                name: "doubao".to_string(),
+                provider_type: "doubao".to_string(),
+                default: true,
+                app_key,
+                access_key,
+                resource_id,
+                ..Default::default()
+            });
+        }
+
+        self.voice.app_key.clear();
+        self.voice.access_key.clear();
+        self.voice.resource_id.clear();
     }
 
     pub fn default_asr_provider(&self) -> Option<String> {
@@ -928,5 +991,131 @@ api_key = "new-plaintext"
                 PathBuf::from("/home/alice/.config/koe/config.toml"),
             ]
         );
+    }
+
+    #[test]
+    fn doubao_save_preserves_legacy_non_doubao_providers_and_clears_voice_secrets() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("key");
+        let key = load_or_create_key_at(&key_path).unwrap();
+
+        let enc_whisper_key = encrypt_string("sk-legacy-whisper", &key).unwrap();
+        let enc_legacy_app = encrypt_string("legacy-voice-app", &key).unwrap();
+        let enc_legacy_access = encrypt_string("legacy-voice-access", &key).unwrap();
+        let raw_toml = format!(
+            r#"[voice]
+enabled = true
+mode = "toggle"
+push_to_talk = "F9"
+app_key = "{enc_legacy_app}"
+access_key = "{enc_legacy_access}"
+
+[[asr_providers]]
+name = "whisper"
+type = "openai-whisper"
+default = true
+api_key = "{enc_whisper_key}"
+"#
+        );
+        std::fs::write(&cfg_path, &raw_toml).unwrap();
+
+        let mut cfg = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
+        let initial_doubao = cfg
+            .resolve_doubao_provider()
+            .expect("should fall back to legacy [voice] Doubao credentials");
+        assert_eq!(initial_doubao.provider_type, "doubao");
+        assert_eq!(initial_doubao.app_key, "legacy-voice-app");
+        assert_eq!(initial_doubao.access_key, "legacy-voice-access");
+        assert_eq!(initial_doubao.resource_id, "volc.bigasr.sauc.duration");
+
+        cfg.set_doubao_credentials(
+            "new-doubao-app".to_string(),
+            "new-doubao-access".to_string(),
+            "volc.bigasr.sauc.concurrent".to_string(),
+        );
+        save_config(&cfg, Some(&cfg_path), Some(&key_path)).unwrap();
+
+        let on_disk_text = std::fs::read_to_string(&cfg_path).unwrap();
+        assert!(!on_disk_text.contains("new-doubao-app"));
+        assert!(!on_disk_text.contains("new-doubao-access"));
+        assert!(!on_disk_text.contains("sk-legacy-whisper"));
+        assert!(!on_disk_text.contains("legacy-voice-app"));
+        assert!(!on_disk_text.contains("legacy-voice-access"));
+
+        let raw = load_config_raw(Some(&cfg_path)).unwrap();
+        assert!(!has_plaintext_secrets(&raw));
+        assert!(has_encrypted_secrets(&raw));
+
+        let mut reloaded = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
+        let doubao = reloaded
+            .resolve_doubao_provider()
+            .expect("should resolve saved Doubao provider");
+        assert_eq!(doubao.name, "doubao");
+        assert_eq!(doubao.provider_type, "doubao");
+        assert!(doubao.default);
+        assert_eq!(doubao.app_key, "new-doubao-app");
+        assert_eq!(doubao.access_key, "new-doubao-access");
+        assert_eq!(doubao.resource_id, "volc.bigasr.sauc.concurrent");
+
+        let whisper = reloaded
+            .asr_providers
+            .iter()
+            .find(|p| p.provider_type == "openai-whisper")
+            .expect("legacy openai-whisper entry must be preserved");
+        assert!(!whisper.default);
+        assert_eq!(whisper.api_key, "sk-legacy-whisper");
+
+        assert!(reloaded.voice.app_key.is_empty());
+        assert!(reloaded.voice.access_key.is_empty());
+        assert!(reloaded.voice.resource_id.is_empty());
+
+        // Updating Doubao credentials again mutates the existing entry in-place and defaults empty resource_id.
+        reloaded.set_doubao_credentials(
+            "updated-app".to_string(),
+            "updated-access".to_string(),
+            String::new(),
+        );
+        assert_eq!(reloaded.asr_providers.len(), 2);
+        let updated = reloaded.resolve_doubao_provider().unwrap();
+        assert_eq!(updated.app_key, "updated-app");
+        assert_eq!(updated.access_key, "updated-access");
+        assert_eq!(updated.resource_id, "volc.bigasr.sauc.duration");
+    }
+
+    #[test]
+    fn app_config_defaults_and_ignores_legacy_web_and_overlay_tables() {
+        let legacy_toml = r#"[voice]
+enabled = true
+push_to_talk = "F9"
+
+[web]
+enabled = true
+port = 8391
+
+[overlay]
+enabled = false
+position = "top-right"
+idle_visible = true
+scale = 1.5
+"#;
+        let cfg: Config = toml::from_str(legacy_toml).unwrap();
+        assert_eq!(cfg.app, AppConfig::default());
+        assert!(!cfg.app.autostart);
+        assert!(cfg.app.notify_on_error);
+        assert!(cfg.app.capsule_enabled);
+        assert_eq!(cfg.app.capsule_position, "bottom-center");
+
+        let explicit_toml = r#"[app]
+autostart = true
+notify_on_error = false
+capsule_enabled = false
+capsule_position = "top-center"
+"#;
+        let explicit: Config = toml::from_str(explicit_toml).unwrap();
+        assert!(explicit.app.autostart);
+        assert!(!explicit.app.notify_on_error);
+        assert!(!explicit.app.capsule_enabled);
+        assert_eq!(explicit.app.capsule_position, "top-center");
     }
 }

@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.silverkurali.Koe</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <name>Koe</name>
+  <summary>Native GNOME Wayland voice-to-text input powered by Doubao Streaming ASR</summary>
+  <summary xml:lang="zh_CN">Fedora GNOME Wayland 原生流式语音输入工具（豆包流式 ASR）</summary>
+  <description>
+    <p>
+      Koe is a lightweight, always-resident native GTK4 and Libadwaita voice-to-text
+      input tool built exclusively for Fedora Linux 44–45 on GNOME Wayland (GNOME 50/51).
+    </p>
+    <p>
+      Press or hold a global hotkey to capture speech over PipeWire, stream audio in
+      real time to ByteDance Volcengine Doubao Streaming ASR, preview live partial
+      transcripts in a non-focus-stealing GNOME Shell OSD capsule, and automatically
+      submit final text into the focused window via /dev/uinput.
+    </p>
+    <ul>
+      <li>Native GTK4 and Libadwaita desktop app with silent background startup</li>
+      <li>Bundled GNOME Shell 50/51 extension with OSD capsule and top bar indicator</li>
+      <li>Real-time Doubao Streaming ASR with hotwords support and encrypted local credentials</li>
+      <li>Searchable, exportable transcription history and built-in environment diagnostics</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">org.silverkurali.Koe.desktop</launchable>
+  <url type="homepage">https://github.com/SilverKurali/koe</url>
+  <url type="bugtracker">https://github.com/SilverKurali/koe/issues</url>
+  <developer id="org.silverkurali">
+    <name>SilverKurali</name>
+  </developer>
+  <provides>
+    <binary>koe</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <recommends>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </recommends>
+  <releases>
+    <release version="0.2.0" date="2026-12-29">
+      <description>
+        <p>
+          Initial Fedora Linux 44–45 GNOME 50/51 native GTK4/Libadwaita desktop release
+          with bundled GNOME Shell OSD capsule extension, Doubao Streaming ASR, and
+          official Fedora RPM packaging.
+        </p>
+      </description>
+    </release>
+  </releases>
+</component>

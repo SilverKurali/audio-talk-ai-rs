@@ -173,6 +173,7 @@ fn save_persisted_stats(path: &Path, stats: VoiceStats) {
 
 pub struct AppState {
     status_tx: watch::Sender<VoiceStatus>,
+    partial_text_tx: watch::Sender<String>,
     stats_tx: watch::Sender<VoiceStats>,
     config_tx: watch::Sender<Config>,
     log_tx: broadcast::Sender<String>,
@@ -185,12 +186,14 @@ impl AppState {
     pub fn new(initial_cfg: Config, stats_path: PathBuf) -> Arc<Self> {
         let initial_stats = load_persisted_stats(&stats_path);
         let (status_tx, _) = watch::channel(VoiceStatus::default());
+        let (partial_text_tx, _) = watch::channel(String::new());
         let (stats_tx, _) = watch::channel(initial_stats);
         let (config_tx, _) = watch::channel(initial_cfg);
         let (log_tx, _) = broadcast::channel(256);
         let (transcription_tx, _) = broadcast::channel(64);
         Arc::new(Self {
             status_tx,
+            partial_text_tx,
             stats_tx,
             config_tx,
             log_tx,
@@ -202,6 +205,18 @@ impl AppState {
 
     pub fn status_rx(&self) -> watch::Receiver<VoiceStatus> {
         self.status_tx.subscribe()
+    }
+
+    pub fn partial_text_rx(&self) -> watch::Receiver<String> {
+        self.partial_text_tx.subscribe()
+    }
+
+    pub fn current_partial_text(&self) -> String {
+        self.partial_text_tx.borrow().clone()
+    }
+
+    pub fn set_partial_text(&self, text: String) {
+        self.partial_text_tx.send_replace(text);
     }
 
     pub fn current_status(&self) -> VoiceStatus {
@@ -460,5 +475,23 @@ mod tests {
                 .and_then(|s| s.to_str()),
             Some("koe")
         );
+    }
+
+    #[test]
+    fn partial_text_updates_and_clears_without_subscribers() {
+        let dir = tempdir().unwrap();
+        let state = AppState::new(Config::default(), dir.path().join("stats.json"));
+
+        assert_eq!(state.current_partial_text(), "");
+        state.set_partial_text("正在说".to_string());
+        assert_eq!(state.current_partial_text(), "正在说");
+
+        state.set_partial_text(String::new());
+        assert_eq!(state.current_partial_text(), "");
+
+        let mut rx = state.partial_text_rx();
+        state.set_partial_text("实时预览".to_string());
+        assert!(rx.has_changed().unwrap());
+        assert_eq!(&*rx.borrow_and_update(), "实时预览");
     }
 }
