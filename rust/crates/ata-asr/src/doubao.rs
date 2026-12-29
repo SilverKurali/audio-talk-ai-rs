@@ -1,8 +1,12 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use ata_core::{AsrClient, AsrCommon, AsrError, AsrResult, FieldDef, FieldType, ProviderMeta};
+use ata_core::{
+    AsrClient, AsrCommon, AsrError, AsrResult, DEFAULT_DOUBAO_RESOURCE_ID, FieldDef, FieldType,
+    ProviderMeta,
+};
 use async_trait::async_trait;
 use flate2::read::GzDecoder;
 use futures_util::stream::SplitSink;
@@ -11,22 +15,93 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::{Mutex as AsyncMutex, broadcast};
 use tokio_tungstenite::tungstenite::Message;
-use tracing::{debug, info};
+use tracing::{debug, info, warn};
 
 use crate::util::{
-    BackgroundTask, CompletionLatch, WsStream, connect_ws_with_headers, random_uuid_v4,
+    BackgroundTask, CompletionLatch, WsStream, connect_ws_with_headers_meta, random_uuid_v4,
 };
 
 const DOUBAO_URL: &str = "wss://openspeech.bytedance.com/api/v3/sauc/bigmodel_async";
-const DEFAULT_RESOURCE_ID: &str = "volc.bigasr.sauc.duration";
+
+/// Official ByteDance Volcengine Doubao Streaming ASR resource presets (2.0 & 1.0).
+pub const DOUBAO_RESOURCE_PRESETS: &[(&str, &str)] = &[
+    ("volc.seedasr.sauc.duration", "豆包 2.0 小时版（推荐）"),
+    ("volc.seedasr.sauc.concurrent", "豆包 2.0 并发版"),
+    ("volc.bigasr.sauc.duration", "豆包 1.0 小时版"),
+    ("volc.bigasr.sauc.concurrent", "豆包 1.0 并发版"),
+];
 
 const HDR_VERSION: u8 = 0x10;
 const HDR_HEADER_SIZE: u8 = 0x01;
 const MSG_FULL_CLIENT_REQ: u8 = 0x10;
 const MSG_AUDIO_ONLY: u8 = 0x20;
+const MSG_TYPE_SERVER_RESP: u8 = 0x09;
+const MSG_TYPE_SERVER_ERROR: u8 = 0x0F;
 const HDR_JSON: u8 = 0x10;
 const HDR_RAW_AUDIO: u8 = 0x00;
 const COMPRESS_GZIP: u8 = 0x01;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DoubaoAuth {
+    /// New Volcengine console single API Key (`X-Api-Key`).
+    ApiKey(String),
+    /// Classic Volcengine console pair: APP ID (`X-Api-App-Key`) + Access Token (`X-Api-Access-Key`).
+    AppKeyPair { app_key: String, access_key: String },
+}
+
+impl DoubaoAuth {
+    pub fn resolve(app_key: &str, access_key: &str, api_key: &str) -> Result<Self, AsrError> {
+        let api_key = api_key.trim();
+        if !api_key.is_empty() {
+            return Ok(Self::ApiKey(api_key.to_string()));
+        }
+        let app_key = app_key.trim();
+        let access_key = access_key.trim();
+        if !app_key.is_empty() && !access_key.is_empty() {
+            return Ok(Self::AppKeyPair {
+                app_key: app_key.to_string(),
+                access_key: access_key.to_string(),
+            });
+        }
+        Err(AsrError::Config(
+            "doubao: 请填写火山 APP ID + Access Token（不是 Secret Key），或新版单密钥 API Key"
+                .to_string(),
+        ))
+    }
+
+    pub fn mode_label(&self) -> &'static str {
+        match self {
+            Self::ApiKey(_) => "X-Api-Key",
+            Self::AppKeyPair { .. } => "APP ID + Access Token",
+        }
+    }
+}
+
+pub fn build_doubao_headers<'a>(
+    auth: &'a DoubaoAuth,
+    resource_id: &'a str,
+    req_id: &'a str,
+    conn_id: &'a str,
+) -> Vec<(&'static str, &'a str)> {
+    let mut headers = Vec::with_capacity(6);
+    match auth {
+        DoubaoAuth::ApiKey(key) => {
+            headers.push(("X-Api-Key", key.as_str()));
+        }
+        DoubaoAuth::AppKeyPair {
+            app_key,
+            access_key,
+        } => {
+            headers.push(("X-Api-App-Key", app_key.as_str()));
+            headers.push(("X-Api-Access-Key", access_key.as_str()));
+        }
+    }
+    headers.push(("X-Api-Resource-Id", resource_id));
+    headers.push(("X-Api-Request-Id", req_id));
+    headers.push(("X-Api-Connect-Id", conn_id));
+    headers.push(("X-Api-Sequence", "-1"));
+    headers
+}
 
 pub fn meta() -> ProviderMeta {
     ProviderMeta {
@@ -34,8 +109,8 @@ pub fn meta() -> ProviderMeta {
         fields: vec![
             FieldDef {
                 key: "app_key".to_string(),
-                label: "App Key".to_string(),
-                help: "火山 App ID".to_string(),
+                label: "App Key（火山 APP ID）".to_string(),
+                help: "火山控制台的 APP ID".to_string(),
                 field_type: FieldType::Secret,
                 default: String::new(),
                 options: Vec::new(),
@@ -44,8 +119,18 @@ pub fn meta() -> ProviderMeta {
             },
             FieldDef {
                 key: "access_key".to_string(),
-                label: "Access Key".to_string(),
-                help: "火山 Access Token".to_string(),
+                label: "Access Key（火山 Access Token）".to_string(),
+                help: "火山控制台的 Access Token（不是 Secret Key）".to_string(),
+                field_type: FieldType::Secret,
+                default: String::new(),
+                options: Vec::new(),
+                labels: Vec::new(),
+                secret: true,
+            },
+            FieldDef {
+                key: "api_key".to_string(),
+                label: "API Key（新版单密钥 X-Api-Key，可选）".to_string(),
+                help: "新版控制台单个 API Key；填写后无需填写 APP ID 与 Access Token".to_string(),
                 field_type: FieldType::Secret,
                 default: String::new(),
                 options: Vec::new(),
@@ -55,9 +140,9 @@ pub fn meta() -> ProviderMeta {
             FieldDef {
                 key: "resource_id".to_string(),
                 label: "Resource ID".to_string(),
-                help: "火山资源 ID".to_string(),
+                help: "火山资源 ID（2.0 小时版默认 volc.seedasr.sauc.duration）".to_string(),
                 field_type: FieldType::Text,
-                default: DEFAULT_RESOURCE_ID.to_string(),
+                default: DEFAULT_DOUBAO_RESOURCE_ID.to_string(),
                 options: Vec::new(),
                 labels: Vec::new(),
                 secret: false,
@@ -109,7 +194,12 @@ pub fn encode_full_client_request(common: &AsrCommon) -> Vec<u8> {
     });
     let json_bytes = serde_json::to_vec(&payload).unwrap_or_default();
     let mut frame = Vec::with_capacity(8 + json_bytes.len());
-    frame.extend_from_slice(&[HDR_VERSION | HDR_HEADER_SIZE, MSG_FULL_CLIENT_REQ, HDR_JSON, 0x00]);
+    frame.extend_from_slice(&[
+        HDR_VERSION | HDR_HEADER_SIZE,
+        MSG_FULL_CLIENT_REQ,
+        HDR_JSON,
+        0x00,
+    ]);
     frame.extend_from_slice(&(json_bytes.len() as u32).to_be_bytes());
     frame.extend_from_slice(&json_bytes);
     frame
@@ -141,7 +231,29 @@ struct ServerResult {
     text: String,
 }
 
-pub fn parse_server_response(data: &[u8]) -> Option<(String, bool)> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerFrame {
+    /// Non-empty recognition transcript frame (`is_final` reflects SAUC v3 final-packet flags).
+    Result { text: String, is_final: bool },
+    /// Final stream packet (`flags == 0x02 | 0x03`) whose transcript is empty (e.g. silence).
+    EmptyFinal,
+    /// Protocol error frame from server (`msg_type == 0x0F`).
+    ServerError { code: u32, message: String },
+}
+
+fn decompress_payload(raw: &[u8], compression: u8) -> Option<Vec<u8>> {
+    if compression == COMPRESS_GZIP {
+        let mut decoder = GzDecoder::new(raw);
+        let mut buf = Vec::new();
+        decoder.read_to_end(&mut buf).ok()?;
+        Some(buf)
+    } else {
+        Some(raw.to_vec())
+    }
+}
+
+/// Parses a Volcengine SAUC v3 binary server frame (`0x09` full response or `0x0F` server error).
+pub fn parse_server_frame(data: &[u8]) -> Option<ServerFrame> {
     if data.len() < 8 {
         return None;
     }
@@ -151,10 +263,48 @@ pub fn parse_server_response(data: &[u8]) -> Option<(String, bool)> {
     }
     let flags = data[1] & 0x0F;
     let msg_type = (data[1] >> 4) & 0x0F;
-    if msg_type != 0x09 {
+    let compression = data[2] & 0x0F;
+
+    if msg_type == MSG_TYPE_SERVER_ERROR {
+        // Error frame: Header | Error code (4B BE) | Message size (4B BE) | UTF-8 / JSON message
+        let err_offset = header_size;
+        let size_offset = err_offset + 4;
+        let payload_offset = size_offset + 4;
+        if data.len() < payload_offset {
+            return None;
+        }
+        let code = u32::from_be_bytes(data[err_offset..size_offset].try_into().ok()?);
+        let payload_size =
+            u32::from_be_bytes(data[size_offset..payload_offset].try_into().ok()?) as usize;
+        let payload_end = payload_offset.checked_add(payload_size)?;
+        if data.len() < payload_end {
+            return None;
+        }
+        let decoded = decompress_payload(&data[payload_offset..payload_end], compression)?;
+        let raw_msg = String::from_utf8_lossy(&decoded).trim().to_string();
+        let message = serde_json::from_str::<serde_json::Value>(&raw_msg)
+            .ok()
+            .and_then(|v| {
+                v.get("message")
+                    .or_else(|| v.get("error"))
+                    .or_else(|| v.get("msg"))
+                    .and_then(|s| s.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_else(|| {
+                if raw_msg.is_empty() {
+                    format!("server error code {code}")
+                } else {
+                    raw_msg
+                }
+            });
+        return Some(ServerFrame::ServerError { code, message });
+    }
+
+    if msg_type != MSG_TYPE_SERVER_RESP {
         return None;
     }
-    let compression = data[2] & 0x0F;
 
     // 4-byte sequence number precedes 4-byte payload size when flags has bit 0 or bit 1 set.
     let size_offset = if flags & 0x03 != 0 {
@@ -166,33 +316,127 @@ pub fn parse_server_response(data: &[u8]) -> Option<(String, bool)> {
     if data.len() < payload_offset {
         return None;
     }
-    let payload_size = u32::from_be_bytes(data[size_offset..payload_offset].try_into().ok()?) as usize;
+    let payload_size =
+        u32::from_be_bytes(data[size_offset..payload_offset].try_into().ok()?) as usize;
     let payload_end = payload_offset.checked_add(payload_size)?;
     if data.len() < payload_end {
         return None;
     }
-    let raw_payload = &data[payload_offset..payload_end];
+    let decoded = decompress_payload(&data[payload_offset..payload_end], compression)?;
+    let parsed: ServerResp = serde_json::from_slice(&decoded).ok()?;
 
-    let decoded_bytes: Vec<u8>;
-    let json_slice = if compression == COMPRESS_GZIP {
-        let mut decoder = GzDecoder::new(raw_payload);
-        let mut buf = Vec::new();
-        decoder.read_to_end(&mut buf).ok()?;
-        decoded_bytes = buf;
-        &decoded_bytes
-    } else {
-        raw_payload
-    };
-
-    let parsed: ServerResp = serde_json::from_slice(json_slice).ok()?;
     // Volcengine SAUC v3 marks the stream's final packet via header flags 0x02 or 0x03.
     // Mid-recording utterances can have `definite: true` after pauses while the user is
     // still speaking, so `definite` must not terminate `wait_final()`.
     let is_final = flags == 0x02 || flags == 0x03;
     if parsed.result.text.is_empty() {
-        return None;
+        return if is_final {
+            Some(ServerFrame::EmptyFinal)
+        } else {
+            None
+        };
     }
-    Some((parsed.result.text, is_final))
+    Some(ServerFrame::Result {
+        text: parsed.result.text,
+        is_final,
+    })
+}
+
+pub fn parse_server_response(data: &[u8]) -> Option<(String, bool)> {
+    match parse_server_frame(data)? {
+        ServerFrame::Result { text, is_final } => Some((text, is_final)),
+        ServerFrame::EmptyFinal | ServerFrame::ServerError { .. } => None,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DoubaoTestReport {
+    pub latency_ms: u64,
+    pub log_id: Option<String>,
+    pub auth_mode: &'static str,
+    pub resource_id: String,
+}
+
+/// Tests live connectivity, credentials, and Resource ID against Volcengine Doubao Streaming ASR
+/// by performing a WebSocket handshake, sending an init request + 200ms silent PCM + final packet,
+/// and checking for any immediate server error frame (`0x0F`).
+pub async fn test_doubao_connection(
+    app_key: &str,
+    access_key: &str,
+    api_key: &str,
+    resource_id: &str,
+) -> Result<DoubaoTestReport, AsrError> {
+    let auth = DoubaoAuth::resolve(app_key, access_key, api_key)?;
+    let resource_id = if resource_id.trim().is_empty() {
+        DEFAULT_DOUBAO_RESOURCE_ID.to_string()
+    } else {
+        resource_id.trim().to_string()
+    };
+
+    let req_id = random_uuid_v4();
+    let conn_id = random_uuid_v4();
+    let headers = build_doubao_headers(&auth, &resource_id, &req_id, &conn_id);
+
+    let started = Instant::now();
+    let (ws, log_id) = connect_ws_with_headers_meta(DOUBAO_URL, &headers).await?;
+    let latency_ms = started.elapsed().as_millis() as u64;
+
+    let (mut sink, mut stream) = ws.split();
+    let init_frame = encode_full_client_request(&AsrCommon::default());
+    sink.send(Message::Binary(init_frame.into()))
+        .await
+        .map_err(|e| AsrError::Network(format!("doubao send init: {e}")))?;
+
+    // Send 200ms silent 16kHz mono PCM + final marker so server completes one full roundtrip.
+    let silence = vec![0u8; 6400];
+    let audio_frame = encode_audio_frame(&silence, false);
+    let final_frame = encode_audio_frame(&[], true);
+    sink.send(Message::Binary(audio_frame.into()))
+        .await
+        .map_err(|e| AsrError::Network(format!("doubao send probe audio: {e}")))?;
+    sink.send(Message::Binary(final_frame.into()))
+        .await
+        .map_err(|e| AsrError::Network(format!("doubao send final frame: {e}")))?;
+
+    let probe_res = tokio::time::timeout(Duration::from_secs(4), async {
+        while let Some(msg_res) = stream.next().await {
+            let msg = match msg_res {
+                Ok(m) => m,
+                Err(err) => return Err(AsrError::Network(format!("doubao probe read: {err}"))),
+            };
+            match msg {
+                Message::Binary(data) => match parse_server_frame(&data) {
+                    Some(ServerFrame::ServerError { code, message }) => {
+                        return Err(AsrError::Protocol(format!(
+                            "豆包服务端返回错误 ({code}): {message}"
+                        )));
+                    }
+                    Some(ServerFrame::EmptyFinal)
+                    | Some(ServerFrame::Result { is_final: true, .. }) => {
+                        return Ok(());
+                    }
+                    _ => {}
+                },
+                Message::Close(_) => return Ok(()),
+                _ => {}
+            }
+        }
+        Ok(())
+    })
+    .await;
+
+    let _ = sink.send(Message::Close(None)).await;
+    let _ = sink.close().await;
+
+    match probe_res {
+        Ok(Ok(())) | Err(_) => Ok(DoubaoTestReport {
+            latency_ms,
+            log_id,
+            auth_mode: auth.mode_label(),
+            resource_id,
+        }),
+        Ok(Err(err)) => Err(err),
+    }
 }
 
 pub fn create(
@@ -201,22 +445,18 @@ pub fn create(
 ) -> Result<Arc<dyn AsrClient>, AsrError> {
     let app_key = cfg.get("app_key").cloned().unwrap_or_default();
     let access_key = cfg.get("access_key").cloned().unwrap_or_default();
-    if app_key.trim().is_empty() || access_key.trim().is_empty() {
-        return Err(AsrError::Config(
-            "doubao: app_key and access_key are required".to_string(),
-        ));
-    }
+    let api_key = cfg.get("api_key").cloned().unwrap_or_default();
+    let auth = DoubaoAuth::resolve(&app_key, &access_key, &api_key)?;
     let resource_id = cfg
         .get("resource_id")
         .filter(|s| !s.trim().is_empty())
-        .cloned()
-        .unwrap_or_else(|| DEFAULT_RESOURCE_ID.to_string());
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| DEFAULT_DOUBAO_RESOURCE_ID.to_string());
 
     let (results_tx, _) = broadcast::channel(64);
     Ok(Arc::new(DoubaoClient {
         common,
-        app_key,
-        access_key,
+        auth,
         resource_id,
         sink: AsyncMutex::new(None),
         last_text: Arc::new(Mutex::new(String::new())),
@@ -228,8 +468,7 @@ pub fn create(
 
 struct DoubaoClient {
     common: AsrCommon,
-    app_key: String,
-    access_key: String,
+    auth: DoubaoAuth,
     resource_id: String,
     sink: AsyncMutex<Option<SplitSink<WsStream, Message>>>,
     last_text: Arc<Mutex<String>>,
@@ -241,21 +480,19 @@ struct DoubaoClient {
 #[async_trait]
 impl AsrClient for DoubaoClient {
     async fn connect(&self) -> Result<(), AsrError> {
-        info!(url = DOUBAO_URL, "connecting to Doubao SAUC ASR");
+        info!(
+            url = DOUBAO_URL,
+            auth_mode = self.auth.mode_label(),
+            resource_id = %self.resource_id,
+            "connecting to Doubao SAUC ASR"
+        );
         let req_id = random_uuid_v4();
         let conn_id = random_uuid_v4();
-        let ws = connect_ws_with_headers(
-            DOUBAO_URL,
-            &[
-                ("X-Api-App-Key", &self.app_key),
-                ("X-Api-Access-Key", &self.access_key),
-                ("X-Api-Resource-Id", &self.resource_id),
-                ("X-Api-Request-Id", &req_id),
-                ("X-Api-Connect-Id", &conn_id),
-                ("X-Api-Sequence", "-1"),
-            ],
-        )
-        .await?;
+        let headers = build_doubao_headers(&self.auth, &self.resource_id, &req_id, &conn_id);
+        let (ws, log_id) = connect_ws_with_headers_meta(DOUBAO_URL, &headers).await?;
+        if let Some(lid) = log_id {
+            info!(log_id = %lid, "connected to Doubao SAUC ASR");
+        }
 
         let (mut sink, mut stream) = ws.split();
         let init_frame = encode_full_client_request(&self.common);
@@ -279,8 +516,8 @@ impl AsrClient for DoubaoClient {
                     }
                 };
                 match msg {
-                    Message::Binary(data) => {
-                        if let Some((text, is_final)) = parse_server_response(&data) {
+                    Message::Binary(data) => match parse_server_frame(&data) {
+                        Some(ServerFrame::Result { text, is_final }) => {
                             *last_text.lock().unwrap() = text.clone();
                             let _ = results_tx.send(AsrResult {
                                 text,
@@ -291,7 +528,22 @@ impl AsrClient for DoubaoClient {
                                 latch.mark_done();
                             }
                         }
-                    }
+                        Some(ServerFrame::EmptyFinal) => {
+                            debug!("doubao received empty final packet; completing wait_final");
+                            latch.mark_done();
+                        }
+                        Some(ServerFrame::ServerError { code, message }) => {
+                            warn!(code, %message, "doubao server protocol error frame");
+                            let _ = results_tx.send(AsrResult {
+                                text: String::new(),
+                                is_final: true,
+                                error: Some(format!("豆包服务端错误 ({code}): {message}")),
+                            });
+                            latch.mark_done();
+                            break;
+                        }
+                        None => {}
+                    },
                     Message::Close(_) => break,
                     _ => {}
                 }
@@ -347,6 +599,37 @@ mod tests {
     use flate2::write::GzEncoder;
 
     use super::*;
+
+    #[test]
+    fn doubao_auth_resolves_api_key_and_app_key_pair_headers() {
+        let pair = DoubaoAuth::resolve("1234567890", "tok-123", "").unwrap();
+        assert_eq!(pair.mode_label(), "APP ID + Access Token");
+        let pair_headers = build_doubao_headers(&pair, "volc.seedasr.sauc.duration", "req", "conn");
+        assert!(pair_headers.contains(&("X-Api-App-Key", "1234567890")));
+        assert!(pair_headers.contains(&("X-Api-Access-Key", "tok-123")));
+        assert!(pair_headers.contains(&("X-Api-Resource-Id", "volc.seedasr.sauc.duration")));
+        assert!(!pair_headers.iter().any(|(k, _)| *k == "X-Api-Key"));
+
+        // New console single X-Api-Key takes priority when supplied.
+        let single = DoubaoAuth::resolve("", "", "vk-api-key-999").unwrap();
+        assert_eq!(single.mode_label(), "X-Api-Key");
+        let single_headers =
+            build_doubao_headers(&single, "volc.seedasr.sauc.duration", "req", "conn");
+        assert!(single_headers.contains(&("X-Api-Key", "vk-api-key-999")));
+        assert!(single_headers.contains(&("X-Api-Resource-Id", "volc.seedasr.sauc.duration")));
+        assert!(!single_headers.iter().any(|(k, _)| *k == "X-Api-App-Key"));
+        assert!(!single_headers.iter().any(|(k, _)| *k == "X-Api-Access-Key"));
+
+        // Missing credentials fail cleanly with Config error.
+        assert!(matches!(
+            DoubaoAuth::resolve("", "", ""),
+            Err(AsrError::Config(_))
+        ));
+        assert!(matches!(
+            DoubaoAuth::resolve("1234567890", "", ""),
+            Err(AsrError::Config(_))
+        ));
+    }
 
     #[test]
     fn doubao_binary_frame_encode_and_parse_response() {
@@ -409,6 +692,39 @@ mod tests {
     }
 
     #[test]
+    fn doubao_parse_server_frame_handles_empty_final_and_0x0f_error_frames() {
+        // Real Seed ASR 2.0 silence final response: flags == 0x03, empty text.
+        let empty_final_json =
+            r#"{"audio_info":{"duration":200},"result":{"additions":{"log_id":"abc"}}}"#.as_bytes();
+        let mut empty_final_frame = vec![0x11, 0x93, 0x10, 0x00, 0, 0, 0, 2];
+        empty_final_frame.extend_from_slice(&(empty_final_json.len() as u32).to_be_bytes());
+        empty_final_frame.extend_from_slice(empty_final_json);
+        assert_eq!(
+            parse_server_frame(&empty_final_frame),
+            Some(ServerFrame::EmptyFinal)
+        );
+        // Non-final empty packet returns None.
+        let mut empty_mid_frame = vec![0x11, 0x90, 0x10, 0x00];
+        empty_mid_frame.extend_from_slice(&(empty_final_json.len() as u32).to_be_bytes());
+        empty_mid_frame.extend_from_slice(empty_final_json);
+        assert_eq!(parse_server_frame(&empty_mid_frame), None);
+
+        // Server binary error frame (msg_type == 0x0F): 4B code + 4B size + JSON payload.
+        let err_json = br#"{"message":"invalid resource id"}"#;
+        let mut err_frame = vec![0x11, 0xF0, 0x10, 0x00];
+        err_frame.extend_from_slice(&45000001u32.to_be_bytes());
+        err_frame.extend_from_slice(&(err_json.len() as u32).to_be_bytes());
+        err_frame.extend_from_slice(err_json);
+        assert_eq!(
+            parse_server_frame(&err_frame),
+            Some(ServerFrame::ServerError {
+                code: 45000001,
+                message: "invalid resource id".to_string(),
+            })
+        );
+    }
+
+    #[test]
     fn doubao_parse_server_response_handles_flags_without_sequence() {
         // flags == 0x00 => no 4-byte sequence number before payload size
         let json_body =
@@ -423,13 +739,18 @@ mod tests {
         );
 
         // Truncated header / payload must safely return None
-        assert_eq!(parse_server_response(&[0x11, 0x90, 0x10, 0x00, 0, 0, 0, 5]), None);
+        assert_eq!(
+            parse_server_response(&[0x11, 0x90, 0x10, 0x00, 0, 0, 0, 5]),
+            None
+        );
     }
 
     #[test]
     fn doubao_mid_recording_definite_utterance_does_not_mark_stream_final() {
         // flags == 0x01 (non-final mid-stream packet) with utterances[0].definite == true
-        let mid_definite_json = r#"{"result":{"text":"第一句结束了。","utterances":[{"text":"第一句结束了。","definite":true}]}}"#.as_bytes();
+        let mid_definite_json =
+            r#"{"result":{"text":"第一句结束了。","utterances":[{"text":"第一句结束了。","definite":true}]}}"#
+                .as_bytes();
         let mut mid_frame = vec![0x11, 0x91, 0x10, 0x00, 0, 0, 0, 1];
         mid_frame.extend_from_slice(&(mid_definite_json.len() as u32).to_be_bytes());
         mid_frame.extend_from_slice(mid_definite_json);
@@ -439,7 +760,7 @@ mod tests {
             "mid-stream definite utterance must not prematurely mark stream final"
         );
 
-        // flags == 0x02 (final packet without sequence number? bit 1 set => has sequence)
+        // flags == 0x02 (final packet)
         let final_json = r#"{"result":{"text":"第一句结束了。第二句。"}}"#.as_bytes();
         let mut final_frame = vec![0x11, 0x92, 0x10, 0x00, 0, 0, 0, 2];
         final_frame.extend_from_slice(&(final_json.len() as u32).to_be_bytes());

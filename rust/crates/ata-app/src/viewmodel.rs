@@ -1,12 +1,27 @@
 use std::collections::HashSet;
 
+use ata_asr::doubao::DOUBAO_RESOURCE_PRESETS;
 use ata_core::{
-    Combo, Config, HistoryEntry, KeyCode, Modifier, parse_hotkey, validate_voice_hotkey,
+    Combo, Config, DEFAULT_DOUBAO_RESOURCE_ID, HistoryEntry, KeyCode, Modifier, parse_hotkey,
+    validate_voice_hotkey,
 };
 use ata_wayland::{DoctorReport, GnomeExtensionStatus, Severity};
 use chrono::SecondsFormat;
 
-const DEFAULT_DOUBAO_RESOURCE_ID: &str = "volc.bigasr.sauc.duration";
+/// Returns the preset dropdown index matching `resource_id`, or `DOUBAO_RESOURCE_PRESETS.len()`
+/// ("自定义 Resource ID") when the value does not match any built-in preset.
+pub fn doubao_resource_preset_index(resource_id: &str) -> u32 {
+    let trimmed = resource_id.trim();
+    let effective = if trimmed.is_empty() {
+        DEFAULT_DOUBAO_RESOURCE_ID
+    } else {
+        trimmed
+    };
+    DOUBAO_RESOURCE_PRESETS
+        .iter()
+        .position(|(id, _)| *id == effective)
+        .unwrap_or(DOUBAO_RESOURCE_PRESETS.len()) as u32
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceDoubaoForm {
@@ -24,23 +39,26 @@ pub struct VoiceDoubaoForm {
     pub notify_on_error: bool,
     pub app_key: String,
     pub access_key: String,
+    pub api_key: String,
     pub resource_id: String,
 }
 
 impl VoiceDoubaoForm {
     pub fn from_config(cfg: &Config) -> Self {
         let doubao = cfg.resolve_doubao_provider();
-        let (app_key, access_key, resource_id) = match doubao {
+        let (app_key, access_key, api_key, resource_id) = match doubao {
             Some(p) => (
                 p.app_key,
                 p.access_key,
-                if p.resource_id.is_empty() {
+                p.api_key,
+                if p.resource_id.trim().is_empty() {
                     DEFAULT_DOUBAO_RESOURCE_ID.to_string()
                 } else {
                     p.resource_id
                 },
             ),
             None => (
+                String::new(),
                 String::new(),
                 String::new(),
                 DEFAULT_DOUBAO_RESOURCE_ID.to_string(),
@@ -70,6 +88,7 @@ impl VoiceDoubaoForm {
             notify_on_error: cfg.app.notify_on_error,
             app_key,
             access_key,
+            api_key,
             resource_id,
         }
     }
@@ -376,9 +395,10 @@ pub fn apply_voice_and_doubao_form(cfg: &Config, form: VoiceDoubaoForm) -> Resul
     next.app.autostart = form.autostart;
     next.app.notify_on_error = form.notify_on_error;
 
-    next.set_doubao_credentials(
+    next.set_doubao_auth(
         form.app_key.trim().to_string(),
         form.access_key.trim().to_string(),
+        form.api_key.trim().to_string(),
         form.resource_id.trim().to_string(),
     );
 
@@ -572,6 +592,7 @@ mod tests {
             notify_on_error: true,
             app_key: "new-app".to_string(),
             access_key: "new-access".to_string(),
+            api_key: String::new(),
             resource_id: String::new(),
         };
         assert!(apply_voice_and_doubao_form(&cfg, bad_form.clone()).is_err());
@@ -594,7 +615,8 @@ mod tests {
         assert!(doubao.default);
         assert_eq!(doubao.app_key, "new-app");
         assert_eq!(doubao.access_key, "new-access");
-        assert_eq!(doubao.resource_id, "volc.bigasr.sauc.duration");
+        assert!(doubao.api_key.is_empty());
+        assert_eq!(doubao.resource_id, DEFAULT_DOUBAO_RESOURCE_ID);
 
         let preserved = next
             .asr_providers
@@ -605,12 +627,42 @@ mod tests {
         assert_eq!(preserved.api_key, "sk-keep-me");
 
         // Round-trip via VoiceDoubaoForm::from_config
-        let roundtrip_form = VoiceDoubaoForm::from_config(&next);
+        let mut roundtrip_form = VoiceDoubaoForm::from_config(&next);
         assert_eq!(roundtrip_form.push_to_talk, "Alt+F8");
         assert_eq!(roundtrip_form.app_key, "new-app");
         assert_eq!(roundtrip_form.access_key, "new-access");
-        assert_eq!(roundtrip_form.resource_id, "volc.bigasr.sauc.duration");
+        assert!(roundtrip_form.api_key.is_empty());
+        assert_eq!(roundtrip_form.resource_id, DEFAULT_DOUBAO_RESOURCE_ID);
         assert_eq!(roundtrip_form.hotwords_csv, "Koe, PipeWire, Wayland");
+
+        // New-console single X-Api-Key round-trip & preset dropdown index lookup.
+        roundtrip_form.app_key.clear();
+        roundtrip_form.access_key.clear();
+        roundtrip_form.api_key = "vk-single-api-key".to_string();
+        roundtrip_form.resource_id = "volc.bigasr.sauc.duration".to_string();
+        let next_api_key = apply_voice_and_doubao_form(&next, roundtrip_form).unwrap();
+        let form_api_key = VoiceDoubaoForm::from_config(&next_api_key);
+        assert_eq!(form_api_key.api_key, "vk-single-api-key");
+        assert_eq!(form_api_key.resource_id, "volc.bigasr.sauc.duration");
+
+        assert_eq!(doubao_resource_preset_index(""), 0);
+        assert_eq!(
+            doubao_resource_preset_index("volc.seedasr.sauc.duration"),
+            0
+        );
+        assert_eq!(
+            doubao_resource_preset_index("volc.seedasr.sauc.concurrent"),
+            1
+        );
+        assert_eq!(doubao_resource_preset_index("volc.bigasr.sauc.duration"), 2);
+        assert_eq!(
+            doubao_resource_preset_index("volc.bigasr.sauc.concurrent"),
+            3
+        );
+        assert_eq!(
+            doubao_resource_preset_index("volc.custom.sauc.exp"),
+            DOUBAO_RESOURCE_PRESETS.len() as u32
+        );
     }
 
     #[test]

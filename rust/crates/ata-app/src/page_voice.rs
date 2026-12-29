@@ -4,6 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use ata_asr::doubao::{DOUBAO_RESOURCE_PRESETS, test_doubao_connection};
 use ata_core::{
     AppState, AudioRecorderFactory, Config, VoiceState, VoiceStats, VoiceStatus, parse_hotkey,
     validate_voice_hotkey,
@@ -17,6 +18,7 @@ use tokio::sync::mpsc;
 use crate::BackendCommand;
 use crate::viewmodel::{
     GdkCaptureOutcome, VoiceDoubaoForm, apply_voice_and_doubao_form, capture_gdk_hotkey,
+    doubao_resource_preset_index,
 };
 use crate::window::persist_config_mutation_serialized;
 
@@ -52,7 +54,11 @@ pub(crate) struct VoicePage {
 
     app_key_row: adw::PasswordEntryRow,
     access_key_row: adw::PasswordEntryRow,
+    api_key_row: adw::PasswordEntryRow,
+    resource_preset_row: adw::ComboRow,
     resource_id_row: adw::EntryRow,
+    test_btn: gtk4::Button,
+    test_status_label: gtk4::Label,
 
     suppress_signals: Rc<Cell<bool>>,
     countdown_deadline: Rc<Cell<Option<(Instant, &'static str)>>>,
@@ -317,27 +323,67 @@ impl VoicePage {
         // ── Doubao Streaming ASR PreferencesGroup ────────────────────────
         let doubao_group = adw::PreferencesGroup::builder()
             .title("豆包流式 ASR")
-            .description("字节火山引擎 BigModel 流式语音识别，保存时自动 AES-256-GCM 加密")
+            .description("火山引擎豆包语音识别（默认 2.0 小时版）。填写 APP ID + Access Token（勿填 Secret Key），或新版单密钥 API Key；保存时自动 AES-256-GCM 加密")
             .build();
 
-        let app_key_row = adw::PasswordEntryRow::builder().title("App Key").build();
-        let access_key_row = adw::PasswordEntryRow::builder().title("Access Key").build();
-        let resource_id_row = adw::EntryRow::builder().title("Resource ID").build();
+        let app_key_row = adw::PasswordEntryRow::builder()
+            .title("App Key（火山 APP ID）")
+            .build();
+        let access_key_row = adw::PasswordEntryRow::builder()
+            .title("Access Key（火山 Access Token，勿填 Secret Key）")
+            .build();
+        let api_key_row = adw::PasswordEntryRow::builder()
+            .title("API Key（新版控制台单密钥 X-Api-Key，可选；填此项可留空上方两项）")
+            .build();
+
+        let mut preset_labels: Vec<String> = DOUBAO_RESOURCE_PRESETS
+            .iter()
+            .map(|(id, label)| format!("{label} — {id}"))
+            .collect();
+        preset_labels.push("自定义 Resource ID".to_string());
+        let preset_refs: Vec<&str> = preset_labels.iter().map(String::as_str).collect();
+        let resource_preset_row = adw::ComboRow::builder()
+            .title("服务版本预设")
+            .subtitle("按火山控制台开通的服务选择 2.0 或 1.0，选择后自动填入 Resource ID")
+            .model(&gtk4::StringList::new(&preset_refs))
+            .build();
+
+        let resource_id_row = adw::EntryRow::builder()
+            .title("Resource ID（默认 2.0 小时版 volc.seedasr.sauc.duration）")
+            .build();
 
         doubao_group.add(&app_key_row);
         doubao_group.add(&access_key_row);
+        doubao_group.add(&api_key_row);
+        doubao_group.add(&resource_preset_row);
         doubao_group.add(&resource_id_row);
         content.append(&doubao_group);
+
+        let test_status_label = gtk4::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .selectable(true)
+            .visible(false)
+            .margin_start(6)
+            .margin_end(6)
+            .css_classes(["caption", "dim-label"])
+            .build();
+        content.append(&test_status_label);
 
         let save_row = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .halign(gtk4::Align::End)
             .spacing(10)
             .build();
+        let test_btn = gtk4::Button::builder()
+            .label("测试连接")
+            .css_classes(["pill"])
+            .build();
         let save_btn = gtk4::Button::builder()
             .label("保存配置")
             .css_classes(["suggested-action", "pill"])
             .build();
+        save_row.append(&test_btn);
         save_row.append(&save_btn);
         content.append(&save_row);
 
@@ -382,7 +428,11 @@ impl VoicePage {
             hotwords_row,
             app_key_row,
             access_key_row,
+            api_key_row,
+            resource_preset_row,
             resource_id_row,
+            test_btn,
+            test_status_label,
             suppress_signals: Rc::new(Cell::new(false)),
             countdown_deadline: Rc::new(Cell::new(None)),
             countdown_source: Rc::new(RefCell::new(None)),
@@ -407,6 +457,45 @@ impl VoicePage {
             let p = page.clone();
             save_btn.connect_clicked(move |_| {
                 p.persist_form(true);
+            });
+        }
+
+        // Connection test button click handler (tests current form inputs live without requiring save).
+        {
+            let p = page.clone();
+            page.test_btn.connect_clicked(move |_| {
+                p.run_connection_test();
+            });
+        }
+
+        // Doubao Resource ID preset selector <-> text row synchronization.
+        {
+            let p = page.clone();
+            page.resource_preset_row
+                .connect_selected_notify(move |combo| {
+                    if p.suppress_signals.get() {
+                        return;
+                    }
+                    let idx = combo.selected() as usize;
+                    if let Some((preset_id, _)) = DOUBAO_RESOURCE_PRESETS.get(idx) {
+                        p.suppress_signals.set(true);
+                        p.resource_id_row.set_text(preset_id);
+                        p.suppress_signals.set(false);
+                    }
+                });
+        }
+        {
+            let p = page.clone();
+            page.resource_id_row.connect_changed(move |entry| {
+                if p.suppress_signals.get() {
+                    return;
+                }
+                let matched = doubao_resource_preset_index(&entry.text());
+                if p.resource_preset_row.selected() != matched {
+                    p.suppress_signals.set(true);
+                    p.resource_preset_row.set_selected(matched);
+                    p.suppress_signals.set(false);
+                }
             });
         }
 
@@ -587,7 +676,10 @@ impl VoicePage {
 
         self.app_key_row.set_text(&form.app_key);
         self.access_key_row.set_text(&form.access_key);
+        self.api_key_row.set_text(&form.api_key);
         self.resource_id_row.set_text(&form.resource_id);
+        self.resource_preset_row
+            .set_selected(doubao_resource_preset_index(&form.resource_id));
 
         self.suppress_signals.set(false);
     }
@@ -629,8 +721,71 @@ impl VoicePage {
             notify_on_error: self.notify_error_row.is_active(),
             app_key: self.app_key_row.text().to_string(),
             access_key: self.access_key_row.text().to_string(),
+            api_key: self.api_key_row.text().to_string(),
             resource_id: self.resource_id_row.text().to_string(),
         }
+    }
+
+    fn run_connection_test(&self) {
+        let app_key = self.app_key_row.text().to_string();
+        let access_key = self.access_key_row.text().to_string();
+        let api_key = self.api_key_row.text().to_string();
+        let resource_id = self.resource_id_row.text().to_string();
+
+        self.test_btn.set_sensitive(false);
+        self.test_btn.set_label("测试中…");
+        self.test_status_label.remove_css_class("success");
+        self.test_status_label.remove_css_class("error");
+        self.test_status_label.add_css_class("dim-label");
+        self.test_status_label
+            .set_text("正在连接火山引擎豆包流式 ASR 并校验凭据与 Resource ID…");
+        self.test_status_label.set_visible(true);
+
+        let (tx, rx) = async_channel::bounded(1);
+        self.tokio_handle.spawn(async move {
+            let res = test_doubao_connection(&app_key, &access_key, &api_key, &resource_id)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(res).await;
+        });
+
+        let test_btn = self.test_btn.clone();
+        let status_label = self.test_status_label.clone();
+        let toasts = self.toast_overlay.clone();
+        glib::MainContext::default().spawn_local(async move {
+            if let Ok(res) = rx.recv().await {
+                test_btn.set_sensitive(true);
+                test_btn.set_label("测试连接");
+                status_label.remove_css_class("dim-label");
+                match res {
+                    Ok(report) => {
+                        status_label.remove_css_class("error");
+                        status_label.add_css_class("success");
+                        let log_part = report
+                            .log_id
+                            .as_deref()
+                            .map(|id| format!("，logid={id}"))
+                            .unwrap_or_default();
+                        status_label.set_text(&format!(
+                            "✅ 连接成功（{} ms，鉴权={}，Resource ID={}{}）",
+                            report.latency_ms, report.auth_mode, report.resource_id, log_part
+                        ));
+                        status_label.set_visible(true);
+                        toasts.add_toast(adw::Toast::new(&format!(
+                            "豆包流式 ASR 连接成功（{} ms，{}）",
+                            report.latency_ms, report.auth_mode
+                        )));
+                    }
+                    Err(err) => {
+                        status_label.remove_css_class("success");
+                        status_label.add_css_class("error");
+                        status_label.set_text(&format!("❌ 连接失败：{err}"));
+                        status_label.set_visible(true);
+                        toasts.add_toast(adw::Toast::new("豆包连接测试失败，请查看下方诊断信息"));
+                    }
+                }
+            }
+        });
     }
 
     fn persist_form(self: &Rc<Self>, show_success_toast: bool) {

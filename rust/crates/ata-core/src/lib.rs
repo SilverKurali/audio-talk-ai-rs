@@ -15,9 +15,9 @@ use thiserror::Error;
 use tokio::sync::broadcast;
 
 pub use config::{
-    AppConfig, AsrProviderConfig, Config, ConfigError, DebugConfig, VoiceConfig,
-    default_config_path, find_config, has_encrypted_secrets, has_plaintext_secrets, load_config,
-    load_config_raw, migrate_plaintext_secrets, save_config,
+    AppConfig, AsrProviderConfig, Config, ConfigError, DEFAULT_DOUBAO_RESOURCE_ID, DebugConfig,
+    VoiceConfig, default_config_path, find_config, has_encrypted_secrets, has_plaintext_secrets,
+    load_config, load_config_raw, migrate_plaintext_secrets, save_config,
 };
 pub use crypto::{
     CryptoError, ENC_PREFIX, decrypt_string, encrypt_string, key_file_path, load_or_create_key_at,

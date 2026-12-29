@@ -16,7 +16,7 @@
 ## 核心特性
 
 - **原生 GTK4 + Libadwaita 桌面应用（`org.silverkurali.Koe`）**：自动跟随 GNOME 浅色/深色主题、强调色与 HiDPI 缩放，包含 3 个清晰页面：
-  - **语音与豆包 ASR**：实时状态与流式预览、用量统计（总次数、总字数、平均/最近语速）、按键捕获与合法性校验、录音模式与 PipeWire 设备切换、软件增益、停止延迟、热词配置与豆包凭据管理。
+  - **语音与豆包 ASR**：实时状态与流式预览、用量统计（总次数、总字数、平均/最近语速）、按键捕获与常用预设、录音模式与 PipeWire 设备切换、软件增益、停止延迟、热词配置，以及豆包 2.0 / 1.0 版本预设、`APP ID + Access Token` / 新版 `X-Api-Key` 双鉴权与实时「测试连接」。
   - **转写历史**：实时搜索、一键复制、多选删除或按日期清理，以及通过原生文件对话框导出 `.txt` / `.json`。
   - **环境诊断与日志**：异步检查 Fedora 44–45 GNOME Wayland 环境、一键复制修复命令、内联**一键启用 GNOME 原生扩展**、动态复检恢复后端以及实时日志查看。
 - **原生 GNOME Shell 50 / 51 伴生扩展（`koe@silverkurali.org`）**：
@@ -119,9 +119,13 @@ hotwords = ["Koe", "Libadwaita", "PipeWire"]
 name = "doubao"
 type = "doubao"
 default = true
-app_key = "your_doubao_app_key"
-access_key = "your_doubao_access_key"
-resource_id = "volc.bigasr.sauc.duration"
+# 方式一（经典控制台）：填写火山 APP ID + Access Token（注意不是 Secret Key）
+app_key = "your_volcengine_app_id"
+access_key = "your_volcengine_access_token"
+# 方式二（新版控制台单密钥）：填写 X-Api-Key，此时上方两项可留空
+# api_key = "your_volcengine_x_api_key"
+# 默认豆包 2.0 小时版（如需 1.0 小时版请改为 "volc.bigasr.sauc.duration"）
+resource_id = "volc.seedasr.sauc.duration"
 ```
 
 ### 密钥加密与数据路径
@@ -169,7 +173,7 @@ You are helping a user install and configure Koe (native Fedora Linux 44–45 GN
    - Fix any remaining issues reported by `koe --doctor`.
 
 4. CONFIGURE DOUBAO STREAMING ASR:
-   - Launch `koe` and enter ByteDance Volcengine Doubao Streaming ASR `App Key` and `Access Key` (default `Resource ID`: `volc.bigasr.sauc.duration`) on the "语音与豆包 ASR" page (or write `~/.config/koe/config.toml`; Koe encrypts secrets automatically on launch/save using AES-256-GCM with `~/.config/koe/key`).
+   - Launch `koe` and configure ByteDance Volcengine Doubao Streaming ASR on the "语音与豆包 ASR" page: enter `APP ID` (`App Key`) + `Access Token` (`Access Key`, NOT Secret Key), or a new-console single `API Key` (`X-Api-Key`). Pick the matching service preset (default Doubao 2.0 hourly: `volc.seedasr.sauc.duration`; 1.0 hourly: `volc.bigasr.sauc.duration`), click "测试连接" to verify live connectivity, and save (Koe encrypts secrets automatically using AES-256-GCM with `~/.config/koe/key`).
    - Mention optional autostart ("开机静默启动", which manages `~/.config/autostart/koe.desktop` with `Exec=koe --background`), default hotkey `F9`, `Esc` to cancel, and `R` to retry.
 
 Always reply in the user's language and walk them through each step.

@@ -577,36 +577,47 @@ pub fn check_asr_config(cfg: &Config) -> Check {
             severity: Severity::Warning,
             detail: "未配置豆包流式 ASR (doubao) 凭据".to_string(),
             notes: Vec::new(),
-            fix: "请在 Koe 窗口的“语音与豆包 ASR”页面填写 App Key 与 Access Key（或配置 ~/.config/koe/config.toml）。"
+            fix: "请在 Koe 窗口的“语音与豆包 ASR”页面填写火山 APP ID + Access Token（或新版单密钥 API Key），2.0 小时版 Resource ID 为 volc.seedasr.sauc.duration。"
                 .to_string(),
         };
     };
 
-    let mut missing = Vec::new();
-    if doubao.app_key.trim().is_empty() {
-        missing.push("app_key");
-    }
-    if doubao.access_key.trim().is_empty() {
-        missing.push("access_key");
-    }
+    let has_api_key = !doubao.api_key.trim().is_empty();
+    let has_pair = !doubao.app_key.trim().is_empty() && !doubao.access_key.trim().is_empty();
 
-    if !missing.is_empty() {
+    if !has_api_key && !has_pair {
+        let mut missing = Vec::new();
+        if doubao.app_key.trim().is_empty() {
+            missing.push("app_key (火山 APP ID)");
+        }
+        if doubao.access_key.trim().is_empty() {
+            missing.push("access_key (火山 Access Token)");
+        }
         return Check {
             name: "豆包流式 ASR 配置".to_string(),
             ok: false,
             severity: Severity::Warning,
-            detail: format!("豆包流式 ASR (doubao) 缺少必填字段：{}", missing.join(", ")),
+            detail: format!(
+                "豆包流式 ASR (doubao) 缺少必填字段：{}（或填写新版 api_key）",
+                missing.join(", ")
+            ),
             notes: Vec::new(),
-            fix: "请在 Koe 窗口的“语音与豆包 ASR”页面补全 App Key 与 Access Key。".to_string(),
+            fix: "请在 Koe 窗口的“语音与豆包 ASR”页面补全火山 APP ID 与 Access Token（不是 Secret Key），或填写新版单密钥 API Key。"
+                .to_string(),
         };
     }
 
+    let auth_mode = if has_api_key {
+        "X-Api-Key"
+    } else {
+        "APP ID + Access Token"
+    };
     let resource_id = doubao.resource_id.trim();
     Check {
         name: "豆包流式 ASR 配置".to_string(),
         ok: true,
         severity: Severity::Warning,
-        detail: format!("豆包流式 ASR (doubao) 已配置（resource_id={resource_id}）"),
+        detail: format!("豆包流式 ASR (doubao) 已配置（鉴权={auth_mode}, resource_id={resource_id}）"),
         notes: Vec::new(),
         fix: String::new(),
     }
@@ -783,6 +794,21 @@ mod tests {
         let chk_legacy_voice = check_asr_config(&legacy_voice);
         assert!(chk_legacy_voice.ok);
         assert_eq!(chk_legacy_voice.severity, Severity::Warning);
+
+        // New console single X-Api-Key auth passes without app_key/access_key
+        let mut api_key_cfg = Config::default();
+        api_key_cfg.asr_providers.push(AsrProviderConfig {
+            name: "doubao".to_string(),
+            provider_type: "doubao".to_string(),
+            default: true,
+            api_key: "volc-api-key-123".to_string(),
+            resource_id: "volc.seedasr.sauc.duration".to_string(),
+            ..Default::default()
+        });
+        let chk_api_key = check_asr_config(&api_key_cfg);
+        assert!(chk_api_key.ok);
+        assert!(chk_api_key.detail.contains("X-Api-Key"));
+        assert!(chk_api_key.detail.contains("volc.seedasr.sauc.duration"));
     }
 
     #[test]

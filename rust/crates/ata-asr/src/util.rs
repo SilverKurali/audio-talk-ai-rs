@@ -112,7 +112,16 @@ pub async fn connect_ws_with_headers(
     url: &str,
     headers: &[(&str, &str)],
 ) -> Result<WsStream, AsrError> {
-    connect_ws_with_headers_timeout(url, headers, WS_HANDSHAKE_TIMEOUT).await
+    let (stream, _) =
+        connect_ws_with_headers_meta_timeout(url, headers, WS_HANDSHAKE_TIMEOUT).await?;
+    Ok(stream)
+}
+
+pub async fn connect_ws_with_headers_meta(
+    url: &str,
+    headers: &[(&str, &str)],
+) -> Result<(WsStream, Option<String>), AsrError> {
+    connect_ws_with_headers_meta_timeout(url, headers, WS_HANDSHAKE_TIMEOUT).await
 }
 
 pub async fn connect_ws_with_headers_timeout(
@@ -120,6 +129,15 @@ pub async fn connect_ws_with_headers_timeout(
     headers: &[(&str, &str)],
     timeout: Duration,
 ) -> Result<WsStream, AsrError> {
+    let (stream, _) = connect_ws_with_headers_meta_timeout(url, headers, timeout).await?;
+    Ok(stream)
+}
+
+pub async fn connect_ws_with_headers_meta_timeout(
+    url: &str,
+    headers: &[(&str, &str)],
+    timeout: Duration,
+) -> Result<(WsStream, Option<String>), AsrError> {
     let mut req = url
         .into_client_request()
         .map_err(|e| AsrError::Config(format!("invalid websocket url {url:?}: {e}")))?;
@@ -140,22 +158,58 @@ pub async fn connect_ws_with_headers_timeout(
         })?;
 
     match connect_res {
-        Ok((stream, _resp)) => Ok(stream),
+        Ok((stream, resp)) => {
+            let log_id = resp
+                .headers()
+                .get("x-tt-logid")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            Ok((stream, log_id))
+        }
         Err(tokio_tungstenite::tungstenite::Error::Http(resp)) => {
-            let status = resp.status();
+            let status = resp.status().as_u16();
+            let header_str = |key: &str| {
+                resp.headers()
+                    .get(key)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+            };
+            let api_code = header_str("x-api-status-code");
+            let api_msg = header_str("x-api-message");
+            let log_id = header_str("x-tt-logid");
             let body = resp
                 .body()
                 .as_ref()
-                .map(|b| String::from_utf8_lossy(b).into_owned())
-                .unwrap_or_default();
-            if status.as_u16() == 401 || status.as_u16() == 403 {
-                Err(AsrError::Auth(format!("HTTP {} {}", status.as_u16(), body)))
-            } else {
-                Err(AsrError::Network(format!(
-                    "websocket dial: HTTP {} {}",
-                    status.as_u16(),
-                    body
+                .map(|b| String::from_utf8_lossy(b).trim().to_owned())
+                .filter(|s| !s.is_empty());
+
+            let mut parts = vec![format!("HTTP {status}")];
+            if let Some(code) = api_code {
+                parts.push(format!("code={code}"));
+            }
+            if let Some(msg) = api_msg {
+                parts.push(msg);
+            }
+            if let Some(b) = body {
+                parts.push(b);
+            }
+            if let Some(lid) = log_id {
+                parts.push(format!("logid={lid}"));
+            }
+            let detail = parts.join(" | ");
+
+            if status == 401 {
+                Err(AsrError::Auth(format!(
+                    "{detail}（请确认填写的是火山 APP ID + Access Token，而非 Secret Key；或使用新版单密钥 API Key）"
                 )))
+            } else if status == 403 {
+                Err(AsrError::Auth(format!(
+                    "{detail}（权限被拒：请核对 Resource ID 与已开通版本是否一致，豆包 2.0 小时版为 volc.seedasr.sauc.duration，1.0 为 volc.bigasr.sauc.duration）"
+                )))
+            } else {
+                Err(AsrError::Network(format!("websocket dial: {detail}")))
             }
         }
         Err(err) => Err(AsrError::Network(format!("websocket dial: {err}"))),
@@ -200,5 +254,50 @@ mod tests {
             matches!(err, AsrError::Timeout(_)),
             "expected AsrError::Timeout, got {err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn connect_ws_surfaces_volcengine_401_and_403_headers_and_hints() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        for (status, expected_hint) in [
+            ("401 Unauthorized", "APP ID + Access Token"),
+            ("403 Forbidden", "volc.seedasr.sauc.duration"),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let status_owned = status.to_string();
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 1024];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 {status_owned}\r\nX-Api-Status-Code: 45000010\r\nX-Api-Message: resource not granted\r\nX-Tt-Logid: log-test-123\r\nContent-Length: 0\r\n\r\n"
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            });
+
+            let err = connect_ws_with_headers_meta_timeout(
+                &format!("ws://{addr}/ws"),
+                &[],
+                Duration::from_secs(2),
+            )
+            .await
+            .expect_err("expected auth error");
+            let _ = server.await;
+
+            match err {
+                AsrError::Auth(msg) => {
+                    assert!(msg.contains("logid=log-test-123"), "missing logid in {msg}");
+                    assert!(
+                        msg.contains("resource not granted"),
+                        "missing X-Api-Message in {msg}"
+                    );
+                    assert!(msg.contains(expected_hint), "missing hint in {msg}");
+                }
+                other => panic!("expected AsrError::Auth, got {other:?}"),
+            }
+        }
     }
 }

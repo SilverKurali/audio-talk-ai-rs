@@ -170,8 +170,11 @@ fn default_push_to_talk() -> String {
 fn default_language() -> String {
     "zh-CN".to_string()
 }
+/// Default Volcengine Doubao Streaming ASR 2.0 (Seed ASR 2.0) hourly resource ID.
+pub const DEFAULT_DOUBAO_RESOURCE_ID: &str = "volc.seedasr.sauc.duration";
+
 fn default_resource_id() -> String {
-    "volc.bigasr.sauc.duration".to_string()
+    DEFAULT_DOUBAO_RESOURCE_ID.to_string()
 }
 fn default_capsule_position() -> String {
     "bottom-center".to_string()
@@ -243,6 +246,16 @@ impl Config {
         access_key: String,
         resource_id: String,
     ) {
+        self.set_doubao_auth(app_key, access_key, String::new(), resource_id);
+    }
+
+    pub fn set_doubao_auth(
+        &mut self,
+        app_key: String,
+        access_key: String,
+        api_key: String,
+        resource_id: String,
+    ) {
         let resource_id = if resource_id.trim().is_empty() {
             default_resource_id()
         } else {
@@ -271,6 +284,7 @@ impl Config {
             entry.default = true;
             entry.app_key = app_key;
             entry.access_key = access_key;
+            entry.api_key = api_key;
             entry.resource_id = resource_id;
         } else {
             self.asr_providers.push(AsrProviderConfig {
@@ -279,6 +293,7 @@ impl Config {
                 default: true,
                 app_key,
                 access_key,
+                api_key,
                 resource_id,
                 ..Default::default()
             });
@@ -735,7 +750,7 @@ mod tests {
         assert!(providers[0].default);
         assert_eq!(providers[0].app_key, "legacy-app");
         assert_eq!(providers[0].access_key, "legacy-access");
-        assert_eq!(providers[0].resource_id, "volc.bigasr.sauc.duration");
+        assert_eq!(providers[0].resource_id, DEFAULT_DOUBAO_RESOURCE_ID);
         assert_eq!(cfg.default_asr_provider().as_deref(), Some("doubao"));
     }
 
@@ -1027,12 +1042,12 @@ api_key = "{enc_whisper_key}"
         assert_eq!(initial_doubao.provider_type, "doubao");
         assert_eq!(initial_doubao.app_key, "legacy-voice-app");
         assert_eq!(initial_doubao.access_key, "legacy-voice-access");
-        assert_eq!(initial_doubao.resource_id, "volc.bigasr.sauc.duration");
+        assert_eq!(initial_doubao.resource_id, DEFAULT_DOUBAO_RESOURCE_ID);
 
         cfg.set_doubao_credentials(
             "new-doubao-app".to_string(),
             "new-doubao-access".to_string(),
-            "volc.bigasr.sauc.concurrent".to_string(),
+            "volc.seedasr.sauc.concurrent".to_string(),
         );
         save_config(&cfg, Some(&cfg_path), Some(&key_path)).unwrap();
 
@@ -1056,7 +1071,7 @@ api_key = "{enc_whisper_key}"
         assert!(doubao.default);
         assert_eq!(doubao.app_key, "new-doubao-app");
         assert_eq!(doubao.access_key, "new-doubao-access");
-        assert_eq!(doubao.resource_id, "volc.bigasr.sauc.concurrent");
+        assert_eq!(doubao.resource_id, "volc.seedasr.sauc.concurrent");
 
         let whisper = reloaded
             .asr_providers
@@ -1070,17 +1085,27 @@ api_key = "{enc_whisper_key}"
         assert!(reloaded.voice.access_key.is_empty());
         assert!(reloaded.voice.resource_id.is_empty());
 
-        // Updating Doubao credentials again mutates the existing entry in-place and defaults empty resource_id.
-        reloaded.set_doubao_credentials(
+        // Updating Doubao auth with X-Api-Key mutates the existing entry in-place, encrypts api_key,
+        // and defaults empty resource_id to Seed ASR 2.0.
+        reloaded.set_doubao_auth(
             "updated-app".to_string(),
             "updated-access".to_string(),
+            "volc-single-api-key".to_string(),
             String::new(),
         );
         assert_eq!(reloaded.asr_providers.len(), 2);
-        let updated = reloaded.resolve_doubao_provider().unwrap();
+        save_config(&reloaded, Some(&cfg_path), Some(&key_path)).unwrap();
+        assert!(
+            !std::fs::read_to_string(&cfg_path)
+                .unwrap()
+                .contains("volc-single-api-key")
+        );
+        let reloaded_again = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
+        let updated = reloaded_again.resolve_doubao_provider().unwrap();
         assert_eq!(updated.app_key, "updated-app");
         assert_eq!(updated.access_key, "updated-access");
-        assert_eq!(updated.resource_id, "volc.bigasr.sauc.duration");
+        assert_eq!(updated.api_key, "volc-single-api-key");
+        assert_eq!(updated.resource_id, DEFAULT_DOUBAO_RESOURCE_ID);
     }
 
     #[test]
