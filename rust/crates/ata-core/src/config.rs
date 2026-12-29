@@ -1,0 +1,932 @@
+use std::collections::BTreeMap;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use rand::RngCore;
+use rand::rngs::OsRng;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::crypto::{
+    CryptoError, ENC_PREFIX, config_dir, decrypt_string, encrypt_string, key_file_path,
+    load_existing_key_at, load_or_create_key_at,
+};
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("invalid utf-8 in config: {0}")]
+    InvalidUtf8(#[from] std::str::Utf8Error),
+    #[error("toml parse error: {0}")]
+    TomlDe(#[from] toml::de::Error),
+    #[error("toml serialize error: {0}")]
+    TomlSer(#[from] toml::ser::Error),
+    #[error("crypto error: {0}")]
+    Crypto(#[from] CryptoError),
+    #[error("encryption round-trip verification failed")]
+    MigrationVerificationFailed,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Config {
+    #[serde(default)]
+    pub voice: VoiceConfig,
+    #[serde(default)]
+    pub asr_providers: Vec<AsrProviderConfig>,
+    #[serde(default)]
+    pub debug: DebugConfig,
+    #[serde(default)]
+    pub overlay: OverlayConfig,
+    #[serde(default)]
+    pub web: WebConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_mode")]
+    pub mode: String,
+    #[serde(default = "default_push_to_talk")]
+    pub push_to_talk: String,
+    #[serde(default)]
+    pub device: String,
+    #[serde(default)]
+    pub gain: i32,
+    #[serde(default)]
+    pub stop_delay_ms: i32,
+    #[serde(default = "default_language")]
+    pub language: String,
+    #[serde(default = "default_true")]
+    pub auto_submit: bool,
+    #[serde(default)]
+    pub app_key: String,
+    #[serde(default)]
+    pub access_key: String,
+    #[serde(default)]
+    pub resource_id: String,
+    #[serde(default)]
+    pub hotwords: Vec<String>,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: default_mode(),
+            push_to_talk: default_push_to_talk(),
+            device: String::new(),
+            gain: 0,
+            stop_delay_ms: 0,
+            language: default_language(),
+            auto_submit: true,
+            app_key: String::new(),
+            access_key: String::new(),
+            resource_id: String::new(),
+            hotwords: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AsrProviderConfig {
+    #[serde(default)]
+    pub name: String,
+    #[serde(rename = "type", default)]
+    pub provider_type: String,
+    #[serde(default)]
+    pub default: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app_key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub access_key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub resource_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub api_key: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub base_url: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub api_secret: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub dwa: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub domain: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub accent: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pd: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lang: String,
+    #[serde(flatten, default)]
+    pub extra: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DebugConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub hotkeys: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OverlayConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_overlay_position")]
+    pub position: String,
+    #[serde(default)]
+    pub idle_visible: bool,
+    #[serde(default = "default_overlay_scale")]
+    pub scale: f64,
+}
+
+impl Default for OverlayConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            position: default_overlay_position(),
+            idle_visible: false,
+            scale: default_overlay_scale(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_web_port")]
+    pub port: u16,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            port: default_web_port(),
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_mode() -> String {
+    "toggle".to_string()
+}
+fn default_push_to_talk() -> String {
+    "F9".to_string()
+}
+fn default_language() -> String {
+    "zh-CN".to_string()
+}
+fn default_resource_id() -> String {
+    "volc.bigasr.sauc.duration".to_string()
+}
+fn default_overlay_position() -> String {
+    "bottom-center".to_string()
+}
+fn default_overlay_scale() -> f64 {
+    1.0
+}
+fn default_web_port() -> u16 {
+    8391
+}
+
+impl Config {
+    pub fn resolve_asr_providers(&self) -> Vec<AsrProviderConfig> {
+        if !self.asr_providers.is_empty() {
+            return self.asr_providers.clone();
+        }
+        if !self.voice.app_key.is_empty() || !self.voice.access_key.is_empty() {
+            let resource_id = if self.voice.resource_id.is_empty() {
+                default_resource_id()
+            } else {
+                self.voice.resource_id.clone()
+            };
+            return vec![AsrProviderConfig {
+                name: "doubao".to_string(),
+                provider_type: "doubao".to_string(),
+                default: true,
+                app_key: self.voice.app_key.clone(),
+                access_key: self.voice.access_key.clone(),
+                resource_id,
+                ..Default::default()
+            }];
+        }
+        Vec::new()
+    }
+
+    pub fn default_asr_provider(&self) -> Option<String> {
+        let providers = self.resolve_asr_providers();
+        if providers.is_empty() {
+            return None;
+        }
+        for p in &providers {
+            if p.default {
+                return Some(p.name.clone());
+            }
+        }
+        Some(providers[0].name.clone())
+    }
+
+    pub fn update_asr_default(&mut self, name: &str) {
+        for p in &mut self.asr_providers {
+            p.default = p.name == name;
+        }
+    }
+
+    fn encrypt_secrets(&mut self, key: &[u8; 32]) -> Result<(), CryptoError> {
+        for p in &mut self.asr_providers {
+            encrypt_field(&mut p.app_key, key)?;
+            encrypt_field(&mut p.access_key, key)?;
+            encrypt_field(&mut p.resource_id, key)?;
+            encrypt_field(&mut p.api_key, key)?;
+            encrypt_field(&mut p.app_id, key)?;
+            encrypt_field(&mut p.api_secret, key)?;
+            encrypt_field(&mut p.dwa, key)?;
+            for value in p.extra.values_mut() {
+                encrypt_field(value, key)?;
+            }
+        }
+        encrypt_field(&mut self.voice.app_key, key)?;
+        encrypt_field(&mut self.voice.access_key, key)?;
+        encrypt_field(&mut self.voice.resource_id, key)?;
+        Ok(())
+    }
+
+    fn decrypt_secrets(&mut self, key: &[u8; 32]) -> Result<(), CryptoError> {
+        for p in &mut self.asr_providers {
+            decrypt_field(&mut p.app_key, key)?;
+            decrypt_field(&mut p.access_key, key)?;
+            decrypt_field(&mut p.resource_id, key)?;
+            decrypt_field(&mut p.api_key, key)?;
+            decrypt_field(&mut p.app_id, key)?;
+            decrypt_field(&mut p.api_secret, key)?;
+            decrypt_field(&mut p.dwa, key)?;
+            for value in p.extra.values_mut() {
+                decrypt_field(value, key)?;
+            }
+        }
+        decrypt_field(&mut self.voice.app_key, key)?;
+        decrypt_field(&mut self.voice.access_key, key)?;
+        decrypt_field(&mut self.voice.resource_id, key)?;
+        Ok(())
+    }
+}
+
+impl AsrProviderConfig {
+    pub fn get(&self, key: &str) -> String {
+        match key {
+            "app_key" => self.app_key.clone(),
+            "access_key" => self.access_key.clone(),
+            "resource_id" => self.resource_id.clone(),
+            "api_key" => self.api_key.clone(),
+            "model" => self.model.clone(),
+            "base_url" => self.base_url.clone(),
+            "app_id" => self.app_id.clone(),
+            "api_secret" => self.api_secret.clone(),
+            "dwa" => self.dwa.clone(),
+            "domain" => self.domain.clone(),
+            "accent" => self.accent.clone(),
+            "pd" => self.pd.clone(),
+            "lang" => self.lang.clone(),
+            other => self.extra.get(other).cloned().unwrap_or_default(),
+        }
+    }
+
+    pub fn set(&mut self, key: &str, value: String) {
+        match key {
+            "app_key" => self.app_key = value,
+            "access_key" => self.access_key = value,
+            "resource_id" => self.resource_id = value,
+            "api_key" => self.api_key = value,
+            "model" => self.model = value,
+            "base_url" => self.base_url = value,
+            "app_id" => self.app_id = value,
+            "api_secret" => self.api_secret = value,
+            "dwa" => self.dwa = value,
+            "domain" => self.domain = value,
+            "accent" => self.accent = value,
+            "pd" => self.pd = value,
+            "lang" => self.lang = value,
+            other => {
+                if value.is_empty() {
+                    self.extra.remove(other);
+                } else {
+                    self.extra.insert(other.to_string(), value);
+                }
+            }
+        }
+    }
+
+    pub fn to_cfg_map(&self) -> BTreeMap<String, String> {
+        let mut map = BTreeMap::new();
+        map.insert("app_key".to_string(), self.app_key.clone());
+        map.insert("access_key".to_string(), self.access_key.clone());
+        map.insert("resource_id".to_string(), self.resource_id.clone());
+        map.insert("api_key".to_string(), self.api_key.clone());
+        map.insert("model".to_string(), self.model.clone());
+        map.insert("base_url".to_string(), self.base_url.clone());
+        map.insert("app_id".to_string(), self.app_id.clone());
+        map.insert("api_secret".to_string(), self.api_secret.clone());
+        map.insert("dwa".to_string(), self.dwa.clone());
+        map.insert("domain".to_string(), self.domain.clone());
+        map.insert("accent".to_string(), self.accent.clone());
+        map.insert("pd".to_string(), self.pd.clone());
+        map.insert("lang".to_string(), self.lang.clone());
+        map.insert("language".to_string(), self.lang.clone());
+        for (k, v) in &self.extra {
+            map.insert(k.clone(), v.clone());
+        }
+        map
+    }
+}
+
+fn encrypt_field(field: &mut String, key: &[u8; 32]) -> Result<(), CryptoError> {
+    if field.is_empty() || field.starts_with(ENC_PREFIX) {
+        return Ok(());
+    }
+    *field = encrypt_string(field, key)?;
+    Ok(())
+}
+
+fn decrypt_field(field: &mut String, key: &[u8; 32]) -> Result<(), CryptoError> {
+    if field.is_empty() || !field.starts_with(ENC_PREFIX) {
+        return Ok(());
+    }
+    *field = decrypt_string(field, key)?;
+    Ok(())
+}
+
+fn is_plaintext_secret(s: &str) -> bool {
+    !s.is_empty() && !s.starts_with(ENC_PREFIX)
+}
+
+pub fn has_plaintext_secrets(cfg: &Config) -> bool {
+    for p in &cfg.asr_providers {
+        if is_plaintext_secret(&p.app_key)
+            || is_plaintext_secret(&p.access_key)
+            || is_plaintext_secret(&p.resource_id)
+            || is_plaintext_secret(&p.api_key)
+            || is_plaintext_secret(&p.app_id)
+            || is_plaintext_secret(&p.api_secret)
+            || is_plaintext_secret(&p.dwa)
+        {
+            return true;
+        }
+        if p.extra.values().any(|v| is_plaintext_secret(v)) {
+            return true;
+        }
+    }
+    is_plaintext_secret(&cfg.voice.app_key)
+        || is_plaintext_secret(&cfg.voice.access_key)
+        || is_plaintext_secret(&cfg.voice.resource_id)
+}
+
+pub fn has_encrypted_secrets(cfg: &Config) -> bool {
+    for p in &cfg.asr_providers {
+        if p.app_key.starts_with(ENC_PREFIX)
+            || p.access_key.starts_with(ENC_PREFIX)
+            || p.resource_id.starts_with(ENC_PREFIX)
+            || p.api_key.starts_with(ENC_PREFIX)
+            || p.app_id.starts_with(ENC_PREFIX)
+            || p.api_secret.starts_with(ENC_PREFIX)
+            || p.dwa.starts_with(ENC_PREFIX)
+        {
+            return true;
+        }
+        if p.extra.values().any(|v| v.starts_with(ENC_PREFIX)) {
+            return true;
+        }
+    }
+    cfg.voice.app_key.starts_with(ENC_PREFIX)
+        || cfg.voice.access_key.starts_with(ENC_PREFIX)
+        || cfg.voice.resource_id.starts_with(ENC_PREFIX)
+}
+
+fn secrets_equal(a: &Config, b: &Config) -> bool {
+    if a.asr_providers.len() != b.asr_providers.len() {
+        return false;
+    }
+    for (x, y) in a.asr_providers.iter().zip(b.asr_providers.iter()) {
+        if x.app_key != y.app_key
+            || x.access_key != y.access_key
+            || x.resource_id != y.resource_id
+            || x.api_key != y.api_key
+            || x.app_id != y.app_id
+            || x.api_secret != y.api_secret
+            || x.dwa != y.dwa
+            || x.extra != y.extra
+        {
+            return false;
+        }
+    }
+    a.voice.app_key == b.voice.app_key
+        && a.voice.access_key == b.voice.access_key
+        && a.voice.resource_id == b.voice.resource_id
+}
+
+pub fn default_config_path() -> PathBuf {
+    config_dir().join("config.toml")
+}
+
+fn find_config_candidates(xdg: Option<&str>, home: Option<&str>) -> Vec<PathBuf> {
+    let mut candidates = vec![PathBuf::from("./config.toml")];
+    if let Some(xdg) = xdg.filter(|s| !s.trim().is_empty()) {
+        candidates.push(PathBuf::from(xdg).join("koe").join("config.toml"));
+    }
+    if let Some(home) = home.filter(|s| !s.trim().is_empty()) {
+        candidates.push(
+            PathBuf::from(home)
+                .join(".config")
+                .join("koe")
+                .join("config.toml"),
+        );
+    }
+    candidates
+}
+
+pub fn find_config() -> Option<PathBuf> {
+    let xdg = std::env::var("XDG_CONFIG_HOME").ok();
+    let home = std::env::var("HOME").ok();
+    find_config_candidates(xdg.as_deref(), home.as_deref())
+        .into_iter()
+        .find(|p| p.exists())
+}
+
+pub fn load_config_raw(path: Option<&Path>) -> Result<Config, ConfigError> {
+    let resolved = match path {
+        Some(p) => Some(p.to_path_buf()),
+        None => find_config(),
+    };
+    let Some(path) = resolved else {
+        return Ok(Config::default());
+    };
+    let data = match fs::read_to_string(&path) {
+        Ok(d) => d,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
+        Err(err) => return Err(ConfigError::Io(err)),
+    };
+    let cfg: Config = toml::from_str(&data)?;
+    Ok(cfg)
+}
+
+pub fn load_config(path: Option<&Path>, key_path: Option<&Path>) -> Result<Config, ConfigError> {
+    let mut cfg = load_config_raw(path)?;
+    if has_encrypted_secrets(&cfg) {
+        let kp = key_path
+            .map(Path::to_path_buf)
+            .unwrap_or_else(key_file_path);
+        let key = load_existing_key_at(&kp)?;
+        cfg.decrypt_secrets(&key)?;
+    }
+    Ok(cfg)
+}
+
+fn unique_tmp_path(path: &Path) -> PathBuf {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.toml");
+    let mut rnd = [0u8; 8];
+    OsRng.fill_bytes(&mut rnd);
+    let suffix = u64::from_le_bytes(rnd);
+    parent.join(format!(
+        ".{file_name}.tmp.{}.{suffix:016x}",
+        std::process::id()
+    ))
+}
+
+fn write_file_0600_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    if !parent.as_os_str().is_empty() {
+        fs::create_dir_all(parent)?;
+    }
+    let (tmp_path, mut file) = loop {
+        let candidate = unique_tmp_path(path);
+        match OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&candidate)
+        {
+            Ok(f) => break (candidate, f),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    };
+    let write_res = (|| -> Result<(), std::io::Error> {
+        file.write_all(bytes)?;
+        file.flush()?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        drop(file);
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_res
+}
+
+pub fn save_config(
+    cfg: &Config,
+    path: Option<&Path>,
+    key_path: Option<&Path>,
+) -> Result<(), ConfigError> {
+    let target = path
+        .map(Path::to_path_buf)
+        .or_else(find_config)
+        .unwrap_or_else(default_config_path);
+    let kp = key_path
+        .map(Path::to_path_buf)
+        .unwrap_or_else(key_file_path);
+    let key = load_or_create_key_at(&kp)?;
+
+    let mut cloned = cfg.clone();
+    cloned.encrypt_secrets(&key)?;
+    let encoded = toml::to_string_pretty(&cloned)?;
+    write_file_0600_atomic(&target, encoded.as_bytes())?;
+    Ok(())
+}
+
+pub fn migrate_plaintext_secrets(path: &Path, key_path: &Path) -> Result<bool, ConfigError> {
+    let raw_bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => return Err(ConfigError::Io(err)),
+    };
+    let raw_str = std::str::from_utf8(&raw_bytes)?;
+    let raw_cfg: Config = toml::from_str(raw_str)?;
+    if !has_plaintext_secrets(&raw_cfg) {
+        return Ok(false);
+    }
+
+    let key = if has_encrypted_secrets(&raw_cfg) {
+        load_existing_key_at(key_path)?
+    } else {
+        load_or_create_key_at(key_path)?
+    };
+
+    // Decrypt any existing enc: fields first; fail before touching disk if key is wrong.
+    let mut live = raw_cfg;
+    live.decrypt_secrets(&key)?;
+
+    // Encrypt, serialize to TOML, then deserialize and decrypt to prove serialized round-trip.
+    let mut encrypted = live.clone();
+    encrypted.encrypt_secrets(&key)?;
+    let encoded = toml::to_string_pretty(&encrypted)?;
+
+    let mut verified: Config = toml::from_str(&encoded)?;
+    if has_plaintext_secrets(&verified) {
+        return Err(ConfigError::MigrationVerificationFailed);
+    }
+    verified.decrypt_secrets(&key)?;
+    if !secrets_equal(&live, &verified) {
+        return Err(ConfigError::MigrationVerificationFailed);
+    }
+
+    let backup_path = PathBuf::from(format!("{}.bak", path.display()));
+    write_file_0600_atomic(&backup_path, &raw_bytes)?;
+    write_file_0600_atomic(path, encoded.as_bytes())?;
+
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use tempfile::tempdir;
+
+    use super::*;
+    use crate::crypto::{ENC_PREFIX, encrypt_string, load_or_create_key_at};
+
+    #[test]
+    fn load_save_preserves_extra_fields_and_does_not_mutate_in_memory_plaintext() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("key");
+
+        let mut provider = AsrProviderConfig {
+            name: "local-whisper".to_string(),
+            provider_type: "openai-whisper".to_string(),
+            default: true,
+            api_key: "sk-plain-123".to_string(),
+            ..Default::default()
+        };
+        provider.set(
+            "endpoint",
+            "http://127.0.0.1:11434/v1/audio/transcriptions".to_string(),
+        );
+
+        let mut cfg = Config::default();
+        cfg.asr_providers.push(provider);
+
+        save_config(&cfg, Some(&cfg_path), Some(&key_path)).unwrap();
+
+        // Caller's in-memory config stays plaintext
+        assert_eq!(cfg.asr_providers[0].api_key, "sk-plain-123");
+        assert_eq!(
+            cfg.asr_providers[0].get("endpoint"),
+            "http://127.0.0.1:11434/v1/audio/transcriptions"
+        );
+
+        // On-disk config has encrypted api_key and encrypted extra["endpoint"]
+        let raw = load_config_raw(Some(&cfg_path)).unwrap();
+        assert!(raw.asr_providers[0].api_key.starts_with(ENC_PREFIX));
+        assert!(raw.asr_providers[0].get("endpoint").starts_with(ENC_PREFIX));
+        assert!(!has_plaintext_secrets(&raw));
+        assert!(has_encrypted_secrets(&raw));
+
+        // Reloading decrypts both typed and extra fields
+        let loaded = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
+        assert_eq!(loaded.asr_providers[0].api_key, "sk-plain-123");
+        assert_eq!(
+            loaded.asr_providers[0].get("endpoint"),
+            "http://127.0.0.1:11434/v1/audio/transcriptions"
+        );
+    }
+
+    #[test]
+    fn legacy_voice_keys_synthesize_doubao_provider() {
+        let mut cfg = Config::default();
+        cfg.voice.app_key = "legacy-app".to_string();
+        cfg.voice.access_key = "legacy-access".to_string();
+
+        let providers = cfg.resolve_asr_providers();
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].name, "doubao");
+        assert_eq!(providers[0].provider_type, "doubao");
+        assert!(providers[0].default);
+        assert_eq!(providers[0].app_key, "legacy-app");
+        assert_eq!(providers[0].access_key, "legacy-access");
+        assert_eq!(providers[0].resource_id, "volc.bigasr.sauc.duration");
+        assert_eq!(cfg.default_asr_provider().as_deref(), Some("doubao"));
+    }
+
+    #[test]
+    fn default_config_and_omitted_voice_section_have_no_plaintext_secrets() {
+        assert!(!has_plaintext_secrets(&Config::default()));
+
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("key");
+        let key = load_or_create_key_at(&key_path).unwrap();
+
+        let enc_api_key = encrypt_string("sk-already-encrypted", &key).unwrap();
+        let raw_toml = format!(
+            r#"[[asr_providers]]
+name = "whisper"
+type = "openai-whisper"
+default = true
+api_key = "{enc_api_key}"
+"#
+        );
+        std::fs::write(&cfg_path, &raw_toml).unwrap();
+
+        let raw = load_config_raw(Some(&cfg_path)).unwrap();
+        assert!(!has_plaintext_secrets(&raw));
+        assert!(has_encrypted_secrets(&raw));
+
+        let migrated = migrate_plaintext_secrets(&cfg_path, &key_path).unwrap();
+        assert!(!migrated);
+        let bak_path = PathBuf::from(format!("{}.bak", cfg_path.display()));
+        assert!(!bak_path.exists());
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), raw_toml);
+    }
+
+    #[test]
+    fn migrate_rejects_invalid_utf8_without_modifying_file() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("key");
+
+        let invalid_bytes = b"[[asr_providers]]\nname = \"x\"\ntype = \"openai-whisper\"\napi_key = \"plain\"\n# bad bytes: \xff\xfe\n";
+        std::fs::write(&cfg_path, invalid_bytes).unwrap();
+
+        let res = migrate_plaintext_secrets(&cfg_path, &key_path);
+        assert!(res.is_err(), "invalid UTF-8 must abort migration");
+        assert_eq!(std::fs::read(&cfg_path).unwrap(), invalid_bytes);
+        let bak_path = PathBuf::from(format!("{}.bak", cfg_path.display()));
+        assert!(!bak_path.exists());
+    }
+
+    #[test]
+    fn migrate_verifies_serialized_toml_roundtrip_with_special_chars() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("key");
+
+        let raw_toml = r#"[[asr_providers]]
+name = "special"
+type = "openai-whisper"
+default = true
+api_key = "sk-\"quoted\"\nline2\\slash\t中文"
+custom_extra = "extra-secret-value"
+"#;
+        std::fs::write(&cfg_path, raw_toml).unwrap();
+
+        assert!(migrate_plaintext_secrets(&cfg_path, &key_path).unwrap());
+        let raw_after = load_config_raw(Some(&cfg_path)).unwrap();
+        assert!(!has_plaintext_secrets(&raw_after));
+        let loaded = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
+        assert_eq!(
+            loaded.asr_providers[0].api_key,
+            "sk-\"quoted\"\nline2\\slash\t中文"
+        );
+        assert_eq!(
+            loaded.asr_providers[0].get("custom_extra"),
+            "extra-secret-value"
+        );
+    }
+
+    #[test]
+    fn concurrent_save_config_has_no_temp_collisions_or_leftovers() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("key");
+        let _ = load_or_create_key_at(&key_path).unwrap();
+
+        let mut handles = Vec::new();
+        for t in 0..16 {
+            let cfg_path = cfg_path.clone();
+            let key_path = key_path.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..10 {
+                    let mut cfg = Config::default();
+                    cfg.asr_providers.push(AsrProviderConfig {
+                        name: format!("p-{t}-{i}"),
+                        provider_type: "openai-whisper".to_string(),
+                        default: true,
+                        api_key: format!("sk-{t}-{i}"),
+                        ..Default::default()
+                    });
+                    save_config(&cfg, Some(&cfg_path), Some(&key_path)).unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let loaded = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
+        assert_eq!(loaded.asr_providers.len(), 1);
+        assert!(loaded.asr_providers[0].api_key.starts_with("sk-"));
+        assert_eq!(
+            std::fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+    }
+
+    #[test]
+    fn write_file_0600_atomic_cleans_up_temp_file_on_rename_error() {
+        let dir = tempdir().unwrap();
+        let target_as_dir = dir.path().join("config.toml");
+        std::fs::create_dir(&target_as_dir).unwrap();
+
+        let err = write_file_0600_atomic(&target_as_dir, b"test = true\n");
+        assert!(err.is_err());
+
+        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp files: {leftovers:?}");
+    }
+
+    #[test]
+    fn migrate_mixed_enc_and_plaintext_creates_0600_backup_and_roundtrips() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("key");
+        let key = load_or_create_key_at(&key_path).unwrap();
+
+        let pre_enc_app_key = encrypt_string("already-encrypted-app", &key).unwrap();
+        let raw_toml = format!(
+            r#"[voice]
+enabled = true
+mode = "toggle"
+push_to_talk = "F9"
+resource_id = "volc.bigasr.sauc.duration"
+
+[[asr_providers]]
+name = "mixed"
+type = "doubao"
+default = true
+app_key = "{pre_enc_app_key}"
+api_key = "plain-api-key"
+custom_token = "plain-extra-secret"
+"#
+        );
+        std::fs::write(&cfg_path, &raw_toml).unwrap();
+
+        let migrated = migrate_plaintext_secrets(&cfg_path, &key_path).unwrap();
+        assert!(migrated);
+
+        let bak_path = PathBuf::from(format!("{}.bak", cfg_path.display()));
+        assert!(bak_path.exists());
+        assert_eq!(std::fs::read_to_string(&bak_path).unwrap(), raw_toml);
+        assert_eq!(
+            std::fs::metadata(&bak_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let raw_after = load_config_raw(Some(&cfg_path)).unwrap();
+        assert!(!has_plaintext_secrets(&raw_after));
+        assert!(has_encrypted_secrets(&raw_after));
+
+        let loaded = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
+        assert_eq!(loaded.asr_providers[0].app_key, "already-encrypted-app");
+        assert_eq!(loaded.asr_providers[0].api_key, "plain-api-key");
+        assert_eq!(
+            loaded.asr_providers[0].get("custom_token"),
+            "plain-extra-secret"
+        );
+
+        // Second migration call is a no-op
+        assert!(!migrate_plaintext_secrets(&cfg_path, &key_path).unwrap());
+    }
+
+    #[test]
+    fn migrate_leaves_original_untouched_on_bad_key() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key1_path = dir.path().join("key1");
+        let key2_path = dir.path().join("key2");
+        let key1 = load_or_create_key_at(&key1_path).unwrap();
+        let _key2 = load_or_create_key_at(&key2_path).unwrap();
+
+        let enc_with_key1 = encrypt_string("secret-under-key1", &key1).unwrap();
+        let raw_toml = format!(
+            r#"[[asr_providers]]
+name = "broken"
+type = "doubao"
+app_key = "{enc_with_key1}"
+api_key = "new-plaintext"
+"#
+        );
+        std::fs::write(&cfg_path, &raw_toml).unwrap();
+
+        let res = migrate_plaintext_secrets(&cfg_path, &key2_path);
+        assert!(res.is_err());
+        assert_eq!(std::fs::read_to_string(&cfg_path).unwrap(), raw_toml);
+        let bak_path = PathBuf::from(format!("{}.bak", cfg_path.display()));
+        assert!(!bak_path.exists());
+    }
+
+    #[test]
+    fn default_and_candidate_config_paths_use_koe() {
+        let def = default_config_path();
+        assert_eq!(
+            def.file_name().and_then(|s| s.to_str()),
+            Some("config.toml")
+        );
+        assert_eq!(
+            def.parent()
+                .and_then(|p| p.file_name())
+                .and_then(|s| s.to_str()),
+            Some("koe")
+        );
+
+        let candidates = find_config_candidates(Some("/tmp/xdg-cfg"), Some("/home/alice"));
+        assert_eq!(
+            candidates,
+            vec![
+                PathBuf::from("./config.toml"),
+                PathBuf::from("/tmp/xdg-cfg/koe/config.toml"),
+                PathBuf::from("/home/alice/.config/koe/config.toml"),
+            ]
+        );
+        assert_eq!(
+            find_config_candidates(None, Some("/home/alice")),
+            vec![
+                PathBuf::from("./config.toml"),
+                PathBuf::from("/home/alice/.config/koe/config.toml"),
+            ]
+        );
+    }
+}

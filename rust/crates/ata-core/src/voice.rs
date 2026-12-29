@@ -1,0 +1,2285 @@
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, error, info, warn};
+
+use crate::config::Config;
+use crate::hotkey::{
+    Combo, HotkeyEvent, HotkeyEventKind, KeyCode, Modifier, parse_hotkey, validate_voice_hotkey,
+};
+use crate::state::{AppState, TranscriptionEvent, VoiceState};
+use crate::{
+    AsrClient, AsrCommon, AsrRegistry, AudioRecorder, AudioRecorderFactory, HotkeyRegistrar,
+    OutputDispatcher,
+};
+
+const CANCEL_COMBO: Combo = Combo {
+    mods: Modifier::NONE,
+    key: Some(KeyCode::Escape),
+};
+
+const RETRY_COMBO: Combo = Combo {
+    mods: Modifier::NONE,
+    key: Some(KeyCode::R),
+};
+
+const MAX_PRE_CONNECT_AUDIO_BYTES: usize = 512 * 1024;
+const ASR_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone, Copy)]
+pub struct VoiceTimeouts {
+    pub send_final: Duration,
+    pub wait_final: Duration,
+    pub close_client: Duration,
+    pub error_hold: Duration,
+}
+
+impl Default for VoiceTimeouts {
+    fn default() -> Self {
+        Self {
+            send_final: Duration::from_secs(3),
+            wait_final: Duration::from_secs(15),
+            close_client: Duration::from_secs(2),
+            error_hold: Duration::from_secs(10),
+        }
+    }
+}
+
+#[derive(Default)]
+struct SessionLedger {
+    finishing: HashSet<u64>,
+    canceled: HashSet<u64>,
+    claimed: HashSet<u64>,
+}
+
+impl SessionLedger {
+    fn track_finish(&mut self, session_id: u64) -> usize {
+        self.finishing.insert(session_id);
+        self.finishing.len()
+    }
+
+    fn cancel_all_finishing(&mut self) -> bool {
+        if self.finishing.is_empty() {
+            return false;
+        }
+        for &id in &self.finishing {
+            self.canceled.insert(id);
+        }
+        true
+    }
+
+    fn is_canceled(&self, session_id: u64) -> bool {
+        self.canceled.contains(&session_id)
+    }
+
+    fn claim_output(&mut self, session_id: u64) -> bool {
+        if self.canceled.contains(&session_id) {
+            return false;
+        }
+        self.claimed.insert(session_id)
+    }
+
+    fn finish_done(&mut self, session_id: u64) -> (bool, usize) {
+        self.finishing.remove(&session_id);
+        let was_canceled = self.canceled.remove(&session_id);
+        self.claimed.remove(&session_id);
+        (was_canceled, self.finishing.len())
+    }
+
+    fn active_pending_count(&self) -> usize {
+        self.finishing
+            .iter()
+            .filter(|id| !self.canceled.contains(id))
+            .count()
+    }
+}
+
+struct ActiveSession {
+    session_id: u64,
+    session_gen: u64,
+    started_at: Instant,
+    provider_name: String,
+    auto_submit: bool,
+    user_stopped: bool,
+    stopping: bool,
+    stop_at: Option<Instant>,
+    stop_timer: Option<JoinHandle<()>>,
+    asr_client: Option<Arc<dyn AsrClient>>,
+    connect_cancel: CancellationToken,
+    audio_stop: CancellationToken,
+    asr_tx: Option<oneshot::Sender<Arc<dyn AsrClient>>>,
+    audio_pump: JoinHandle<std::io::Result<Vec<u8>>>,
+}
+
+struct DetachedSession {
+    session_id: u64,
+    started_at: Instant,
+    provider_name: String,
+    auto_submit: bool,
+    user_stopped: bool,
+    asr_client: Option<Arc<dyn AsrClient>>,
+    connect_cancel: CancellationToken,
+    audio_stop: CancellationToken,
+    audio_pump: JoinHandle<std::io::Result<Vec<u8>>>,
+}
+
+enum InternalEvent {
+    AsrConnected {
+        session_id: u64,
+        session_gen: u64,
+        client: Arc<dyn AsrClient>,
+    },
+    AsrConnectFailed {
+        session_id: u64,
+        session_gen: u64,
+        detail: String,
+        was_canceled: bool,
+    },
+    StopDelayFired {
+        session_gen: u64,
+    },
+    ErrorExpired {
+        error_gen: u64,
+    },
+    FinishCompleted {
+        session_id: u64,
+        timeout_error: Option<String>,
+    },
+}
+
+pub struct VoiceCoordinator {
+    state: Arc<AppState>,
+    asr_registry: Arc<dyn AsrRegistry>,
+    recorder_factory: Arc<dyn AudioRecorderFactory>,
+    hotkey_registrar: Arc<dyn HotkeyRegistrar>,
+    output_dispatcher: Arc<dyn OutputDispatcher>,
+    timeouts: VoiceTimeouts,
+
+    cfg: Config,
+    voice_combo: Option<Combo>,
+    mode: String,
+    auto_submit: bool,
+    stop_delay_ms: u64,
+
+    active: Option<ActiveSession>,
+    hold_released: bool,
+    stop_after_connect: bool,
+    next_session_id: u64,
+    next_session_gen: u64,
+
+    last_error: Option<String>,
+    error_until: Option<Instant>,
+    error_gen: u64,
+    error_timer: Option<JoinHandle<()>>,
+
+    cancel_registered: bool,
+    retry_registered: bool,
+    ledger: Arc<Mutex<SessionLedger>>,
+    cancel_notify: Arc<tokio::sync::Notify>,
+}
+
+impl VoiceCoordinator {
+    pub fn new(
+        state: Arc<AppState>,
+        asr_registry: Arc<dyn AsrRegistry>,
+        recorder_factory: Arc<dyn AudioRecorderFactory>,
+        hotkey_registrar: Arc<dyn HotkeyRegistrar>,
+        output_dispatcher: Arc<dyn OutputDispatcher>,
+    ) -> Self {
+        Self::with_timeouts(
+            state,
+            asr_registry,
+            recorder_factory,
+            hotkey_registrar,
+            output_dispatcher,
+            VoiceTimeouts::default(),
+        )
+    }
+
+    pub fn with_timeouts(
+        state: Arc<AppState>,
+        asr_registry: Arc<dyn AsrRegistry>,
+        recorder_factory: Arc<dyn AudioRecorderFactory>,
+        hotkey_registrar: Arc<dyn HotkeyRegistrar>,
+        output_dispatcher: Arc<dyn OutputDispatcher>,
+        timeouts: VoiceTimeouts,
+    ) -> Self {
+        let cfg = state.current_config();
+        Self {
+            state,
+            asr_registry,
+            recorder_factory,
+            hotkey_registrar,
+            output_dispatcher,
+            timeouts,
+            cfg,
+            voice_combo: None,
+            mode: "toggle".to_string(),
+            auto_submit: true,
+            stop_delay_ms: 0,
+            active: None,
+            hold_released: false,
+            stop_after_connect: false,
+            next_session_id: 0,
+            next_session_gen: 0,
+            last_error: None,
+            error_until: None,
+            error_gen: 0,
+            error_timer: None,
+            cancel_registered: false,
+            retry_registered: false,
+            ledger: Arc::new(Mutex::new(SessionLedger::default())),
+            cancel_notify: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+
+    pub async fn run(
+        mut self,
+        mut hotkey_rx: mpsc::Receiver<HotkeyEvent>,
+        shutdown: CancellationToken,
+    ) {
+        let (internal_tx, mut internal_rx) = mpsc::unbounded_channel();
+        let mut config_rx = self.state.config_rx();
+
+        let initial_cfg = config_rx.borrow_and_update().clone();
+        self.apply_config(initial_cfg).await;
+        self.publish_status().await;
+
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => {
+                    self.shutdown_cleanup().await;
+                    break;
+                }
+                changed = config_rx.changed() => {
+                    if changed.is_ok() {
+                        let new_cfg = config_rx.borrow_and_update().clone();
+                        self.apply_config(new_cfg).await;
+                    }
+                }
+                maybe_evt = hotkey_rx.recv() => {
+                    match maybe_evt {
+                        Some(evt) => self.handle_hotkey(evt, &internal_tx).await,
+                        None => {
+                            self.shutdown_cleanup().await;
+                            break;
+                        }
+                    }
+                }
+                maybe_internal = internal_rx.recv() => {
+                    if let Some(ievt) = maybe_internal {
+                        self.handle_internal(ievt, &internal_tx).await;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn apply_config(&mut self, cfg: Config) {
+        let vc = &cfg.voice;
+        if !vc.enabled {
+            self.cancel_recording().await;
+            if let Some(old) = self.voice_combo.take() {
+                let _ = self.hotkey_registrar.unregister(old).await;
+            }
+            self.sync_transient_hotkeys(false, false).await;
+            self.cfg = cfg;
+            info!("voice disabled via config");
+            return;
+        }
+
+        let combo = match parse_hotkey(&vc.push_to_talk) {
+            Ok(c) => match validate_voice_hotkey(c) {
+                Ok(()) => c,
+                Err(err) => {
+                    warn!("invalid voice hotkey {:?}: {err}", vc.push_to_talk);
+                    self.state
+                        .push_log(format!("⚠️ 无效语音热键 {:?}: {err}", vc.push_to_talk));
+                    self.cfg = cfg;
+                    return;
+                }
+            },
+            Err(err) => {
+                warn!("parse voice hotkey {:?}: {err}", vc.push_to_talk);
+                self.state
+                    .push_log(format!("⚠️ 解析热键失败 {:?}: {err}", vc.push_to_talk));
+                self.cfg = cfg;
+                return;
+            }
+        };
+
+        let mode = if vc.mode.trim().is_empty() {
+            "hold".to_string()
+        } else {
+            vc.mode.clone()
+        };
+        let stop_delay_ms = vc.stop_delay_ms.max(0) as u64;
+        let same_combo = self.voice_combo == Some(combo);
+
+        self.mode = mode;
+        self.auto_submit = vc.auto_submit;
+        self.stop_delay_ms = stop_delay_ms;
+        self.cfg = cfg;
+
+        if !same_combo {
+            if let Some(old) = self.voice_combo.take() {
+                let _ = self.hotkey_registrar.unregister(old).await;
+            }
+            if let Err(err) = self.hotkey_registrar.register(combo).await {
+                warn!("register voice hotkey {combo} failed: {err}");
+                self.state
+                    .push_log(format!("❌ 注册语音热键 {combo} 失败: {err}"));
+            } else {
+                self.voice_combo = Some(combo);
+                info!(%combo, mode = %self.mode, "voice hotkey registered");
+            }
+        }
+    }
+
+    async fn handle_hotkey(
+        &mut self,
+        evt: HotkeyEvent,
+        internal_tx: &mpsc::UnboundedSender<InternalEvent>,
+    ) {
+        if evt.combo == CANCEL_COMBO && self.cancel_registered {
+            if evt.kind == HotkeyEventKind::KeyDown {
+                self.cancel_recording().await;
+            }
+            return;
+        }
+
+        if evt.combo == RETRY_COMBO && self.retry_registered {
+            if evt.kind == HotkeyEventKind::KeyDown {
+                self.retry_last_error(internal_tx).await;
+            }
+            return;
+        }
+
+        if Some(evt.combo) != self.voice_combo {
+            return;
+        }
+
+        debug!(combo = %evt.combo, kind = %evt.kind, mode = %self.mode, "handling voice hotkey");
+
+        match self.mode.as_str() {
+            "hold" => match evt.kind {
+                HotkeyEventKind::KeyDown => {
+                    self.hold_released = false;
+                    if let Some(active) = &self.active {
+                        if active.stopping {
+                            self.cancel_stop_delay().await;
+                        }
+                    } else {
+                        self.start_recording(internal_tx).await;
+                    }
+                }
+                HotkeyEventKind::KeyUp => {
+                    self.hold_released = true;
+                    let ready_to_stop = self
+                        .active
+                        .as_ref()
+                        .is_some_and(|a| a.asr_client.is_some() && !a.stopping);
+                    if ready_to_stop {
+                        self.start_stop_delay(internal_tx).await;
+                    }
+                }
+            },
+            _ => {
+                // toggle mode (default)
+                if evt.kind != HotkeyEventKind::KeyDown {
+                    return;
+                }
+                match &self.active {
+                    None => self.start_recording(internal_tx).await,
+                    Some(active) if active.stopping => {
+                        self.restart_recording(internal_tx).await;
+                    }
+                    Some(active) if active.asr_client.is_some() => {
+                        self.start_stop_delay(internal_tx).await;
+                    }
+                    Some(_) => {
+                        self.stop_after_connect = true;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn handle_internal(
+        &mut self,
+        ievt: InternalEvent,
+        internal_tx: &mpsc::UnboundedSender<InternalEvent>,
+    ) {
+        match ievt {
+            InternalEvent::AsrConnected {
+                session_id,
+                session_gen,
+                client,
+            } => {
+                let matches = self
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.session_id == session_id && a.session_gen == session_gen);
+                if !matches {
+                    let close_timeout = self.timeouts.close_client;
+                    tokio::spawn(async move {
+                        let _ = tokio::time::timeout(close_timeout, client.close()).await;
+                    });
+                    return;
+                }
+
+                if let Some(active) = &mut self.active {
+                    active.asr_client = Some(client.clone());
+                    if let Some(tx) = active.asr_tx.take() {
+                        let _ = tx.send(client.clone());
+                    }
+                }
+                self.state.push_log("✅ ASR 已连接".to_string());
+                self.publish_status().await;
+
+                // Spawn result log listener for TUI visibility.
+                let mut res_rx = client.results();
+                let state = self.state.clone();
+                tokio::spawn(async move {
+                    loop {
+                        match res_rx.recv().await {
+                            Ok(res) => {
+                                if let Some(err) = res.error {
+                                    state.push_log(format!("❌ ASR 错误: {err}"));
+                                } else if res.is_final && !res.text.is_empty() {
+                                    state.push_log(format!("🎤 最终: {}", res.text));
+                                }
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                                debug!(skipped, "ASR result log listener lagged");
+                                continue;
+                            }
+                            Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                        }
+                    }
+                });
+
+                let should_stop_now = (self.mode == "hold" && self.hold_released)
+                    || self.stop_after_connect;
+                self.stop_after_connect = false;
+                if should_stop_now {
+                    self.start_stop_delay(internal_tx).await;
+                }
+            }
+            InternalEvent::AsrConnectFailed {
+                session_id,
+                session_gen,
+                detail,
+                was_canceled,
+            } => {
+                let matches = self
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.session_id == session_id && a.session_gen == session_gen);
+                if !matches {
+                    return;
+                }
+                if let Some(detached) = self.detach_active() {
+                    detached.audio_stop.cancel();
+                    tokio::spawn(async move {
+                        let _ = detached.audio_pump.await;
+                    });
+                }
+                if !was_canceled {
+                    self.state.push_log(format!("❌ {detail}"));
+                    self.publish_error(detail, session_id, internal_tx).await;
+                } else {
+                    self.publish_status().await;
+                }
+            }
+            InternalEvent::StopDelayFired { session_gen } => {
+                let matches = self
+                    .active
+                    .as_ref()
+                    .is_some_and(|a| a.session_gen == session_gen && a.stopping);
+                if !matches {
+                    return;
+                }
+                if let Some(detached) = self.detach_active() {
+                    self.spawn_finish(detached, internal_tx.clone()).await;
+                }
+            }
+            InternalEvent::ErrorExpired { error_gen } => {
+                if self.error_gen == error_gen && self.last_error.is_some() {
+                    self.clear_error();
+                    self.publish_status().await;
+                }
+            }
+            InternalEvent::FinishCompleted {
+                session_id,
+                timeout_error,
+            } => {
+                let (was_canceled, _remaining) =
+                    self.ledger.lock().unwrap().finish_done(session_id);
+                if !was_canceled
+                    && let Some(err_detail) = timeout_error
+                {
+                    self.state.push_log(format!("⚠️ {err_detail}"));
+                    if self.active.is_some() {
+                        self.publish_status().await;
+                    } else {
+                        self.publish_error(err_detail, session_id, internal_tx)
+                            .await;
+                    }
+                } else {
+                    self.publish_status().await;
+                }
+            }
+        }
+    }
+
+    async fn start_recording(&mut self, internal_tx: &mpsc::UnboundedSender<InternalEvent>) {
+        if self.active.is_some() {
+            return;
+        }
+        let providers = self.cfg.resolve_asr_providers();
+        if providers.is_empty() {
+            self.next_session_id += 1;
+            let sid = self.next_session_id;
+            self.state.push_log("❌ 未配置 ASR 提供商".to_string());
+            self.publish_error("未配置 ASR 提供商".to_string(), sid, internal_tx)
+                .await;
+            return;
+        }
+
+        let provider_cfg = providers
+            .iter()
+            .find(|p| p.default)
+            .cloned()
+            .unwrap_or_else(|| providers[0].clone());
+
+        let device = if self.cfg.voice.device.is_empty() {
+            None
+        } else {
+            Some(self.cfg.voice.device.as_str())
+        };
+        let recorder = match self.recorder_factory.start(device, self.cfg.voice.gain) {
+            Ok(rec) => rec,
+            Err(err) => {
+                self.next_session_id += 1;
+                let sid = self.next_session_id;
+                let msg = format!("录音启动失败: {}", short_error(&err.to_string()));
+                self.state.push_log(format!("❌ {msg}"));
+                self.publish_error(msg, sid, internal_tx).await;
+                return;
+            }
+        };
+
+        let backend = recorder.backend_name().to_string();
+        self.state.push_log(format!(
+            "🎤 开始录音... (后端: {backend}, ASR: {})",
+            provider_cfg.name
+        ));
+
+        self.clear_error();
+        self.stop_after_connect = false;
+        self.next_session_id += 1;
+        self.next_session_gen += 1;
+        let session_id = self.next_session_id;
+        let session_gen = self.next_session_gen;
+
+        let connect_cancel = CancellationToken::new();
+        let audio_stop = CancellationToken::new();
+        let (asr_tx, asr_rx) = oneshot::channel();
+        let audio_pump = tokio::spawn(run_audio_pump(recorder, asr_rx, audio_stop.clone()));
+
+        self.active = Some(ActiveSession {
+            session_id,
+            session_gen,
+            started_at: Instant::now(),
+            provider_name: provider_cfg.name.clone(),
+            auto_submit: self.auto_submit,
+            user_stopped: false,
+            stopping: false,
+            stop_at: None,
+            stop_timer: None,
+            asr_client: None,
+            connect_cancel: connect_cancel.clone(),
+            audio_stop,
+            asr_tx: Some(asr_tx),
+            audio_pump,
+        });
+        self.publish_status().await;
+
+        let common = AsrCommon {
+            language: if self.cfg.voice.language.is_empty() {
+                "zh-CN".to_string()
+            } else {
+                self.cfg.voice.language.clone()
+            },
+            hotwords: self.cfg.voice.hotwords.clone(),
+        };
+        let registry = self.asr_registry.clone();
+        let tx = internal_tx.clone();
+        tokio::spawn(async move {
+            let client = match registry.create(
+                &provider_cfg.provider_type,
+                common,
+                provider_cfg.to_cfg_map(),
+            ) {
+                Ok(c) => c,
+                Err(err) => {
+                    let _ = tx.send(InternalEvent::AsrConnectFailed {
+                        session_id,
+                        session_gen,
+                        detail: format!("ASR 创建失败: {}", short_error(&err.to_string())),
+                        was_canceled: connect_cancel.is_cancelled(),
+                    });
+                    return;
+                }
+            };
+
+            let connect_res = tokio::select! {
+                _ = connect_cancel.cancelled() => {
+                    let _ = tx.send(InternalEvent::AsrConnectFailed {
+                        session_id,
+                        session_gen,
+                        detail: "canceled".to_string(),
+                        was_canceled: true,
+                    });
+                    return;
+                }
+                res = tokio::time::timeout(ASR_CONNECT_TIMEOUT, client.connect()) => match res {
+                    Ok(inner) => inner,
+                    Err(_) => Err(crate::AsrError::Timeout("ASR 连接超时".to_string())),
+                },
+            };
+
+            match connect_res {
+                Ok(()) => {
+                    let _ = tx.send(InternalEvent::AsrConnected {
+                        session_id,
+                        session_gen,
+                        client,
+                    });
+                }
+                Err(err) => {
+                    let _ = tx.send(InternalEvent::AsrConnectFailed {
+                        session_id,
+                        session_gen,
+                        detail: format!(
+                            "ASR 连接失败: {}",
+                            asr_connect_error_detail(&err.to_string())
+                        ),
+                        was_canceled: connect_cancel.is_cancelled(),
+                    });
+                }
+            }
+        });
+    }
+
+    async fn start_stop_delay(&mut self, internal_tx: &mpsc::UnboundedSender<InternalEvent>) {
+        let Some(active) = &mut self.active else {
+            return;
+        };
+        if active.stopping {
+            return;
+        }
+        self.hold_released = false;
+        active.stopping = true;
+        active.user_stopped = true;
+        let delay = Duration::from_millis(self.stop_delay_ms);
+        active.stop_at = Some(Instant::now() + delay);
+
+        let session_gen = active.session_gen;
+        let tx = internal_tx.clone();
+        let timer = tokio::spawn(async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let _ = tx.send(InternalEvent::StopDelayFired { session_gen });
+        });
+        active.stop_timer = Some(timer);
+
+        self.state
+            .push_log(format!("🎤 即将停止... ({}ms 缓冲)", self.stop_delay_ms));
+        self.publish_status().await;
+    }
+
+    async fn cancel_stop_delay(&mut self) {
+        if let Some(active) = &mut self.active {
+            if let Some(timer) = active.stop_timer.take() {
+                timer.abort();
+            }
+            if active.stopping {
+                self.state.push_log("🎤 继续录音".to_string());
+            }
+            active.stopping = false;
+            active.user_stopped = false;
+            active.stop_at = None;
+        }
+        self.hold_released = false;
+        self.publish_status().await;
+    }
+
+    async fn restart_recording(&mut self, internal_tx: &mpsc::UnboundedSender<InternalEvent>) {
+        if let Some(detached) = self.detach_active() {
+            self.spawn_finish(detached, internal_tx.clone()).await;
+        }
+        self.start_recording(internal_tx).await;
+    }
+
+    async fn cancel_recording(&mut self) {
+        let detached = self.detach_active();
+        let had_error = self.last_error.is_some();
+        let had_pending = self.ledger.lock().unwrap().cancel_all_finishing();
+        if had_pending {
+            self.cancel_notify.notify_waiters();
+        }
+        self.clear_error();
+        self.publish_status().await;
+
+        if let Some(session) = detached {
+            session.connect_cancel.cancel();
+            session.audio_stop.cancel();
+            let close_timeout = self.timeouts.close_client;
+            tokio::spawn(async move {
+                let _ = session.audio_pump.await;
+                if let Some(client) = session.asr_client {
+                    let _ = tokio::time::timeout(close_timeout, client.close()).await;
+                }
+            });
+            self.state.push_log("🎤 已取消本次录音".to_string());
+        } else if had_pending {
+            self.state.push_log("🎤 已取消等待识别结果".to_string());
+        } else if had_error {
+            self.state.push_log("⚠️ 已关闭错误状态".to_string());
+        }
+    }
+
+    async fn retry_last_error(&mut self, internal_tx: &mpsc::UnboundedSender<InternalEvent>) {
+        let pending = self.ledger.lock().unwrap().active_pending_count();
+        if self.active.is_some() || pending > 0 || self.last_error.is_none() {
+            return;
+        }
+        if let Some(until) = self.error_until
+            && Instant::now() >= until
+        {
+            self.clear_error();
+            self.publish_status().await;
+            return;
+        }
+        self.clear_error();
+        self.publish_status().await;
+        self.start_recording(internal_tx).await;
+    }
+
+    fn detach_active(&mut self) -> Option<DetachedSession> {
+        let mut active = self.active.take()?;
+        if let Some(timer) = active.stop_timer.take() {
+            timer.abort();
+        }
+        self.hold_released = false;
+        self.stop_after_connect = false;
+        Some(DetachedSession {
+            session_id: active.session_id,
+            started_at: active.started_at,
+            provider_name: active.provider_name,
+            auto_submit: active.auto_submit,
+            user_stopped: active.user_stopped,
+            asr_client: active.asr_client,
+            connect_cancel: active.connect_cancel,
+            audio_stop: active.audio_stop,
+            audio_pump: active.audio_pump,
+        })
+    }
+
+    async fn spawn_finish(
+        &mut self,
+        session: DetachedSession,
+        internal_tx: mpsc::UnboundedSender<InternalEvent>,
+    ) {
+        self.ledger.lock().unwrap().track_finish(session.session_id);
+        self.publish_status().await;
+
+        let state = self.state.clone();
+        let output = self.output_dispatcher.clone();
+        let ledger = self.ledger.clone();
+        let cancel_notify = self.cancel_notify.clone();
+        let timeouts = self.timeouts;
+
+        tokio::spawn(async move {
+            state.push_log("🎤 停止录音".to_string());
+            if session.asr_client.is_none() {
+                session.connect_cancel.cancel();
+            }
+            session.audio_stop.cancel();
+
+            debug!(session_id = session.session_id, "finish: stopping recorder");
+            let remaining = match session.audio_pump.await {
+                Ok(Ok(bytes)) => bytes,
+                Ok(Err(err)) => {
+                    warn!("recorder stop error: {err}");
+                    Vec::new()
+                }
+                Err(err) => {
+                    warn!("audio pump join error: {err}");
+                    Vec::new()
+                }
+            };
+            debug!(
+                session_id = session.session_id,
+                remaining_bytes = remaining.len(),
+                "finish: recorder stopped"
+            );
+
+            let mut timeout_error = None;
+            if let Some(client) = session.asr_client {
+                debug!(
+                    session_id = session.session_id,
+                    bytes = remaining.len(),
+                    "finish: sending final audio"
+                );
+                match tokio::time::timeout(
+                    timeouts.send_final,
+                    client.send_audio(&remaining, true),
+                )
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => warn!("send final audio failed: {err}"),
+                    Err(_) => warn!("send final audio timed out"),
+                }
+
+                debug!(session_id = session.session_id, "finish: waiting ASR final");
+                let already_canceled = ledger.lock().unwrap().is_canceled(session.session_id);
+                if !already_canceled {
+                    tokio::select! {
+                        wait_res = tokio::time::timeout(timeouts.wait_final, client.wait_final()) => {
+                            match wait_res {
+                                Ok(Ok(())) => debug!(session_id = session.session_id, "finish: ASR final received"),
+                                Ok(Err(err)) => debug!(session_id = session.session_id, "finish: ASR ended with {err}"),
+                                Err(_) => {
+                                    if !ledger.lock().unwrap().is_canceled(session.session_id) {
+                                        timeout_error = Some("识别超时: 等待 ASR final 超过 15s".to_string());
+                                    }
+                                }
+                            }
+                        }
+                        _ = wait_until_canceled(&ledger, &cancel_notify, session.session_id) => {
+                            debug!(session_id = session.session_id, "finish: canceled while waiting ASR final");
+                        }
+                    }
+                }
+
+                let text = client.last_text();
+                if !text.is_empty()
+                    && session.user_stopped
+                    && ledger.lock().unwrap().claim_output(session.session_id)
+                {
+                    let elapsed = session.started_at.elapsed();
+                    state.record_transcription_stats(&text, elapsed);
+                    state.emit_transcription(TranscriptionEvent {
+                        text: text.clone(),
+                        provider: session.provider_name.clone(),
+                        duration_secs: elapsed.as_secs_f64(),
+                    });
+
+                    let out = output.clone();
+                    let st = state.clone();
+                    let auto_submit = session.auto_submit;
+                    tokio::spawn(async move {
+                        if auto_submit {
+                            match out.paste_autotype(&text).await {
+                                Ok(()) => {
+                                    st.push_log("📋 已复制到剪贴板".to_string());
+                                    st.push_log("✅ 已上屏".to_string());
+                                }
+                                Err(err) => {
+                                    st.push_log(format!("❌ 上屏失败: {err}"));
+                                }
+                            }
+                        } else {
+                            match out.copy_clipboard(&text).await {
+                                Ok(()) => st.push_log("📋 已复制到剪贴板".to_string()),
+                                Err(err) => st.push_log(format!("❌ 复制到剪贴板失败: {err}")),
+                            }
+                        }
+                    });
+                }
+
+                debug!(session_id = session.session_id, "finish: closing ASR client");
+                match tokio::time::timeout(timeouts.close_client, client.close()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => debug!("close ASR client error: {err}"),
+                    Err(_) => warn!("close ASR client timed out"),
+                }
+            }
+
+            session.connect_cancel.cancel();
+            let _ = internal_tx.send(InternalEvent::FinishCompleted {
+                session_id: session.session_id,
+                timeout_error,
+            });
+        });
+    }
+
+    async fn publish_error(
+        &mut self,
+        detail: String,
+        session_id: u64,
+        internal_tx: &mpsc::UnboundedSender<InternalEvent>,
+    ) {
+        if let Some(old) = self.error_timer.take() {
+            old.abort();
+        }
+        self.error_gen += 1;
+        let error_gen = self.error_gen;
+        let hold = self.timeouts.error_hold;
+        let until = Instant::now() + hold;
+        self.last_error = Some(detail.clone());
+        self.error_until = Some(until);
+
+        let tx = internal_tx.clone();
+        self.error_timer = Some(tokio::spawn(async move {
+            tokio::time::sleep(hold).await;
+            let _ = tx.send(InternalEvent::ErrorExpired { error_gen });
+        }));
+
+        let pending = self.ledger.lock().unwrap().active_pending_count();
+        self.state.update_status(|s| {
+            s.state = VoiceState::Error;
+            s.detail = detail;
+            s.recording = false;
+            s.stopping = false;
+            s.stop_at = None;
+            s.error_until = Some(until);
+            s.session_id = session_id;
+            s.pending_finishes = pending;
+        });
+        self.sync_transient_hotkeys(true, true).await;
+    }
+
+    fn clear_error(&mut self) {
+        if let Some(timer) = self.error_timer.take() {
+            timer.abort();
+        }
+        self.last_error = None;
+        self.error_until = None;
+    }
+
+    async fn publish_status(&mut self) {
+        let pending = self.ledger.lock().unwrap().active_pending_count();
+        let now = Instant::now();
+        let error_active = self
+            .last_error
+            .is_some()
+            && self.error_until.is_some_and(|until| now < until);
+
+        let (state, detail, recording, stopping, stop_at, session_id) = match &self.active {
+            Some(active) if active.stopping => (
+                VoiceState::StoppingDelayed,
+                "等待停止延迟".to_string(),
+                true,
+                true,
+                active.stop_at,
+                active.session_id,
+            ),
+            Some(active) if active.asr_client.is_none() => (
+                VoiceState::Connecting,
+                "录音中，正在连接 ASR".to_string(),
+                true,
+                false,
+                None,
+                active.session_id,
+            ),
+            Some(active) => (
+                VoiceState::Recording,
+                "录音中".to_string(),
+                true,
+                false,
+                None,
+                active.session_id,
+            ),
+            None if pending > 0 => (
+                VoiceState::Stopping,
+                "正在停止并等待识别结果".to_string(),
+                false,
+                true,
+                None,
+                self.next_session_id,
+            ),
+            None if error_active => (
+                VoiceState::Error,
+                self.last_error.clone().unwrap_or_default(),
+                false,
+                false,
+                None,
+                self.next_session_id,
+            ),
+            None => (
+                VoiceState::Idle,
+                "等待热键".to_string(),
+                false,
+                false,
+                None,
+                self.next_session_id,
+            ),
+        };
+
+        let error_until = self.error_until;
+        self.state.update_status(|s| {
+            s.state = state;
+            s.detail = detail;
+            s.recording = recording;
+            s.stopping = stopping;
+            s.stop_at = stop_at;
+            s.error_until = error_until;
+            s.session_id = session_id;
+            s.pending_finishes = pending;
+        });
+
+        let need_cancel = state != VoiceState::Idle;
+        let need_retry = state == VoiceState::Error;
+        self.sync_transient_hotkeys(need_cancel, need_retry).await;
+    }
+
+    async fn sync_transient_hotkeys(&mut self, need_cancel: bool, need_retry: bool) {
+        if need_cancel && !self.cancel_registered {
+            if self.hotkey_registrar.register(CANCEL_COMBO).await.is_ok() {
+                self.cancel_registered = true;
+            }
+        } else if !need_cancel && self.cancel_registered {
+            let _ = self.hotkey_registrar.unregister(CANCEL_COMBO).await;
+            self.cancel_registered = false;
+        }
+
+        if need_retry && !self.retry_registered {
+            if self.hotkey_registrar.register(RETRY_COMBO).await.is_ok() {
+                self.retry_registered = true;
+            }
+        } else if !need_retry && self.retry_registered {
+            let _ = self.hotkey_registrar.unregister(RETRY_COMBO).await;
+            self.retry_registered = false;
+        }
+    }
+
+    async fn shutdown_cleanup(&mut self) {
+        self.clear_error();
+        if let Some(session) = self.detach_active() {
+            session.connect_cancel.cancel();
+            session.audio_stop.cancel();
+            let _ = session.audio_pump.await;
+            if let Some(client) = session.asr_client {
+                let _ = tokio::time::timeout(self.timeouts.close_client, client.close()).await;
+            }
+        }
+        self.sync_transient_hotkeys(false, false).await;
+        if let Some(combo) = self.voice_combo.take() {
+            let _ = self.hotkey_registrar.unregister(combo).await;
+        }
+    }
+}
+
+async fn wait_until_canceled(
+    ledger: &Arc<Mutex<SessionLedger>>,
+    notify: &Arc<tokio::sync::Notify>,
+    session_id: u64,
+) {
+    loop {
+        let notified = notify.notified();
+        if ledger.lock().unwrap().is_canceled(session_id) {
+            return;
+        }
+        notified.await;
+    }
+}
+
+async fn run_audio_pump(
+    mut recorder: Box<dyn AudioRecorder>,
+    mut asr_rx: oneshot::Receiver<Arc<dyn AsrClient>>,
+    stop: CancellationToken,
+) -> std::io::Result<Vec<u8>> {
+    let mut client: Option<Arc<dyn AsrClient>> = None;
+    let mut pre_connect_buf: Vec<u8> = Vec::new();
+    let mut chunk_buf = vec![0u8; 6400];
+
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => {
+                break;
+            }
+            Ok(c) = &mut asr_rx, if client.is_none() => {
+                if !pre_connect_buf.is_empty() {
+                    if let Err(err) = c.send_audio(&pre_connect_buf, false).await {
+                        warn!("flush pre-connect audio failed: {err}");
+                    }
+                    pre_connect_buf.clear();
+                }
+                client = Some(c);
+            }
+            read_res = recorder.read_chunk(&mut chunk_buf) => {
+                match read_res {
+                    Ok(0) => {
+                        debug!("audio recorder reached EOF");
+                        break;
+                    }
+                    Ok(n) => {
+                        if let Some(c) = &client {
+                            if let Err(err) = c.send_audio(&chunk_buf[..n], false).await {
+                                debug!("stream audio send error: {err}");
+                            }
+                        } else if pre_connect_buf.len() + n <= MAX_PRE_CONNECT_AUDIO_BYTES {
+                            pre_connect_buf.extend_from_slice(&chunk_buf[..n]);
+                        }
+                    }
+                    Err(err) => {
+                        error!("read audio error: {err}");
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut remaining = recorder.stop().await?;
+    if !pre_connect_buf.is_empty() {
+        pre_connect_buf.extend_from_slice(&remaining);
+        remaining = pre_connect_buf;
+    }
+    Ok(remaining)
+}
+
+fn short_error(msg: &str) -> String {
+    let clean = msg.trim().replace('\n', " ");
+    if clean.is_empty() {
+        return "未知错误".to_string();
+    }
+    if clean.chars().count() <= 120 {
+        clean
+    } else {
+        let prefix: String = clean.chars().take(120).collect();
+        format!("{prefix}...")
+    }
+}
+
+fn asr_connect_error_detail(msg: &str) -> String {
+    if msg.contains("HTTP 401") || msg.contains("HTTP 403") {
+        return "认证失败，请检查凭据配置。".to_string();
+    }
+    short_error(msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, VecDeque};
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Instant;
+
+    use async_trait::async_trait;
+    use tempfile::tempdir;
+    use tokio::sync::{Notify, broadcast};
+
+    use super::*;
+    use crate::config::{AsrProviderConfig, Config};
+    use crate::hotkey::{Combo, HotkeyEventKind, KeyCode, Modifier, parse_hotkey};
+    use crate::state::VoiceState;
+    use crate::{AsrClient, AsrCommon, AsrError, AsrResult, AudioRecorder, ProviderMeta};
+
+    struct MockRecorder {
+        chunks: VecDeque<Vec<u8>>,
+        remaining: Vec<u8>,
+    }
+
+    #[async_trait]
+    impl AudioRecorder for MockRecorder {
+        fn backend_name(&self) -> &str {
+            "mock"
+        }
+
+        async fn read_chunk(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(chunk) = self.chunks.pop_front() {
+                let n = chunk.len().min(buf.len());
+                buf[..n].copy_from_slice(&chunk[..n]);
+                return Ok(n);
+            }
+            std::future::pending().await
+        }
+
+        async fn stop(self: Box<Self>) -> std::io::Result<Vec<u8>> {
+            Ok(self.remaining)
+        }
+    }
+
+    struct MockRecorderFactory {
+        fail_next: AtomicUsize,
+        starts: AtomicUsize,
+    }
+
+    impl MockRecorderFactory {
+        fn new(fail_count: usize) -> Self {
+            Self {
+                fail_next: AtomicUsize::new(fail_count),
+                starts: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl AudioRecorderFactory for MockRecorderFactory {
+        fn start(&self, _device: Option<&str>, _gain: i32) -> std::io::Result<Box<dyn AudioRecorder>> {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            let prev = self.fail_next.load(Ordering::SeqCst);
+            if prev > 0
+                && self
+                    .fail_next
+                    .compare_exchange(prev, prev - 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+            {
+                return Err(std::io::Error::other("device busy"));
+            }
+            Ok(Box::new(MockRecorder {
+                chunks: VecDeque::from([vec![1, 2, 3, 4]]),
+                remaining: vec![5, 6],
+            }))
+        }
+
+        fn list_devices(&self) -> std::io::Result<Vec<String>> {
+            Ok(vec!["mock-mic".to_string()])
+        }
+    }
+
+    struct MockAsrClient {
+        connect_delay: Duration,
+        final_delay: Duration,
+        final_text: String,
+        text_store: Mutex<String>,
+        final_notify: Notify,
+        results_tx: broadcast::Sender<AsrResult>,
+    }
+
+    impl MockAsrClient {
+        fn new(connect_delay: Duration, final_delay: Duration, text: &str) -> Arc<Self> {
+            let (results_tx, _) = broadcast::channel(16);
+            Arc::new(Self {
+                connect_delay,
+                final_delay,
+                final_text: text.to_string(),
+                text_store: Mutex::new(String::new()),
+                final_notify: Notify::new(),
+                results_tx,
+            })
+        }
+    }
+
+    #[async_trait]
+    impl AsrClient for MockAsrClient {
+        async fn connect(&self) -> Result<(), AsrError> {
+            if !self.connect_delay.is_zero() {
+                tokio::time::sleep(self.connect_delay).await;
+            }
+            Ok(())
+        }
+
+        async fn send_audio(&self, _pcm: &[u8], is_last: bool) -> Result<(), AsrError> {
+            if is_last {
+                let text = self.final_text.clone();
+                let delay = self.final_delay;
+                if !delay.is_zero() {
+                    tokio::time::sleep(delay).await;
+                }
+                *self.text_store.lock().unwrap() = text.clone();
+                let _ = self.results_tx.send(AsrResult {
+                    text,
+                    is_final: true,
+                    error: None,
+                });
+                self.final_notify.notify_waiters();
+            }
+            Ok(())
+        }
+
+        fn results(&self) -> broadcast::Receiver<AsrResult> {
+            self.results_tx.subscribe()
+        }
+
+        async fn wait_final(&self) -> Result<(), AsrError> {
+            if !self.text_store.lock().unwrap().is_empty() {
+                return Ok(());
+            }
+            self.final_notify.notified().await;
+            Ok(())
+        }
+
+        fn last_text(&self) -> String {
+            self.text_store.lock().unwrap().clone()
+        }
+
+        async fn close(&self) -> Result<(), AsrError> {
+            Ok(())
+        }
+    }
+
+    struct MockAsrRegistry {
+        clients: Mutex<VecDeque<Arc<dyn AsrClient>>>,
+    }
+
+    impl MockAsrRegistry {
+        fn with_clients(clients: Vec<Arc<dyn AsrClient>>) -> Self {
+            Self {
+                clients: Mutex::new(VecDeque::from(clients)),
+            }
+        }
+    }
+
+    impl AsrRegistry for MockAsrRegistry {
+        fn provider_types(&self) -> Vec<String> {
+            vec!["mock".to_string()]
+        }
+
+        fn all_meta(&self) -> BTreeMap<String, ProviderMeta> {
+            BTreeMap::new()
+        }
+
+        fn create(
+            &self,
+            _provider_type: &str,
+            _common: AsrCommon,
+            _cfg: BTreeMap<String, String>,
+        ) -> Result<Arc<dyn AsrClient>, AsrError> {
+            self.clients
+                .lock()
+                .unwrap()
+                .pop_front()
+                .ok_or_else(|| AsrError::Config("no mock client left".to_string()))
+        }
+    }
+
+    #[derive(Default)]
+    struct MockHotkeyRegistrar {
+        registered: Mutex<Vec<Combo>>,
+        unregistered: Mutex<Vec<Combo>>,
+    }
+
+    #[async_trait]
+    impl HotkeyRegistrar for MockHotkeyRegistrar {
+        async fn register(&self, combo: Combo) -> Result<(), String> {
+            self.registered.lock().unwrap().push(combo);
+            Ok(())
+        }
+
+        async fn unregister(&self, combo: Combo) -> Result<(), String> {
+            self.unregistered.lock().unwrap().push(combo);
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct MockOutputDispatcher {
+        pasted: Mutex<Vec<String>>,
+        copied: Mutex<Vec<String>>,
+    }
+
+    #[async_trait]
+    impl OutputDispatcher for MockOutputDispatcher {
+        async fn copy_clipboard(&self, text: &str) -> Result<(), String> {
+            self.copied.lock().unwrap().push(text.to_string());
+            Ok(())
+        }
+
+        async fn paste_autotype(&self, text: &str) -> Result<(), String> {
+            self.pasted.lock().unwrap().push(text.to_string());
+            Ok(())
+        }
+    }
+
+    fn base_config(mode: &str, stop_delay_ms: i32) -> Config {
+        let mut cfg = Config::default();
+        cfg.voice.mode = mode.to_string();
+        cfg.voice.push_to_talk = "F9".to_string();
+        cfg.voice.stop_delay_ms = stop_delay_ms;
+        cfg.voice.auto_submit = true;
+        cfg.asr_providers.push(AsrProviderConfig {
+            name: "mock-asr".to_string(),
+            provider_type: "mock".to_string(),
+            default: true,
+            ..Default::default()
+        });
+        cfg
+    }
+
+    async fn wait_for_state(state: &AppState, expected: VoiceState, timeout: Duration) {
+        let mut rx = state.status_rx();
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            if rx.borrow().state == expected {
+                return;
+            }
+            let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(
+                !rem.is_zero(),
+                "timed out waiting for state {expected:?}, got {:?}",
+                rx.borrow().state
+            );
+            tokio::time::timeout(rem, rx.changed())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn toggle_mode_records_stops_and_dispatches_once() {
+        let dir = tempdir().unwrap();
+        let cfg = base_config("toggle", 20);
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+        let mut tr_rx = state.transcription_rx();
+
+        let registry = Arc::new(MockAsrRegistry::with_clients(vec![MockAsrClient::new(
+            Duration::ZERO,
+            Duration::from_millis(5),
+            "你好",
+        )]));
+        let rec_factory = Arc::new(MockRecorderFactory::new(0));
+        let registrar = Arc::new(MockHotkeyRegistrar::default());
+        let output = Arc::new(MockOutputDispatcher::default());
+
+        let (tx, rx) = mpsc::channel(32);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::new(
+            state.clone(),
+            registry,
+            rec_factory,
+            registrar,
+            output.clone(),
+        );
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+
+        let f9 = parse_hotkey("F9").unwrap();
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+
+        let ev = tokio::time::timeout(Duration::from_secs(2), tr_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev.text, "你好");
+        assert_eq!(ev.provider, "mock-asr");
+
+        wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(*output.pasted.lock().unwrap(), vec!["你好".to_string()]);
+        assert!(tr_rx.try_recv().is_err());
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn hold_mode_released_before_asr_connect_still_stops_and_dispatches() {
+        let dir = tempdir().unwrap();
+        let cfg = base_config("hold", 10);
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+        let mut tr_rx = state.transcription_rx();
+
+        let registry = Arc::new(MockAsrRegistry::with_clients(vec![MockAsrClient::new(
+            Duration::from_millis(80),
+            Duration::from_millis(5),
+            "短按测试",
+        )]));
+        let rec_factory = Arc::new(MockRecorderFactory::new(0));
+        let registrar = Arc::new(MockHotkeyRegistrar::default());
+        let output = Arc::new(MockOutputDispatcher::default());
+
+        let (tx, rx) = mpsc::channel(32);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::new(
+            state.clone(),
+            registry,
+            rec_factory,
+            registrar,
+            output.clone(),
+        );
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+
+        let f9 = parse_hotkey("F9").unwrap();
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyUp,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+
+        let ev = tokio::time::timeout(Duration::from_secs(2), tr_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev.text, "短按测试");
+        wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(*output.pasted.lock().unwrap(), vec!["短按测试".to_string()]);
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn escape_cancels_active_recording_and_suppresses_output() {
+        let dir = tempdir().unwrap();
+        let cfg = base_config("toggle", 10);
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+
+        let registry = Arc::new(MockAsrRegistry::with_clients(vec![MockAsrClient::new(
+            Duration::ZERO,
+            Duration::from_millis(120),
+            "不应输出",
+        )]));
+        let rec_factory = Arc::new(MockRecorderFactory::new(0));
+        let registrar = Arc::new(MockHotkeyRegistrar::default());
+        let output = Arc::new(MockOutputDispatcher::default());
+
+        let (tx, rx) = mpsc::channel(32);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::new(
+            state.clone(),
+            registry,
+            rec_factory,
+            registrar.clone(),
+            output.clone(),
+        );
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+
+        let f9 = parse_hotkey("F9").unwrap();
+        let esc = Combo {
+            mods: Modifier::NONE,
+            key: Some(KeyCode::Escape),
+        };
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+
+        // Trigger stop -> Stopping, then press Escape while ASR final is pending
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Stopping, Duration::from_secs(1)).await;
+
+        tx.send(HotkeyEvent {
+            combo: esc,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
+
+        // Wait past delayed ASR final and verify no output was dispatched and Escape was unregistered
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        assert!(output.pasted.lock().unwrap().is_empty());
+        assert!(registrar.unregistered.lock().unwrap().contains(&esc));
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn error_state_registers_retry_r_and_expires_after_timeout() {
+        let dir = tempdir().unwrap();
+        let cfg = base_config("toggle", 10);
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+
+        let registry = Arc::new(MockAsrRegistry::with_clients(vec![MockAsrClient::new(
+            Duration::ZERO,
+            Duration::from_millis(5),
+            "重试成功",
+        )]));
+        let rec_factory = Arc::new(MockRecorderFactory::new(2));
+        let registrar = Arc::new(MockHotkeyRegistrar::default());
+        let output = Arc::new(MockOutputDispatcher::default());
+
+        let (tx, rx) = mpsc::channel(32);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::with_timeouts(
+            state.clone(),
+            registry,
+            rec_factory.clone(),
+            registrar.clone(),
+            output.clone(),
+            VoiceTimeouts {
+                error_hold: Duration::from_millis(80),
+                ..VoiceTimeouts::default()
+            },
+        );
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+
+        let f9 = parse_hotkey("F9").unwrap();
+        let esc = Combo {
+            mods: Modifier::NONE,
+            key: Some(KeyCode::Escape),
+        };
+        let retry_r = Combo {
+            mods: Modifier::NONE,
+            key: Some(KeyCode::R),
+        };
+
+        // First attempt fails -> Error state, then expires back to Idle after error_hold
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Error, Duration::from_secs(1)).await;
+        {
+            let reg = registrar.registered.lock().unwrap();
+            assert!(reg.contains(&esc));
+            assert!(reg.contains(&retry_r));
+        }
+        wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
+        assert!(registrar.unregistered.lock().unwrap().contains(&retry_r));
+
+        // Second attempt also fails -> press R immediately to retry -> third succeeds!
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Error, Duration::from_secs(1)).await;
+
+        tx.send(HotkeyEvent {
+            combo: retry_r,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+        assert_eq!(rec_factory.starts.load(Ordering::SeqCst), 3);
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn toggle_during_stop_delay_detaches_old_and_starts_new_session() {
+        let dir = tempdir().unwrap();
+        let cfg = base_config("toggle", 120);
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+        let mut tr_rx = state.transcription_rx();
+
+        let registry = Arc::new(MockAsrRegistry::with_clients(vec![
+            MockAsrClient::new(Duration::ZERO, Duration::from_millis(10), "第一句"),
+            MockAsrClient::new(Duration::ZERO, Duration::from_millis(10), "第二句"),
+        ]));
+        let rec_factory = Arc::new(MockRecorderFactory::new(0));
+        let registrar = Arc::new(MockHotkeyRegistrar::default());
+        let output = Arc::new(MockOutputDispatcher::default());
+
+        let (tx, rx) = mpsc::channel(32);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::new(
+            state.clone(),
+            registry,
+            rec_factory,
+            registrar,
+            output.clone(),
+        );
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+
+        let f9 = parse_hotkey("F9").unwrap();
+        // Start session 1
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+        let sid1 = state.status_rx().borrow().session_id;
+
+        // Enter StoppingDelayed for session 1
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::StoppingDelayed, Duration::from_secs(1)).await;
+
+        // Press again during stop delay -> detaches session 1 (finishes in background) & starts session 2
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+        let sid2 = state.status_rx().borrow().session_id;
+        assert!(sid2 > sid1);
+
+        let ev1 = tokio::time::timeout(Duration::from_secs(2), tr_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev1.text, "第一句");
+
+        // Stop session 2
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        let ev2 = tokio::time::timeout(Duration::from_secs(2), tr_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev2.text, "第二句");
+
+        wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        let pasted = output.pasted.lock().unwrap().clone();
+        assert_eq!(pasted, vec!["第一句".to_string(), "第二句".to_string()]);
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    struct HangingFinalAsrClient {
+        results_tx: broadcast::Sender<AsrResult>,
+        close_started: Arc<Notify>,
+        close_release: Option<Arc<Notify>>,
+    }
+
+    impl HangingFinalAsrClient {
+        fn new(close_started: Arc<Notify>, close_release: Option<Arc<Notify>>) -> Arc<Self> {
+            let (results_tx, _) = broadcast::channel(16);
+            Arc::new(Self {
+                results_tx,
+                close_started,
+                close_release,
+            })
+        }
+    }
+
+    #[async_trait]
+    impl AsrClient for HangingFinalAsrClient {
+        async fn connect(&self) -> Result<(), AsrError> {
+            Ok(())
+        }
+
+        async fn send_audio(&self, _pcm: &[u8], _is_last: bool) -> Result<(), AsrError> {
+            Ok(())
+        }
+
+        fn results(&self) -> broadcast::Receiver<AsrResult> {
+            self.results_tx.subscribe()
+        }
+
+        async fn wait_final(&self) -> Result<(), AsrError> {
+            std::future::pending().await
+        }
+
+        fn last_text(&self) -> String {
+            String::new()
+        }
+
+        async fn close(&self) -> Result<(), AsrError> {
+            self.close_started.notify_waiters();
+            if let Some(release) = &self.close_release {
+                release.notified().await;
+            }
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn finish_timeout_does_not_clobber_active_session_or_register_retry() {
+        let dir = tempdir().unwrap();
+        let cfg = base_config("toggle", 120);
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+        let mut tr_rx = state.transcription_rx();
+
+        let close_started = Arc::new(Notify::new());
+        let registry = Arc::new(MockAsrRegistry::with_clients(vec![
+            HangingFinalAsrClient::new(close_started, None),
+            MockAsrClient::new(Duration::ZERO, Duration::from_millis(5), "第二句"),
+        ]));
+        let rec_factory = Arc::new(MockRecorderFactory::new(0));
+        let registrar = Arc::new(MockHotkeyRegistrar::default());
+        let output = Arc::new(MockOutputDispatcher::default());
+
+        let (tx, rx) = mpsc::channel(32);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::with_timeouts(
+            state.clone(),
+            registry,
+            rec_factory,
+            registrar.clone(),
+            output.clone(),
+            VoiceTimeouts {
+                wait_final: Duration::from_millis(60),
+                close_client: Duration::from_millis(50),
+                ..VoiceTimeouts::default()
+            },
+        );
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+
+        let f9 = parse_hotkey("F9").unwrap();
+        // Start session 1
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+
+        // Enter StoppingDelayed for session 1
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::StoppingDelayed, Duration::from_secs(1)).await;
+
+        // Restart into session 2 while session 1 finishes in background and times out
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+        let sid2 = state.status_rx().borrow().session_id;
+
+        // Wait past session 1's wait_final timeout
+        tokio::time::sleep(Duration::from_millis(140)).await;
+
+        let st = state.current_status();
+        assert_eq!(st.state, VoiceState::Recording);
+        assert!(st.recording);
+        assert_eq!(st.session_id, sid2);
+        assert_eq!(st.pending_finishes, 0);
+        assert!(
+            !registrar.registered.lock().unwrap().contains(&RETRY_COMBO),
+            "background finish timeout must not register RETRY_COMBO while session 2 is active"
+        );
+        assert!(state.recent_logs().iter().any(|l| l.contains("识别超时")));
+
+        // Session 2 can still stop and transcribe normally
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        let ev = tokio::time::timeout(Duration::from_secs(2), tr_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev.text, "第二句");
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn escape_during_close_after_wait_final_timeout_does_not_resurrect_error() {
+        let dir = tempdir().unwrap();
+        let cfg = base_config("toggle", 0);
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+
+        let close_started = Arc::new(Notify::new());
+        let close_release = Arc::new(Notify::new());
+        let registry = Arc::new(MockAsrRegistry::with_clients(vec![
+            HangingFinalAsrClient::new(close_started.clone(), Some(close_release.clone())),
+        ]));
+        let rec_factory = Arc::new(MockRecorderFactory::new(0));
+        let registrar = Arc::new(MockHotkeyRegistrar::default());
+        let output = Arc::new(MockOutputDispatcher::default());
+
+        let (tx, rx) = mpsc::channel(32);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::with_timeouts(
+            state.clone(),
+            registry,
+            rec_factory,
+            registrar.clone(),
+            output,
+            VoiceTimeouts {
+                wait_final: Duration::from_millis(40),
+                close_client: Duration::from_secs(2),
+                ..VoiceTimeouts::default()
+            },
+        );
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+
+        let f9 = parse_hotkey("F9").unwrap();
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+
+        // Stop -> wait_final times out -> enters client.close()
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), close_started.notified())
+            .await
+            .unwrap();
+
+        // User cancels with Escape while close() is still running
+        tx.send(HotkeyEvent {
+            combo: CANCEL_COMBO,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
+
+        // Let close() finish and deliver FinishCompleted
+        close_release.notify_waiters();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+
+        assert_eq!(state.current_status().state, VoiceState::Idle);
+        assert!(
+            !registrar.registered.lock().unwrap().contains(&RETRY_COMBO),
+            "canceled finish must not resurrect Error or register RETRY_COMBO"
+        );
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    struct EofRecorder {
+        chunks: VecDeque<Vec<u8>>,
+        remaining: Vec<u8>,
+        read_calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl AudioRecorder for EofRecorder {
+        fn backend_name(&self) -> &str {
+            "eof-mock"
+        }
+
+        async fn read_chunk(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.read_calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(chunk) = self.chunks.pop_front() {
+                let n = chunk.len().min(buf.len());
+                buf[..n].copy_from_slice(&chunk[..n]);
+                return Ok(n);
+            }
+            Ok(0)
+        }
+
+        async fn stop(self: Box<Self>) -> std::io::Result<Vec<u8>> {
+            Ok(self.remaining)
+        }
+    }
+
+    #[tokio::test]
+    async fn audio_pump_exits_cleanly_on_recorder_eof_without_spinning() {
+        let read_calls = Arc::new(AtomicUsize::new(0));
+        let rec = EofRecorder {
+            chunks: VecDeque::from([vec![10, 20, 30, 40]]),
+            remaining: vec![50, 60],
+            read_calls: read_calls.clone(),
+        };
+        let (_asr_tx, asr_rx) = oneshot::channel();
+        let stop = CancellationToken::new();
+
+        let remaining = tokio::time::timeout(
+            Duration::from_millis(200),
+            run_audio_pump(Box::new(rec), asr_rx, stop),
+        )
+        .await
+        .expect("run_audio_pump should break on Ok(0) EOF instead of spinning")
+        .unwrap();
+
+        assert_eq!(remaining, vec![10, 20, 30, 40, 50, 60]);
+        assert_eq!(read_calls.load(Ordering::SeqCst), 2);
+    }
+
+    struct TrackingRecorder {
+        stopped: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait]
+    impl AudioRecorder for TrackingRecorder {
+        fn backend_name(&self) -> &str {
+            "tracking"
+        }
+
+        async fn read_chunk(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+            std::future::pending().await
+        }
+
+        async fn stop(self: Box<Self>) -> std::io::Result<Vec<u8>> {
+            self.stopped.store(true, Ordering::SeqCst);
+            Ok(Vec::new())
+        }
+    }
+
+    struct TrackingRecorderFactory {
+        stopped: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl AudioRecorderFactory for TrackingRecorderFactory {
+        fn start(&self, _device: Option<&str>, _gain: i32) -> std::io::Result<Box<dyn AudioRecorder>> {
+            Ok(Box::new(TrackingRecorder {
+                stopped: self.stopped.clone(),
+            }))
+        }
+
+        fn list_devices(&self) -> std::io::Result<Vec<String>> {
+            Ok(Vec::new())
+        }
+    }
+
+    struct TrackingCloseAsrClient {
+        results_tx: broadcast::Sender<AsrResult>,
+        closed: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    #[async_trait]
+    impl AsrClient for TrackingCloseAsrClient {
+        async fn connect(&self) -> Result<(), AsrError> {
+            Ok(())
+        }
+        async fn send_audio(&self, _pcm: &[u8], _is_last: bool) -> Result<(), AsrError> {
+            Ok(())
+        }
+        fn results(&self) -> broadcast::Receiver<AsrResult> {
+            self.results_tx.subscribe()
+        }
+        async fn wait_final(&self) -> Result<(), AsrError> {
+            std::future::pending().await
+        }
+        fn last_text(&self) -> String {
+            String::new()
+        }
+        async fn close(&self) -> Result<(), AsrError> {
+            self.closed.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn disabling_voice_via_config_hot_reload_stops_active_recording() {
+        let dir = tempdir().unwrap();
+        let cfg = base_config("toggle", 10);
+        let state = AppState::new(cfg.clone(), dir.path().join("stats.json"));
+
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let closed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (results_tx, _) = broadcast::channel(16);
+        let registry = Arc::new(MockAsrRegistry::with_clients(vec![Arc::new(
+            TrackingCloseAsrClient {
+                results_tx,
+                closed: closed.clone(),
+            },
+        )]));
+        let rec_factory = Arc::new(TrackingRecorderFactory {
+            stopped: stopped.clone(),
+        });
+        let registrar = Arc::new(MockHotkeyRegistrar::default());
+        let output = Arc::new(MockOutputDispatcher::default());
+
+        let (tx, rx) = mpsc::channel(32);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::new(
+            state.clone(),
+            registry,
+            rec_factory,
+            registrar.clone(),
+            output,
+        );
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+
+        let f9 = parse_hotkey("F9").unwrap();
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+
+        let mut disabled_cfg = cfg;
+        disabled_cfg.voice.enabled = false;
+        state.publish_config(disabled_cfg);
+
+        wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
+        for _ in 0..40 {
+            if stopped.load(Ordering::SeqCst) && closed.load(Ordering::SeqCst) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            stopped.load(Ordering::SeqCst),
+            "recorder must be stopped when voice.enabled becomes false"
+        );
+        assert!(
+            closed.load(Ordering::SeqCst),
+            "ASR client must be closed when voice.enabled becomes false"
+        );
+        let unreg = registrar.unregistered.lock().unwrap().clone();
+        assert!(unreg.contains(&f9));
+        assert!(unreg.contains(&CANCEL_COMBO));
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    struct BurstAsrClient {
+        results_tx: broadcast::Sender<AsrResult>,
+    }
+
+    #[async_trait]
+    impl AsrClient for BurstAsrClient {
+        async fn connect(&self) -> Result<(), AsrError> {
+            Ok(())
+        }
+        async fn send_audio(&self, _pcm: &[u8], _is_last: bool) -> Result<(), AsrError> {
+            Ok(())
+        }
+        fn results(&self) -> broadcast::Receiver<AsrResult> {
+            self.results_tx.subscribe()
+        }
+        async fn wait_final(&self) -> Result<(), AsrError> {
+            Ok(())
+        }
+        fn last_text(&self) -> String {
+            String::new()
+        }
+        async fn close(&self) -> Result<(), AsrError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn result_log_listener_recovers_from_broadcast_lag_and_logs_final() {
+        let dir = tempdir().unwrap();
+        let cfg = base_config("toggle", 10);
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+
+        // Capacity 4 makes overflowing broadcast easy and deterministic.
+        let (results_tx, _) = broadcast::channel(4);
+        let client = Arc::new(BurstAsrClient {
+            results_tx: results_tx.clone(),
+        });
+        let registry = Arc::new(MockAsrRegistry::with_clients(vec![client]));
+        let rec_factory = Arc::new(MockRecorderFactory::new(0));
+        let registrar = Arc::new(MockHotkeyRegistrar::default());
+        let output = Arc::new(MockOutputDispatcher::default());
+
+        let (tx, rx) = mpsc::channel(32);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::new(state.clone(), registry, rec_factory, registrar, output);
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+
+        let f9 = parse_hotkey("F9").unwrap();
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+        // Ensure spawned result listener is subscribed and parked.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        // Burst more than channel capacity (4) synchronously to trigger RecvError::Lagged,
+        // followed by a final result that must still be logged.
+        for i in 0..12 {
+            let _ = results_tx.send(AsrResult {
+                text: format!("partial-{i}"),
+                is_final: false,
+                error: None,
+            });
+        }
+        let _ = results_tx.send(AsrResult {
+            text: "滞后后的最终结果".to_string(),
+            is_final: true,
+            error: None,
+        });
+
+        let mut saw_final = false;
+        for _ in 0..30 {
+            if state
+                .recent_logs()
+                .iter()
+                .any(|l| l.contains("滞后后的最终结果"))
+            {
+                saw_final = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            saw_final,
+            "result log listener must continue after RecvError::Lagged and log final text"
+        );
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+}
