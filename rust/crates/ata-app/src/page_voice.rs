@@ -1,0 +1,936 @@
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ata_core::{
+    AppState, AudioRecorderFactory, Config, VoiceState, VoiceStats, VoiceStatus, parse_hotkey,
+    save_config, validate_voice_hotkey,
+};
+use ata_wayland::DoctorReport;
+use gtk4::{gdk, glib, prelude::*};
+use libadwaita as adw;
+use libadwaita::prelude::*;
+use tokio::sync::mpsc;
+
+use crate::BackendCommand;
+use crate::autostart::sync_autostart;
+use crate::viewmodel::{VoiceDoubaoForm, apply_voice_and_doubao_form, gdk_key_to_combo};
+
+pub(crate) struct VoicePage {
+    pub root: gtk4::Box,
+    doctor_banner: adw::Banner,
+    state_badge: gtk4::Label,
+    detail_label: gtk4::Label,
+    countdown_label: gtk4::Label,
+    partial_label: gtk4::Label,
+    cancel_btn: gtk4::Button,
+    retry_btn: gtk4::Button,
+    sessions_value: gtk4::Label,
+    chars_value: gtk4::Label,
+    avg_cpm_value: gtk4::Label,
+    recent_cpm_value: gtk4::Label,
+
+    enabled_row: adw::SwitchRow,
+    auto_submit_row: adw::SwitchRow,
+    capsule_enabled_row: adw::SwitchRow,
+    capsule_pos_row: adw::ComboRow,
+    autostart_row: adw::SwitchRow,
+    notify_error_row: adw::SwitchRow,
+    hotkey_value: Rc<RefCell<String>>,
+    hotkey_label: gtk4::Label,
+    mode_row: adw::ComboRow,
+    device_row: adw::ComboRow,
+    device_list: Rc<RefCell<Vec<String>>>,
+    custom_device_row: adw::EntryRow,
+    gain_row: adw::SpinRow,
+    stop_delay_row: adw::SpinRow,
+    hotwords_row: adw::EntryRow,
+
+    app_key_row: adw::PasswordEntryRow,
+    access_key_row: adw::PasswordEntryRow,
+    resource_id_row: adw::EntryRow,
+
+    suppress_signals: Rc<Cell<bool>>,
+    countdown_deadline: Rc<Cell<Option<(Instant, &'static str)>>>,
+    countdown_source: Rc<RefCell<Option<glib::SourceId>>>,
+
+    state: Arc<AppState>,
+    recorder_factory: Arc<dyn AudioRecorderFactory>,
+    config_path: PathBuf,
+    key_path: Option<PathBuf>,
+    backend_cmd_tx: mpsc::UnboundedSender<BackendCommand>,
+    toast_overlay: adw::ToastOverlay,
+    tokio_handle: tokio::runtime::Handle,
+}
+
+impl VoicePage {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        state: Arc<AppState>,
+        recorder_factory: Arc<dyn AudioRecorderFactory>,
+        initial_doctor: &DoctorReport,
+        config_path: PathBuf,
+        key_path: Option<PathBuf>,
+        backend_cmd_tx: mpsc::UnboundedSender<BackendCommand>,
+        parent_window: adw::ApplicationWindow,
+        toast_overlay: adw::ToastOverlay,
+        tokio_handle: tokio::runtime::Handle,
+        on_open_diagnostics: Rc<dyn Fn()>,
+    ) -> Rc<Self> {
+        let root = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(0)
+            .build();
+
+        let doctor_banner = adw::Banner::builder()
+            .title("环境诊断发现必需项未就绪，语音热键已暂停")
+            .button_label("前往环境诊断")
+            .revealed(!initial_doctor.healthy())
+            .build();
+        {
+            let cb = on_open_diagnostics.clone();
+            doctor_banner.connect_button_clicked(move |_| cb());
+        }
+        root.append(&doctor_banner);
+
+        let content = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(16)
+            .margin_top(18)
+            .margin_bottom(24)
+            .margin_start(18)
+            .margin_end(18)
+            .build();
+
+        // ── Live status card ─────────────────────────────────────────────
+        let status_card = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(10)
+            .margin_top(2)
+            .css_classes(["card"])
+            .build();
+
+        let status_inner = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(8)
+            .margin_top(14)
+            .margin_bottom(14)
+            .margin_start(16)
+            .margin_end(16)
+            .build();
+
+        let status_top = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(10)
+            .build();
+
+        let state_badge = gtk4::Label::builder()
+            .label("待机")
+            .css_classes(["heading"])
+            .build();
+        let detail_label = gtk4::Label::builder()
+            .label("等待热键")
+            .xalign(0.0)
+            .hexpand(true)
+            .wrap(true)
+            .css_classes(["dim-label"])
+            .build();
+        let countdown_label = gtk4::Label::builder()
+            .visible(false)
+            .css_classes(["numeric", "dim-label"])
+            .build();
+        let cancel_btn = gtk4::Button::builder()
+            .label("取消")
+            .visible(false)
+            .css_classes(["destructive-action"])
+            .build();
+        let retry_btn = gtk4::Button::builder()
+            .label("重试")
+            .visible(false)
+            .css_classes(["suggested-action"])
+            .build();
+
+        {
+            let cmd_tx = backend_cmd_tx.clone();
+            cancel_btn.connect_clicked(move |_| {
+                let _ = cmd_tx.send(BackendCommand::CancelRecording);
+            });
+        }
+        {
+            let cmd_tx = backend_cmd_tx.clone();
+            retry_btn.connect_clicked(move |_| {
+                let _ = cmd_tx.send(BackendCommand::RetryRecording);
+            });
+        }
+
+        status_top.append(&state_badge);
+        status_top.append(&detail_label);
+        status_top.append(&countdown_label);
+        status_top.append(&cancel_btn);
+        status_top.append(&retry_btn);
+        status_inner.append(&status_top);
+
+        let partial_label = gtk4::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .visible(false)
+            .css_classes(["body"])
+            .build();
+        status_inner.append(&partial_label);
+
+        status_card.append(&status_inner);
+        content.append(&status_card);
+
+        // ── Usage metrics strip ──────────────────────────────────────────
+        let stats_grid = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(10)
+            .homogeneous(true)
+            .build();
+
+        let (sessions_box, sessions_value) = build_stat_tile("总次数", "0");
+        let (chars_box, chars_value) = build_stat_tile("总字数", "0");
+        let (avg_box, avg_cpm_value) = build_stat_tile("平均语速", "0 字/分");
+        let (recent_box, recent_cpm_value) = build_stat_tile("最近语速", "0 字/分");
+        stats_grid.append(&sessions_box);
+        stats_grid.append(&chars_box);
+        stats_grid.append(&avg_box);
+        stats_grid.append(&recent_box);
+        content.append(&stats_grid);
+
+        // ── Voice Settings PreferencesGroup ──────────────────────────────
+        let voice_group = adw::PreferencesGroup::builder()
+            .title("语音设置")
+            .description("全局热键、PipeWire 采集与 GNOME 原生胶囊选项")
+            .build();
+
+        let enabled_row = adw::SwitchRow::builder()
+            .title("启用语音输入")
+            .subtitle("关闭后暂停全局热键监听")
+            .build();
+        let auto_submit_row = adw::SwitchRow::builder()
+            .title("自动上屏")
+            .subtitle("识别完成后通过 /dev/uinput Shift+Insert 自动粘贴到当前输入框")
+            .build();
+        let capsule_enabled_row = adw::SwitchRow::builder()
+            .title("显示原生语音胶囊")
+            .subtitle("在 GNOME 桌面显示无焦点抢占的录音与实时字幕胶囊")
+            .build();
+        let capsule_pos_row = adw::ComboRow::builder()
+            .title("胶囊位置")
+            .model(&gtk4::StringList::new(&["底部居中", "顶部居中"]))
+            .build();
+        let autostart_row = adw::SwitchRow::builder()
+            .title("开机静默到托盘")
+            .subtitle("登录 GNOME 后自动执行 koe --background，不弹出主窗口")
+            .build();
+        let notify_error_row = adw::SwitchRow::builder()
+            .title("出错时系统通知")
+            .subtitle("识别或环境检查异常时发送 GNOME 桌面通知")
+            .build();
+
+        let hotkey_value = Rc::new(RefCell::new("F9".to_string()));
+        let hotkey_label = gtk4::Label::builder()
+            .label("F9")
+            .valign(gtk4::Align::Center)
+            .css_classes(["monospace", "heading"])
+            .build();
+        let capture_btn = gtk4::Button::builder()
+            .label("按键捕获")
+            .valign(gtk4::Align::Center)
+            .build();
+        let hotkey_suffix = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(10)
+            .build();
+        hotkey_suffix.append(&hotkey_label);
+        hotkey_suffix.append(&capture_btn);
+
+        let hotkey_row = adw::ActionRow::builder()
+            .title("语音热键")
+            .subtitle("支持功能键、组合键或修饰键组合（如 F9、Alt+F8、Alt+Super）")
+            .build();
+        hotkey_row.add_suffix(&hotkey_suffix);
+
+        let mode_row = adw::ComboRow::builder()
+            .title("录音模式")
+            .model(&gtk4::StringList::new(&[
+                "按键切换 (toggle)",
+                "按住说话 (hold)",
+            ]))
+            .build();
+
+        let device_list = Rc::new(RefCell::new(vec![String::new()]));
+        let device_row = adw::ComboRow::builder()
+            .title("输入设备")
+            .subtitle("异步探测 PipeWire / ALSA 麦克风源")
+            .model(&gtk4::StringList::new(&["系统默认"]))
+            .build();
+        let refresh_dev_btn = gtk4::Button::builder()
+            .label("刷新设备")
+            .valign(gtk4::Align::Center)
+            .build();
+        device_row.add_suffix(&refresh_dev_btn);
+
+        let custom_device_row = adw::EntryRow::builder()
+            .title("自定义设备名称（留空使用上方选择或系统默认）")
+            .build();
+
+        let gain_row = adw::SpinRow::builder()
+            .title("软件增益")
+            .subtitle("0 表示原始音量，范围 0–10")
+            .adjustment(&gtk4::Adjustment::new(0.0, 0.0, 10.0, 1.0, 2.0, 0.0))
+            .digits(0)
+            .build();
+
+        let stop_delay_row = adw::SpinRow::builder()
+            .title("停止延迟 (ms)")
+            .subtitle("松开/停止热键后额外缓冲毫秒数，范围 0–5000")
+            .adjustment(&gtk4::Adjustment::new(0.0, 0.0, 5000.0, 50.0, 200.0, 0.0))
+            .digits(0)
+            .build();
+
+        let hotwords_row = adw::EntryRow::builder()
+            .title("识别热词（逗号分隔，项目名/术语将透传至豆包 ASR）")
+            .build();
+
+        voice_group.add(&enabled_row);
+        voice_group.add(&auto_submit_row);
+        voice_group.add(&capsule_enabled_row);
+        voice_group.add(&capsule_pos_row);
+        voice_group.add(&autostart_row);
+        voice_group.add(&notify_error_row);
+        voice_group.add(&hotkey_row);
+        voice_group.add(&mode_row);
+        voice_group.add(&device_row);
+        voice_group.add(&custom_device_row);
+        voice_group.add(&gain_row);
+        voice_group.add(&stop_delay_row);
+        voice_group.add(&hotwords_row);
+        content.append(&voice_group);
+
+        // ── Doubao Streaming ASR PreferencesGroup ────────────────────────
+        let doubao_group = adw::PreferencesGroup::builder()
+            .title("豆包流式 ASR")
+            .description("字节火山引擎 BigModel 流式语音识别，保存时自动 AES-256-GCM 加密")
+            .build();
+
+        let app_key_row = adw::PasswordEntryRow::builder().title("App Key").build();
+        let access_key_row = adw::PasswordEntryRow::builder().title("Access Key").build();
+        let resource_id_row = adw::EntryRow::builder().title("Resource ID").build();
+
+        doubao_group.add(&app_key_row);
+        doubao_group.add(&access_key_row);
+        doubao_group.add(&resource_id_row);
+        content.append(&doubao_group);
+
+        let save_row = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .halign(gtk4::Align::End)
+            .spacing(10)
+            .build();
+        let save_btn = gtk4::Button::builder()
+            .label("保存配置")
+            .css_classes(["suggested-action", "pill"])
+            .build();
+        save_row.append(&save_btn);
+        content.append(&save_row);
+
+        let clamp = adw::Clamp::builder()
+            .maximum_size(820)
+            .child(&content)
+            .build();
+        let scroller = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .vexpand(true)
+            .child(&clamp)
+            .build();
+        root.append(&scroller);
+
+        let page = Rc::new(Self {
+            root,
+            doctor_banner,
+            state_badge,
+            detail_label,
+            countdown_label,
+            partial_label,
+            cancel_btn,
+            retry_btn,
+            sessions_value,
+            chars_value,
+            avg_cpm_value,
+            recent_cpm_value,
+            enabled_row,
+            auto_submit_row,
+            capsule_enabled_row,
+            capsule_pos_row,
+            autostart_row,
+            notify_error_row,
+            hotkey_value,
+            hotkey_label,
+            mode_row,
+            device_row,
+            device_list,
+            custom_device_row,
+            gain_row,
+            stop_delay_row,
+            hotwords_row,
+            app_key_row,
+            access_key_row,
+            resource_id_row,
+            suppress_signals: Rc::new(Cell::new(false)),
+            countdown_deadline: Rc::new(Cell::new(None)),
+            countdown_source: Rc::new(RefCell::new(None)),
+            state: state.clone(),
+            recorder_factory,
+            config_path,
+            key_path,
+            backend_cmd_tx,
+            toast_overlay,
+            tokio_handle,
+        });
+
+        // Populate initial UI from AppState.
+        page.apply_config_to_widgets(&state.current_config());
+        page.update_status(&state.current_status());
+        page.update_partial_text(&state.current_partial_text());
+        page.update_stats(*state.stats_rx().borrow());
+        page.refresh_devices(false);
+
+        // Save button click handler.
+        {
+            let p = page.clone();
+            save_btn.connect_clicked(move |_| {
+                p.persist_form(true);
+            });
+        }
+
+        // Quick toggles auto-save (guarded by suppress_signals so external reloads don't loop).
+        for switch in [
+            &page.enabled_row,
+            &page.auto_submit_row,
+            &page.capsule_enabled_row,
+            &page.autostart_row,
+            &page.notify_error_row,
+        ] {
+            let p = page.clone();
+            switch.connect_active_notify(move |_| {
+                if !p.suppress_signals.get() {
+                    p.persist_form(false);
+                }
+            });
+        }
+
+        {
+            let p = page.clone();
+            page.capsule_pos_row.connect_selected_notify(move |_| {
+                if !p.suppress_signals.get() {
+                    p.persist_form(false);
+                }
+            });
+        }
+
+        // Selecting a detected device populates custom_device_row.
+        {
+            let p = page.clone();
+            page.device_row.connect_selected_notify(move |combo| {
+                if p.suppress_signals.get() {
+                    return;
+                }
+                let idx = combo.selected() as usize;
+                let dev = p
+                    .device_list
+                    .borrow()
+                    .get(idx)
+                    .cloned()
+                    .unwrap_or_default();
+                p.suppress_signals.set(true);
+                p.custom_device_row.set_text(&dev);
+                p.suppress_signals.set(false);
+            });
+        }
+
+        // Refresh devices asynchronously.
+        {
+            let p = page.clone();
+            refresh_dev_btn.connect_clicked(move |_| {
+                p.refresh_devices(true);
+            });
+        }
+
+        // Hotkey capture modal dialog.
+        {
+            let p = page.clone();
+            let win_ref = parent_window;
+            capture_btn.connect_clicked(move |_| {
+                open_hotkey_capture_dialog(&p, &win_ref);
+            });
+        }
+
+        page
+    }
+
+    pub fn update_doctor(&self, report: &DoctorReport) {
+        self.doctor_banner.set_revealed(!report.healthy());
+    }
+
+    pub fn update_status(&self, status: &VoiceStatus) {
+        let badge = match status.state {
+            VoiceState::Idle => "待机",
+            VoiceState::Connecting => "连接中",
+            VoiceState::Recording => "录音中",
+            VoiceState::StoppingDelayed => "即将停止",
+            VoiceState::Stopping => "识别中",
+            VoiceState::Error => "出错",
+        };
+        self.state_badge.set_text(badge);
+        self.detail_label.set_text(&status.detail);
+
+        let show_cancel = matches!(
+            status.state,
+            VoiceState::Connecting
+                | VoiceState::Recording
+                | VoiceState::StoppingDelayed
+                | VoiceState::Stopping
+        );
+        self.cancel_btn.set_visible(show_cancel);
+        self.retry_btn
+            .set_visible(status.state == VoiceState::Error);
+
+        let deadline = match status.state {
+            VoiceState::StoppingDelayed => status.stop_at.map(|t| (t, "停止倒计时")),
+            VoiceState::Error => status.error_until.map(|t| (t, "自动恢复")),
+            _ => None,
+        };
+        self.countdown_deadline.set(deadline);
+        self.sync_countdown_timer();
+    }
+
+    pub fn update_partial_text(&self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            self.partial_label.set_text("");
+            self.partial_label.set_visible(false);
+        } else {
+            self.partial_label.set_text(&format!("实时识别：{trimmed}"));
+            self.partial_label.set_visible(true);
+        }
+    }
+
+    pub fn update_stats(&self, stats: VoiceStats) {
+        self.sessions_value.set_text(&stats.sessions.to_string());
+        self.chars_value.set_text(&stats.chars.to_string());
+        let avg_cpm = if stats.audio_duration_ms > 0 {
+            ((stats.chars as f64) * 60_000.0 / (stats.audio_duration_ms as f64)).round() as u64
+        } else {
+            0
+        };
+        let recent_cpm = if stats.last_audio_duration_ms > 0 {
+            ((stats.last_text_chars as f64) * 60_000.0 / (stats.last_audio_duration_ms as f64))
+                .round() as u64
+        } else {
+            0
+        };
+        self.avg_cpm_value.set_text(&format!("{avg_cpm} 字/分"));
+        self.recent_cpm_value
+            .set_text(&format!("{recent_cpm} 字/分"));
+    }
+
+    pub fn apply_config_to_widgets(&self, cfg: &Config) {
+        let form = VoiceDoubaoForm::from_config(cfg);
+        self.suppress_signals.set(true);
+
+        self.enabled_row.set_active(form.enabled);
+        self.auto_submit_row.set_active(form.auto_submit);
+        self.capsule_enabled_row.set_active(form.capsule_enabled);
+        self.capsule_pos_row
+            .set_selected(if form.capsule_position == "top-center" {
+                1
+            } else {
+                0
+            });
+        self.autostart_row.set_active(form.autostart);
+        self.notify_error_row.set_active(form.notify_on_error);
+
+        *self.hotkey_value.borrow_mut() = form.push_to_talk.clone();
+        self.hotkey_label.set_text(&form.push_to_talk);
+
+        self.mode_row
+            .set_selected(if form.mode == "hold" { 1 } else { 0 });
+
+        let dev_idx = self
+            .device_list
+            .borrow()
+            .iter()
+            .position(|d| d == &form.device)
+            .unwrap_or(0);
+        self.device_row.set_selected(dev_idx as u32);
+        self.custom_device_row.set_text(&form.device);
+
+        self.gain_row.set_value(f64::from(form.gain));
+        self.stop_delay_row.set_value(f64::from(form.stop_delay_ms));
+        self.hotwords_row.set_text(&form.hotwords_csv);
+
+        self.app_key_row.set_text(&form.app_key);
+        self.access_key_row.set_text(&form.access_key);
+        self.resource_id_row.set_text(&form.resource_id);
+
+        self.suppress_signals.set(false);
+    }
+
+    fn collect_form(&self) -> VoiceDoubaoForm {
+        let capsule_position = if self.capsule_pos_row.selected() == 1 {
+            "top-center".to_string()
+        } else {
+            "bottom-center".to_string()
+        };
+        let mode = if self.mode_row.selected() == 1 {
+            "hold".to_string()
+        } else {
+            "toggle".to_string()
+        };
+        let custom_dev = self.custom_device_row.text().to_string();
+        let device = if !custom_dev.trim().is_empty() {
+            custom_dev
+        } else {
+            self.device_list
+                .borrow()
+                .get(self.device_row.selected() as usize)
+                .cloned()
+                .unwrap_or_default()
+        };
+
+        VoiceDoubaoForm {
+            enabled: self.enabled_row.is_active(),
+            auto_submit: self.auto_submit_row.is_active(),
+            push_to_talk: self.hotkey_value.borrow().clone(),
+            mode,
+            device,
+            gain: self.gain_row.value().round() as i32,
+            stop_delay_ms: self.stop_delay_row.value().round() as i32,
+            hotwords_csv: self.hotwords_row.text().to_string(),
+            capsule_enabled: self.capsule_enabled_row.is_active(),
+            capsule_position,
+            autostart: self.autostart_row.is_active(),
+            notify_on_error: self.notify_error_row.is_active(),
+            app_key: self.app_key_row.text().to_string(),
+            access_key: self.access_key_row.text().to_string(),
+            resource_id: self.resource_id_row.text().to_string(),
+        }
+    }
+
+    fn persist_form(&self, show_success_toast: bool) {
+        let form = self.collect_form();
+        let current = self.state.current_config();
+        let next_cfg = match apply_voice_and_doubao_form(&current, form) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                self.toast_overlay
+                    .add_toast(adw::Toast::new(&format!("配置校验失败：{err}")));
+                return;
+            }
+        };
+
+        let cfg_path = self.config_path.clone();
+        let key_path = self.key_path.clone();
+        let cfg_for_disk = next_cfg.clone();
+        let autostart_enabled = next_cfg.app.autostart;
+        let (tx, rx) = async_channel::bounded(1);
+
+        self.tokio_handle.spawn_blocking(move || {
+            let save_res = save_config(&cfg_for_disk, Some(&cfg_path), key_path.as_deref())
+                .map_err(|e| format!("保存配置失败：{e}"))
+                .and_then(|()| {
+                    sync_autostart(autostart_enabled)
+                        .map_err(|e| format!("配置已保存，但同步开机自启失败：{e}"))
+                });
+            let _ = tx.send_blocking(save_res);
+        });
+
+        let state = self.state.clone();
+        let cmd_tx = self.backend_cmd_tx.clone();
+        let toasts = self.toast_overlay.clone();
+        glib::MainContext::default().spawn_local(async move {
+            if let Ok(res) = rx.recv().await {
+                match res {
+                    Ok(()) => {
+                        state.publish_config(next_cfg.clone());
+                        let _ = cmd_tx.send(BackendCommand::ReloadConfig(Box::new(next_cfg)));
+                        if show_success_toast {
+                            toasts.add_toast(adw::Toast::new("配置已加密保存"));
+                        }
+                    }
+                    Err(err) => {
+                        toasts.add_toast(adw::Toast::new(&err));
+                    }
+                }
+            }
+        });
+    }
+
+    fn refresh_devices(&self, show_toast: bool) {
+        let factory = self.recorder_factory.clone();
+        let (tx, rx) = async_channel::bounded(1);
+        self.tokio_handle.spawn_blocking(move || {
+            let res = factory.list_devices().map_err(|e| e.to_string());
+            let _ = tx.send_blocking(res);
+        });
+
+        let device_list = self.device_list.clone();
+        let device_row = self.device_row.clone();
+        let custom_device_row = self.custom_device_row.clone();
+        let suppress = self.suppress_signals.clone();
+        let toasts = self.toast_overlay.clone();
+
+        glib::MainContext::default().spawn_local(async move {
+            if let Ok(res) = rx.recv().await {
+                match res {
+                    Ok(devs) => {
+                        let current = custom_device_row.text().to_string();
+                        let mut internal = vec![String::new()];
+                        let mut labels = vec!["系统默认".to_string()];
+                        for d in devs {
+                            if !d.trim().is_empty() && !internal.contains(&d) {
+                                internal.push(d.clone());
+                                labels.push(d);
+                            }
+                        }
+                        let selected_idx = internal
+                            .iter()
+                            .position(|d| d == &current)
+                            .unwrap_or(0);
+                        *device_list.borrow_mut() = internal;
+
+                        let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                        suppress.set(true);
+                        device_row.set_model(Some(&gtk4::StringList::new(&label_refs)));
+                        device_row.set_selected(selected_idx as u32);
+                        suppress.set(false);
+
+                        if show_toast {
+                            toasts.add_toast(adw::Toast::new(&format!(
+                                "已发现 {} 个音频输入设备",
+                                labels.len().saturating_sub(1)
+                            )));
+                        }
+                    }
+                    Err(err) => {
+                        if show_toast {
+                            toasts.add_toast(adw::Toast::new(&format!("刷新设备失败：{err}")));
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    fn sync_countdown_timer(&self) {
+        if self.countdown_deadline.get().is_none() {
+            self.countdown_label.set_visible(false);
+            if let Some(id) = self.countdown_source.borrow_mut().take() {
+                id.remove();
+            }
+            return;
+        }
+        self.refresh_countdown_label();
+        if self.countdown_source.borrow().is_some() {
+            return;
+        }
+        let deadline_cell = self.countdown_deadline.clone();
+        let label = self.countdown_label.clone();
+        let source_cell = self.countdown_source.clone();
+        let id = glib::timeout_add_local(Duration::from_millis(200), move || {
+            let Some((until, prefix)) = deadline_cell.get() else {
+                label.set_visible(false);
+                *source_cell.borrow_mut() = None;
+                return glib::ControlFlow::Break;
+            };
+            let now = Instant::now();
+            if now >= until {
+                label.set_visible(false);
+                deadline_cell.set(None);
+                *source_cell.borrow_mut() = None;
+                return glib::ControlFlow::Break;
+            }
+            let secs = until.saturating_duration_since(now).as_secs_f32();
+            label.set_text(&format!("{prefix} {secs:.1}s"));
+            label.set_visible(true);
+            glib::ControlFlow::Continue
+        });
+        *self.countdown_source.borrow_mut() = Some(id);
+    }
+
+    fn refresh_countdown_label(&self) {
+        if let Some((until, prefix)) = self.countdown_deadline.get() {
+            let now = Instant::now();
+            if now < until {
+                let secs = until.saturating_duration_since(now).as_secs_f32();
+                self.countdown_label
+                    .set_text(&format!("{prefix} {secs:.1}s"));
+                self.countdown_label.set_visible(true);
+                return;
+            }
+        }
+        self.countdown_label.set_visible(false);
+    }
+}
+
+fn build_stat_tile(title: &str, value: &str) -> (gtk4::Box, gtk4::Label) {
+    let tile = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(4)
+        .css_classes(["card"])
+        .build();
+    let inner = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(4)
+        .margin_top(10)
+        .margin_bottom(10)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    let val_lbl = gtk4::Label::builder()
+        .label(value)
+        .xalign(0.0)
+        .css_classes(["title-3", "numeric"])
+        .build();
+    let title_lbl = gtk4::Label::builder()
+        .label(title)
+        .xalign(0.0)
+        .css_classes(["caption", "dim-label"])
+        .build();
+    inner.append(&val_lbl);
+    inner.append(&title_lbl);
+    tile.append(&inner);
+    (tile, val_lbl)
+}
+
+fn open_hotkey_capture_dialog(page: &Rc<VoicePage>, parent: &adw::ApplicationWindow) {
+    let dialog = gtk4::Window::builder()
+        .title("捕获语音热键")
+        .transient_for(parent)
+        .modal(true)
+        .default_width(420)
+        .resizable(false)
+        .build();
+
+    let vbox = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(12)
+        .margin_top(18)
+        .margin_bottom(18)
+        .margin_start(18)
+        .margin_end(18)
+        .build();
+
+    let hint = gtk4::Label::builder()
+        .label("请直接按下想要绑定的功能键或组合键（例如 F9、Alt+F8）；如果组合键被 GNOME 拦截（如 Alt+Super），可在下方手动输入。")
+        .wrap(true)
+        .xalign(0.0)
+        .css_classes(["dim-label"])
+        .build();
+
+    let current = page.hotkey_value.borrow().clone();
+    let captured_preview = gtk4::Label::builder()
+        .label(format!("当前热键：{current}"))
+        .css_classes(["title-3", "monospace"])
+        .build();
+
+    let manual_entry = gtk4::Entry::builder()
+        .placeholder_text("手动输入热键，如 F9、Alt+F8、Alt+Super")
+        .text(&current)
+        .build();
+
+    let error_label = gtk4::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .visible(false)
+        .css_classes(["error", "caption"])
+        .build();
+
+    let btn_row = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(8)
+        .halign(gtk4::Align::End)
+        .build();
+    let cancel_btn = gtk4::Button::builder().label("取消").build();
+    let apply_btn = gtk4::Button::builder()
+        .label("应用热键")
+        .css_classes(["suggested-action"])
+        .build();
+    btn_row.append(&cancel_btn);
+    btn_row.append(&apply_btn);
+
+    vbox.append(&hint);
+    vbox.append(&captured_preview);
+    vbox.append(&manual_entry);
+    vbox.append(&error_label);
+    vbox.append(&btn_row);
+    dialog.set_child(Some(&vbox));
+
+    // Capture key presses when focus is not actively editing the manual text entry.
+    let key_ctrl = gtk4::EventControllerKey::new();
+    {
+        let preview = captured_preview.clone();
+        let entry = manual_entry.clone();
+        let err_lbl = error_label.clone();
+        key_ctrl.connect_key_pressed(move |_, keyval, _, state| {
+            if entry.has_focus() {
+                return glib::Propagation::Proceed;
+            }
+            let Some(name) = keyval.name() else {
+                return glib::Propagation::Proceed;
+            };
+            let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+            let alt = state.contains(gdk::ModifierType::ALT_MASK);
+            let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+            let super_mod = state.contains(gdk::ModifierType::SUPER_MASK);
+
+            match gdk_key_to_combo(&name, ctrl, alt, shift, super_mod) {
+                Ok(combo) => {
+                    let display = combo.to_string();
+                    preview.set_text(&format!("已捕获：{display}"));
+                    entry.set_text(&display);
+                    err_lbl.set_visible(false);
+                }
+                Err(err) => {
+                    err_lbl.set_text(&err);
+                    err_lbl.set_visible(true);
+                }
+            }
+            glib::Propagation::Stop
+        });
+    }
+    dialog.add_controller(key_ctrl);
+
+    {
+        let dlg = dialog.clone();
+        cancel_btn.connect_clicked(move |_| dlg.close());
+    }
+
+    {
+        let dlg = dialog.clone();
+        let p = page.clone();
+        let entry = manual_entry.clone();
+        let err_lbl = error_label.clone();
+        apply_btn.connect_clicked(move |_| {
+            let raw = entry.text().to_string();
+            match parse_hotkey(&raw).and_then(|c| validate_voice_hotkey(c).map(|()| c)) {
+                Ok(combo) => {
+                    let canonical = combo.to_string();
+                    *p.hotkey_value.borrow_mut() = canonical.clone();
+                    p.hotkey_label.set_text(&canonical);
+                    dlg.close();
+                }
+                Err(err) => {
+                    err_lbl.set_text(&format!("无效热键：{err}"));
+                    err_lbl.set_visible(true);
+                }
+            }
+        });
+    }
+
+    dialog.present();
+}

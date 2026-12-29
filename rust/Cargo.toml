@@ -13,6 +13,7 @@ edition = "2024"
 license = "GPL-3.0-only"
 
 [workspace.dependencies]
+async-channel = "2"
 ata-core = { path = "crates/ata-core" }
 ata-wayland = { path = "crates/ata-wayland" }
 aes-gcm = "0.10"
@@ -22,7 +23,9 @@ bitflags = "2"
 chrono = { version = "0.4", features = ["serde"] }
 flate2 = "1"
 futures-util = "0.3"
+gtk4 = { version = "0.9", features = ["v4_12"] }
 ksni = "0.3"
+libadwaita = { version = "0.7", features = ["v1_4"] }
 libc = "0.2"
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }

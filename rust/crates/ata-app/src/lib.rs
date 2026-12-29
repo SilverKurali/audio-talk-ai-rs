@@ -1,7 +1,20 @@
 pub mod autostart;
 pub mod dbus_shell;
+pub mod page_doctor;
+pub mod page_history;
+pub mod page_voice;
+pub mod tray;
 pub mod tray_icon;
 pub mod viewmodel;
+pub mod window;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use ata_core::{AppState, AudioRecorderFactory, Config, HistoryStore};
+use ata_wayland::DoctorReport;
+use tokio::sync::{mpsc, watch};
+use tokio_util::sync::CancellationToken;
 
 pub use autostart::{
     autostart_file_path, is_autostart_enabled, is_autostart_enabled_at, sync_autostart,
@@ -11,9 +24,36 @@ pub use dbus_shell::{
     CAPSULE_PARTIAL_MAX_CHARS, SHELL_BUS_NAME, SHELL_OBJECT_PATH, ShellCommand, ShellSnapshot,
     SnapshotTuple, spawn_shell_dbus_service,
 };
+pub use tray::{
+    KoeTray, should_run_fallback_tray, spawn_fallback_tray_task, tray_state_from_snapshot,
+    tray_status_label,
+};
 pub use tray_icon::{CompositeTrayState, render_tray_icon_argb32};
 pub use viewmodel::{
     DoctorSummary, VoiceDoubaoForm, apply_voice_and_doubao_form, can_offer_enable_extension,
     filter_history, format_history_export_json, format_history_export_txt, gdk_key_to_combo,
     summarize_doctor_report, truncate_capsule_text,
 };
+pub use window::run_gtk_app;
+
+#[derive(Debug, Clone)]
+pub enum BackendCommand {
+    RecheckDoctor,
+    CancelRecording,
+    RetryRecording,
+    ReloadConfig(Box<Config>),
+    Quit,
+}
+
+pub struct AppLaunchHooks {
+    pub state: Arc<AppState>,
+    pub history: Arc<HistoryStore>,
+    pub recorder_factory: Arc<dyn AudioRecorderFactory>,
+    pub doctor_rx: watch::Receiver<DoctorReport>,
+    pub history_changed_rx: watch::Receiver<u64>,
+    pub config_path: PathBuf,
+    pub key_path: Option<PathBuf>,
+    pub backend_cmd_tx: mpsc::UnboundedSender<BackendCommand>,
+    pub shutdown: CancellationToken,
+    pub tokio_handle: tokio::runtime::Handle,
+}

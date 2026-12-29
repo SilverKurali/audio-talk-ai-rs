@@ -5,11 +5,14 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+async-channel.workspace = true
 ata-core.workspace = true
 ata-wayland.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
+gtk4.workspace = true
 ksni.workspace = true
+libadwaita.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
