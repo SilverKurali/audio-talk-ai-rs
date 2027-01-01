@@ -13,6 +13,7 @@ pub mod scroll_top_fab;
 pub mod search_index;
 pub mod tray;
 pub mod tray_icon;
+pub mod updater;
 pub mod viewmodel;
 pub mod window;
 
