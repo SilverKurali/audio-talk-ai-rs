@@ -1,4 +1,5 @@
 pub mod doubao;
+pub mod mimo;
 pub mod openai_audio;
 pub mod util;
 pub mod wav;
