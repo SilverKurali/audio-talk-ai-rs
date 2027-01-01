@@ -14,6 +14,8 @@ use crate::viewmodel::{
 };
 use crate::window::persist_config_mutation_serialized;
 
+pub(crate) const HOTWORDS_PRESET_BTN_LABEL: &str = "+ Vibe Coding 词库";
+
 pub(crate) struct AccuracyPage {
     pub nav_page: adw::NavigationPage,
     pub context_subpage: adw::NavigationPage,
@@ -219,18 +221,22 @@ impl AccuracyPage {
             .vexpand(true)
             .build();
 
-        let hw_top = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(8)
-            .build();
         let hotwords_count_label = gtk4::Label::builder()
             .label(format!("已配置 0 / {MAX_HOTWORDS} 词"))
             .xalign(0.0)
-            .hexpand(true)
             .css_classes(["heading"])
             .build();
+        hw_box.append(&hotwords_count_label);
+
+        let hw_actions = gtk4::FlowBox::builder()
+            .selection_mode(gtk4::SelectionMode::None)
+            .homogeneous(false)
+            .column_spacing(8)
+            .row_spacing(6)
+            .max_children_per_line(6)
+            .build();
         let vibe_preset_btn = gtk4::Button::builder()
-            .label("一键加入 Vibe Coding 词库")
+            .label(HOTWORDS_PRESET_BTN_LABEL)
             .css_classes(["suggested-action"])
             .build();
         let normalize_hw_btn = gtk4::Button::builder()
@@ -246,12 +252,11 @@ impl AccuracyPage {
             .css_classes(["flat"])
             .build();
 
-        hw_top.append(&hotwords_count_label);
-        hw_top.append(&vibe_preset_btn);
-        hw_top.append(&normalize_hw_btn);
-        hw_top.append(&import_hw_btn);
-        hw_top.append(&export_hw_btn);
-        hw_box.append(&hw_top);
+        hw_actions.insert(&vibe_preset_btn, -1);
+        hw_actions.insert(&normalize_hw_btn, -1);
+        hw_actions.insert(&import_hw_btn, -1);
+        hw_actions.insert(&export_hw_btn, -1);
+        hw_box.append(&hw_actions);
 
         let hw_hint = gtk4::Label::builder()
             .label("每行一个热词（支持中英文、逗号分隔与 # 注释行），最高支持 5000 词。")
@@ -670,4 +675,15 @@ fn trigger_hotwords_export(page: &Rc<AccuracyPage>, parent: &adw::ApplicationWin
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotwords_preset_button_label_is_concise_for_compact_layouts() {
+        assert_eq!(HOTWORDS_PRESET_BTN_LABEL, "+ Vibe Coding 词库");
+        assert!(HOTWORDS_PRESET_BTN_LABEL.chars().count() <= 18);
+    }
 }

@@ -66,14 +66,19 @@ fn serialize_native_popup_payload(grouped: &GroupedItems) -> Option<String> {
     }
 }
 
+const KNOWN_SUBPAGE_TAGS: &[&str] = &[
+    "clipboard-settings",
+    "accuracy-context",
+    "accuracy-hotwords",
+    "system-logs",
+];
+
 struct AppUi {
     window: adw::ApplicationWindow,
     split_view: adw::NavigationSplitView,
     sidebar_list: gtk4::ListBox,
     search_bar: gtk4::SearchBar,
     nav_view: adw::NavigationView,
-    root_pages: Vec<(&'static str, adw::NavigationPage)>,
-    subpages: Vec<(&'static str, adw::NavigationPage)>,
     syncing_nav: Cell<bool>,
     hold_guard: Rc<RefCell<Option<gio::ApplicationHoldGuard>>>,
 }
@@ -117,27 +122,62 @@ fn canonical_page_id(name: &str) -> &'static str {
     page_name_and_title_for_index(idx).0
 }
 
-fn push_subpage_safe(nav_view: &adw::NavigationView, subpage: &adw::NavigationPage) {
-    let target_tag = subpage.tag();
-    if let Some(tag) = target_tag.as_deref() {
-        if nav_view
-            .visible_page()
-            .and_then(|p| p.tag())
-            .as_deref()
-            == Some(tag)
+pub(crate) fn navigation_target_tags(
+    page_id: &str,
+    subpage_tag: Option<&str>,
+) -> Vec<&'static str> {
+    let root = canonical_page_id(page_id);
+    if let Some(sub) = subpage_tag
+        && let Some(&static_sub) = KNOWN_SUBPAGE_TAGS.iter().find(|&&t| t == sub)
+    {
+        return vec![root, static_sub];
+    }
+    vec![root]
+}
+
+pub(crate) fn resolve_search_activate_target(query: &str) -> Option<&'static SearchEntry> {
+    filter_search_entries(query).into_iter().next()
+}
+
+pub(crate) fn should_capture_search_hotkey(key: gdk::Key, mods: gdk::ModifierType) -> bool {
+    let relevant = mods
+        & (gdk::ModifierType::CONTROL_MASK
+            | gdk::ModifierType::ALT_MASK
+            | gdk::ModifierType::SUPER_MASK);
+    relevant == gdk::ModifierType::CONTROL_MASK && matches!(key, gdk::Key::f | gdk::Key::F)
+}
+
+pub(crate) fn should_bubble_escape_close_search(key: gdk::Key, search_mode: bool) -> bool {
+    key == gdk::Key::Escape && search_mode
+}
+
+fn nav_stack_contains_tag(nav_view: &adw::NavigationView, tag: &str) -> bool {
+    let stack = nav_view.navigation_stack();
+    for i in 0..stack.n_items() {
+        if let Some(obj) = stack.item(i)
+            && let Ok(page) = obj.downcast::<adw::NavigationPage>()
+            && page.tag().as_deref() == Some(tag)
         {
-            return;
-        }
-        if nav_view.find_page(tag).is_some() {
-            nav_view.pop_to_tag(tag);
-            return;
+            return true;
         }
     }
-    if subpage.parent().is_some() {
-        // Subpage is still finishing a pop animation; avoid GTK parent-assertion criticals.
+    false
+}
+
+fn push_subpage_by_tag_safe(nav_view: &adw::NavigationView, tag: &str) {
+    if nav_view
+        .visible_page()
+        .and_then(|p| p.tag())
+        .as_deref()
+        == Some(tag)
+    {
         return;
     }
-    nav_view.push(subpage);
+    if nav_stack_contains_tag(nav_view, tag) {
+        nav_view.pop_to_tag(tag);
+        return;
+    }
+    nav_view.push_by_tag(tag);
 }
 
 pub(crate) fn clipboard_sync_cmd_on_config_change(
@@ -174,23 +214,9 @@ fn ensure_sidebar_quit_css() {
 }
 
 impl AppUi {
-    fn root_page_for(&self, canonical_id: &str) -> Option<&adw::NavigationPage> {
-        self.root_pages
-            .iter()
-            .find(|(id, _)| *id == canonical_id)
-            .map(|(_, page)| page)
-            .or_else(|| self.root_pages.first().map(|(_, page)| page))
-    }
-
-    fn subpage_for(&self, tag: &str) -> Option<&adw::NavigationPage> {
-        self.subpages
-            .iter()
-            .find(|(id, _)| *id == tag)
-            .map(|(_, page)| page)
-    }
-
     fn navigate_to(&self, page_id: &str, subpage_tag: Option<&str>) {
-        let canonical = canonical_page_id(page_id);
+        let tags = navigation_target_tags(page_id, subpage_tag);
+        let canonical = tags[0];
         let (row_idx, _) = page_index_and_title(canonical);
 
         self.syncing_nav.set(true);
@@ -199,32 +225,9 @@ impl AppUi {
         }
         self.syncing_nav.set(false);
 
-        let Some(root_page) = self.root_page_for(canonical) else {
-            return;
-        };
-
         let visible_tag = self.nav_view.visible_page().and_then(|p| p.tag());
-        match subpage_tag {
-            Some(sub_tag) => {
-                if visible_tag.as_deref() == Some(sub_tag) {
-                    self.split_view.set_show_content(true);
-                    return;
-                }
-                if let Some(subpage) = self.subpage_for(sub_tag) {
-                    if subpage.parent().is_none() || self.nav_view.find_page(sub_tag).is_some() {
-                        self.nav_view.replace(&[root_page.clone(), subpage.clone()]);
-                    } else {
-                        self.nav_view.replace(std::slice::from_ref(root_page));
-                    }
-                } else {
-                    self.nav_view.replace(std::slice::from_ref(root_page));
-                }
-            }
-            None => {
-                if visible_tag.as_deref() != Some(canonical) {
-                    self.nav_view.replace(std::slice::from_ref(root_page));
-                }
-            }
+        if visible_tag.as_deref() != tags.last().copied() {
+            self.nav_view.replace_with_tags(&tags);
         }
         self.split_view.set_show_content(true);
     }
@@ -789,11 +792,7 @@ fn build_primary_ui(
     split_view.set_sidebar(Some(&sidebar_page));
     split_view.set_content(Some(&content_shell_page));
 
-    // Weak slots for subpage push callbacks (zero GObject/Rc cycles).
-    let clip_settings_weak = glib::WeakRef::<adw::NavigationPage>::new();
-    let context_subpage_weak = glib::WeakRef::<adw::NavigationPage>::new();
-    let hotwords_subpage_weak = glib::WeakRef::<adw::NavigationPage>::new();
-    let logs_subpage_weak = glib::WeakRef::<adw::NavigationPage>::new();
+    // Weak slot for doctor banner callback (zero Rc cycles).
     let ui_weak_slot: Rc<RefCell<Option<Weak<AppUi>>>> = Rc::new(RefCell::new(None));
 
     // Build all 7 content pages + 4 NavigationView subpages.
@@ -832,21 +831,11 @@ fn build_primary_ui(
 
     let on_open_context: Rc<dyn Fn()> = {
         let nav_ref = nav_view.clone();
-        let weak = context_subpage_weak.clone();
-        Rc::new(move || {
-            if let Some(sub) = weak.upgrade() {
-                push_subpage_safe(&nav_ref, &sub);
-            }
-        })
+        Rc::new(move || push_subpage_by_tag_safe(&nav_ref, "accuracy-context"))
     };
     let on_open_hotwords: Rc<dyn Fn()> = {
         let nav_ref = nav_view.clone();
-        let weak = hotwords_subpage_weak.clone();
-        Rc::new(move || {
-            if let Some(sub) = weak.upgrade() {
-                push_subpage_safe(&nav_ref, &sub);
-            }
-        })
+        Rc::new(move || push_subpage_by_tag_safe(&nav_ref, "accuracy-hotwords"))
     };
     let accuracy_page = AccuracyPage::new(
         hooks.state.clone(),
@@ -859,8 +848,6 @@ fn build_primary_ui(
         on_open_context,
         on_open_hotwords,
     );
-    context_subpage_weak.set(Some(&accuracy_page.context_subpage));
-    hotwords_subpage_weak.set(Some(&accuracy_page.hotwords_subpage));
 
     let doubao_page = DoubaoPage::new(
         hooks.state.clone(),
@@ -1024,12 +1011,7 @@ fn build_primary_ui(
     };
     let on_open_clipboard_settings: Rc<dyn Fn()> = {
         let nav_ref = nav_view.clone();
-        let weak = clip_settings_weak.clone();
-        Rc::new(move || {
-            if let Some(sub) = weak.upgrade() {
-                push_subpage_safe(&nav_ref, &sub);
-            }
-        })
+        Rc::new(move || push_subpage_by_tag_safe(&nav_ref, "clipboard-settings"))
     };
 
     let clipboard_page = ClipboardPage::new(
@@ -1047,18 +1029,12 @@ fn build_primary_ui(
         on_open_clipboard_settings,
         Rc::clone(&refresh_clipboard_views),
     );
-    clip_settings_weak.set(Some(&clipboard_page.settings_subpage));
     *clipboard_page_weak_slot.borrow_mut() = Some(Rc::downgrade(&clipboard_page));
     refresh_clipboard_views();
 
     let on_open_logs: Rc<dyn Fn()> = {
         let nav_ref = nav_view.clone();
-        let weak = logs_subpage_weak.clone();
-        Rc::new(move || {
-            if let Some(sub) = weak.upgrade() {
-                push_subpage_safe(&nav_ref, &sub);
-            }
-        })
+        Rc::new(move || push_subpage_by_tag_safe(&nav_ref, "system-logs"))
     };
 
     let system_page = SystemPage::new(
@@ -1073,7 +1049,24 @@ fn build_primary_ui(
         hooks.tokio_handle.clone(),
         on_open_logs,
     );
-    logs_subpage_weak.set(Some(&system_page.logs_subpage));
+
+    // Register all 7 static root pages and 4 subpages once with Libadwaita NavigationView
+    // so replace_with_tags / push_by_tag remain reliable even during active pop transitions.
+    for page in [
+        &voice_page.nav_page,
+        &clipboard_page.nav_page,
+        &history_page.nav_page,
+        &audio_page.nav_page,
+        &accuracy_page.nav_page,
+        &doubao_page.nav_page,
+        &system_page.nav_page,
+        &clipboard_page.settings_subpage,
+        &accuracy_page.context_subpage,
+        &accuracy_page.hotwords_subpage,
+        &system_page.logs_subpage,
+    ] {
+        nav_view.add(page);
+    }
 
     let ui = Rc::new(AppUi {
         window: window.clone(),
@@ -1081,21 +1074,6 @@ fn build_primary_ui(
         sidebar_list: sidebar_list.clone(),
         search_bar: search_bar.clone(),
         nav_view: nav_view.clone(),
-        root_pages: vec![
-            ("voice", voice_page.nav_page.clone()),
-            ("clipboard", clipboard_page.nav_page.clone()),
-            ("history", history_page.nav_page.clone()),
-            ("audio", audio_page.nav_page.clone()),
-            ("accuracy", accuracy_page.nav_page.clone()),
-            ("doubao", doubao_page.nav_page.clone()),
-            ("system", system_page.nav_page.clone()),
-        ],
-        subpages: vec![
-            ("clipboard-settings", clipboard_page.settings_subpage.clone()),
-            ("accuracy-context", accuracy_page.context_subpage.clone()),
-            ("accuracy-hotwords", accuracy_page.hotwords_subpage.clone()),
-            ("system-logs", system_page.logs_subpage.clone()),
-        ],
         syncing_nav: Cell::new(false),
         hold_guard: hold_guard.clone(),
     });
@@ -1230,13 +1208,14 @@ fn build_primary_ui(
         });
     }
     {
-        let matched_ref = Rc::clone(&matched_entries);
         let ui_weak = Rc::downgrade(&ui);
         let bar_ref = search_bar.clone();
-        search_entry.connect_activate(move |_| {
-            let first = matched_ref.borrow().first().copied();
-            if let (Some(entry), Some(ui_ref)) = (first, ui_weak.upgrade()) {
-                ui_ref.navigate_to(entry.page_id, entry.subpage_tag);
+        search_entry.connect_activate(move |entry| {
+            let query = entry.text();
+            if let (Some(entry_hit), Some(ui_ref)) =
+                (resolve_search_activate_target(&query), ui_weak.upgrade())
+            {
+                ui_ref.navigate_to(entry_hit.page_id, entry_hit.subpage_tag);
                 bar_ref.set_search_mode(false);
             }
         });
@@ -1248,20 +1227,14 @@ fn build_primary_ui(
         });
     }
 
-    // Window-level Ctrl+F / Esc shortcut for sidebar settings search.
-    let key_ctrl = gtk4::EventControllerKey::new();
-    key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    // Window-level Ctrl+F (Capture phase) for sidebar settings search.
+    let capture_key_ctrl = gtk4::EventControllerKey::new();
+    capture_key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
     {
         let bar_ref = search_bar.clone();
         let entry_ref = search_entry.clone();
-        key_ctrl.connect_key_pressed(move |_, key, _, mods| {
-            let relevant = mods
-                & (gdk::ModifierType::CONTROL_MASK
-                    | gdk::ModifierType::ALT_MASK
-                    | gdk::ModifierType::SUPER_MASK);
-            if relevant == gdk::ModifierType::CONTROL_MASK
-                && matches!(key, gdk::Key::f | gdk::Key::F)
-            {
+        capture_key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            if should_capture_search_hotkey(key, mods) {
                 if !bar_ref.is_search_mode() {
                     bar_ref.set_search_mode(true);
                 }
@@ -1269,14 +1242,25 @@ fn build_primary_ui(
                 entry_ref.select_region(0, -1);
                 return glib::Propagation::Stop;
             }
-            if key == gdk::Key::Escape && bar_ref.is_search_mode() {
+            glib::Propagation::Proceed
+        });
+    }
+    window.add_controller(capture_key_ctrl);
+
+    // Bubble-phase Esc closes search mode only if no popover/dropdown/entry consumed it first.
+    let bubble_key_ctrl = gtk4::EventControllerKey::new();
+    bubble_key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Bubble);
+    {
+        let bar_ref = search_bar.clone();
+        bubble_key_ctrl.connect_key_pressed(move |_, key, _, _| {
+            if should_bubble_escape_close_search(key, bar_ref.is_search_mode()) {
                 bar_ref.set_search_mode(false);
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
         });
     }
-    window.add_controller(key_ctrl);
+    window.add_controller(bubble_key_ctrl);
 
     // Initial page selection & visibility.
     if !initial_doctor.healthy() && !start_background {
@@ -1999,5 +1983,61 @@ mod tests {
             clipboard_sync_cmd_on_config_change(&disabled, &base),
             Some(ClipboardBridgeCmd::SyncConfig { enabled: true })
         ));
+    }
+
+    #[test]
+    fn search_activate_resolves_live_query_immediately_without_debounce_race() {
+        let hit = resolve_search_activate_target("热词").expect("hotwords query must match");
+        assert_eq!(hit.page_id, "accuracy");
+        assert_eq!(hit.subpage_tag, Some("accuracy-hotwords"));
+
+        let api_hit = resolve_search_activate_target("豆包 api").expect("doubao api must match");
+        assert_eq!(api_hit.page_id, "doubao");
+
+        assert!(resolve_search_activate_target("   ").is_none());
+        assert!(resolve_search_activate_target("definitely-nonexistent-xyz").is_none());
+    }
+
+    #[test]
+    fn capture_phase_handles_only_ctrl_f_while_bubble_handles_escape() {
+        assert!(should_capture_search_hotkey(
+            gdk::Key::f,
+            gdk::ModifierType::CONTROL_MASK
+        ));
+        assert!(should_capture_search_hotkey(
+            gdk::Key::F,
+            gdk::ModifierType::CONTROL_MASK
+        ));
+        assert!(!should_capture_search_hotkey(
+            gdk::Key::Escape,
+            gdk::ModifierType::empty()
+        ));
+        assert!(!should_capture_search_hotkey(
+            gdk::Key::f,
+            gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK
+        ));
+
+        assert!(should_bubble_escape_close_search(gdk::Key::Escape, true));
+        assert!(!should_bubble_escape_close_search(gdk::Key::Escape, false));
+        assert!(!should_bubble_escape_close_search(gdk::Key::Return, true));
+    }
+
+    #[test]
+    fn navigation_target_tags_builds_root_and_subpage_stacks_cleanly() {
+        assert_eq!(navigation_target_tags("voice", None), vec!["voice"]);
+        assert_eq!(navigation_target_tags("doctor", None), vec!["system"]);
+        assert_eq!(
+            navigation_target_tags("accuracy", Some("accuracy-hotwords")),
+            vec!["accuracy", "accuracy-hotwords"]
+        );
+        assert_eq!(
+            navigation_target_tags("clipboard", Some("clipboard-settings")),
+            vec!["clipboard", "clipboard-settings"]
+        );
+        // Unknown subpage tags are ignored safely rather than passing unregistered tags to NavigationView.
+        assert_eq!(
+            navigation_target_tags("system", Some("bogus-tag")),
+            vec!["system"]
+        );
     }
 }

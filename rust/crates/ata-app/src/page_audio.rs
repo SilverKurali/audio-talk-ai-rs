@@ -13,9 +13,47 @@ use crate::BackendCommand;
 use crate::viewmodel::apply_audio_patch;
 use crate::window::persist_config_mutation_serialized;
 
+pub(crate) fn resolve_explicit_custom_device_input(raw: &str) -> String {
+    raw.trim().to_string()
+}
+
+pub(crate) fn should_sync_custom_device_entry(
+    last_saved: &str,
+    next_cfg_device: &str,
+    force_revert: bool,
+) -> bool {
+    force_revert || last_saved != next_cfg_device
+}
+
+pub(crate) fn build_audio_device_choices(
+    probed: &[String],
+    current_device: &str,
+) -> (Vec<String>, Vec<String>, u32) {
+    let mut vals = vec![String::new()];
+    let mut labels = vec!["系统默认".to_string()];
+    for dev in probed {
+        let trimmed = dev.trim();
+        if !trimmed.is_empty() && !vals.iter().any(|v| v == trimmed) {
+            vals.push(trimmed.to_string());
+            labels.push(trimmed.to_string());
+        }
+    }
+    let current = current_device.trim();
+    if !current.is_empty() && !vals.iter().any(|v| v == current) {
+        vals.push(current.to_string());
+        labels.push(format!("自定义：{current}"));
+    }
+    let selected = vals
+        .iter()
+        .position(|v| v == current)
+        .unwrap_or(0) as u32;
+    (vals, labels, selected)
+}
+
 pub(crate) struct AudioPage {
     pub nav_page: adw::NavigationPage,
     device_row: adw::ComboRow,
+    probed_devices: Rc<RefCell<Vec<String>>>,
     device_list: Rc<RefCell<Vec<String>>>,
     custom_device_row: adw::EntryRow,
     gain_row: adw::SpinRow,
@@ -132,6 +170,7 @@ impl AudioPage {
         let page = Rc::new(Self {
             nav_page,
             device_row,
+            probed_devices: Rc::new(RefCell::new(Vec::new())),
             device_list,
             custom_device_row,
             gain_row,
@@ -148,7 +187,7 @@ impl AudioPage {
             _backend_cmd_tx: backend_cmd_tx,
         });
 
-        page.apply_config_to_widgets(&initial_cfg);
+        page.apply_config_to_widgets_inner(&initial_cfg, true);
         page.refresh_devices(false);
 
         // Selecting a detected device updates custom_device_row and persists immediately.
@@ -168,18 +207,19 @@ impl AudioPage {
                 p.suppress_signals.set(true);
                 p.custom_device_row.set_text(&dev);
                 p.suppress_signals.set(false);
-                p.persist_audio(None);
+                p.persist_device(dev, None);
             });
         }
 
-        // Custom device explicit apply button / Enter.
+        // Custom device explicit apply button / Enter (clearing saves "" -> system default).
         {
             let p = Rc::clone(&page);
-            page.custom_device_row.connect_apply(move |_| {
+            page.custom_device_row.connect_apply(move |row| {
                 if p.suppress_signals.get() {
                     return;
                 }
-                p.persist_audio(Some("音频输入设备已保存并生效".to_string()));
+                let dev = resolve_explicit_custom_device_input(&row.text());
+                p.persist_device(dev, Some("音频输入设备已保存并生效".to_string()));
             });
         }
 
@@ -191,12 +231,12 @@ impl AudioPage {
             });
         }
 
-        // Gain & stop delay auto-save on value change.
+        // Gain & stop delay auto-save tuning only (never commits unapplied custom device text).
         {
             let p = Rc::clone(&page);
             page.gain_row.connect_value_notify(move |_| {
                 if !p.suppress_signals.get() {
-                    p.persist_audio(None);
+                    p.persist_tuning();
                 }
             });
         }
@@ -204,7 +244,7 @@ impl AudioPage {
             let p = Rc::clone(&page);
             page.stop_delay_row.connect_value_notify(move |_| {
                 if !p.suppress_signals.get() {
-                    p.persist_audio(None);
+                    p.persist_tuning();
                 }
             });
         }
@@ -213,27 +253,33 @@ impl AudioPage {
     }
 
     pub fn apply_config_to_widgets(&self, cfg: &Config) {
+        self.apply_config_to_widgets_inner(cfg, false);
+    }
+
+    fn apply_config_to_widgets_inner(&self, cfg: &Config, force_revert: bool) {
         self.suppress_signals.set(true);
 
-        let dev_idx = self
-            .device_list
-            .borrow()
-            .iter()
-            .position(|d| d == &cfg.voice.device)
-            .unwrap_or(0);
-        self.device_row.set_selected(dev_idx as u32);
+        let (vals, labels, selected_idx) =
+            build_audio_device_choices(&self.probed_devices.borrow(), &cfg.voice.device);
+        if *self.device_list.borrow() != vals {
+            let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+            *self.device_list.borrow_mut() = vals;
+            self.device_row
+                .set_model(Some(&gtk4::StringList::new(&label_refs)));
+        }
+        if self.device_row.selected() != selected_idx {
+            self.device_row.set_selected(selected_idx);
+        }
 
-        if *self.last_saved_device.borrow() != cfg.voice.device
-            || self.custom_device_row.text().is_empty() && !cfg.voice.device.is_empty()
-        {
-            self.custom_device_row.set_text(&cfg.voice.device);
+        if should_sync_custom_device_entry(
+            &self.last_saved_device.borrow(),
+            &cfg.voice.device,
+            force_revert,
+        ) {
+            if self.custom_device_row.text().as_str() != cfg.voice.device {
+                self.custom_device_row.set_text(&cfg.voice.device);
+            }
             *self.last_saved_device.borrow_mut() = cfg.voice.device.clone();
-        } else if self.custom_device_row.text().as_str() != cfg.voice.device
-            && *self.last_saved_device.borrow() == cfg.voice.device
-        {
-            // Preserve unsaved text the user is currently typing in custom_device_row.
-        } else {
-            self.custom_device_row.set_text(&cfg.voice.device);
         }
 
         let gain = f64::from(cfg.voice.gain.clamp(0, 10));
@@ -248,20 +294,26 @@ impl AudioPage {
         self.suppress_signals.set(false);
     }
 
-    fn persist_audio(self: &Rc<Self>, success_toast: Option<String>) {
-        let custom_dev = self.custom_device_row.text().to_string();
-        let device = if !custom_dev.trim().is_empty() {
-            custom_dev
-        } else {
-            self.device_list
-                .borrow()
-                .get(self.device_row.selected() as usize)
-                .cloned()
-                .unwrap_or_default()
-        };
+    fn persist_device(self: &Rc<Self>, device: String, success_toast: Option<String>) {
         let gain = self.gain_row.value().round() as i32;
         let stop_delay_ms = self.stop_delay_row.value().round() as i32;
+        self.persist_audio_values(device, gain, stop_delay_ms, success_toast);
+    }
 
+    fn persist_tuning(self: &Rc<Self>) {
+        let device = self.state.current_config().voice.device;
+        let gain = self.gain_row.value().round() as i32;
+        let stop_delay_ms = self.stop_delay_row.value().round() as i32;
+        self.persist_audio_values(device, gain, stop_delay_ms, None);
+    }
+
+    fn persist_audio_values(
+        self: &Rc<Self>,
+        device: String,
+        gain: i32,
+        stop_delay_ms: i32,
+        success_toast: Option<String>,
+    ) {
         let state = Arc::clone(&self.state);
         let cfg_path = self.config_path.clone();
         let key_path = self.key_path.clone();
@@ -293,7 +345,10 @@ impl AudioPage {
                         }
                     }
                     Err(err) => {
-                        page_ref.apply_config_to_widgets(&page_ref.state.current_config());
+                        page_ref.apply_config_to_widgets_inner(
+                            &page_ref.state.current_config(),
+                            true,
+                        );
                         toasts.add_toast(adw::Toast::new(&err));
                     }
                 }
@@ -309,9 +364,10 @@ impl AudioPage {
             let _ = tx.send_blocking(res);
         });
 
+        let state = Arc::clone(&self.state);
+        let probed_devices = self.probed_devices.clone();
         let device_list = self.device_list.clone();
         let device_row = self.device_row.clone();
-        let custom_device_row = self.custom_device_row.clone();
         let suppress = self.suppress_signals.clone();
         let toasts = self.toast_overlay.clone();
 
@@ -319,31 +375,26 @@ impl AudioPage {
             if let Ok(res) = rx.recv().await {
                 match res {
                     Ok(devs) => {
-                        let current = custom_device_row.text().to_string();
-                        let mut internal = vec![String::new()];
-                        let mut labels = vec!["系统默认".to_string()];
-                        for d in devs {
-                            if !d.trim().is_empty() && !internal.contains(&d) {
-                                internal.push(d.clone());
-                                labels.push(d);
-                            }
-                        }
-                        let selected_idx = internal
+                        let discovered_count = devs
                             .iter()
-                            .position(|d| d == &current)
-                            .unwrap_or(0);
-                        *device_list.borrow_mut() = internal;
+                            .filter(|d| !d.trim().is_empty())
+                            .count();
+                        *probed_devices.borrow_mut() = devs.clone();
+                        let current_saved = state.current_config().voice.device;
+                        let (vals, labels, selected_idx) =
+                            build_audio_device_choices(&devs, &current_saved);
+                        *device_list.borrow_mut() = vals;
 
                         let label_refs: Vec<&str> = labels.iter().map(String::as_str).collect();
                         suppress.set(true);
                         device_row.set_model(Some(&gtk4::StringList::new(&label_refs)));
-                        device_row.set_selected(selected_idx as u32);
+                        device_row.set_selected(selected_idx);
                         suppress.set(false);
 
                         if show_toast {
                             toasts.add_toast(adw::Toast::new(&format!(
                                 "已发现 {} 个音频输入设备",
-                                labels.len().saturating_sub(1)
+                                discovered_count
                             )));
                         }
                     }
@@ -355,5 +406,41 @@ impl AudioPage {
                 }
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audio_device_choices_preserve_unknown_custom_device_and_select_default_when_empty() {
+        let probed = vec!["pipewire:mic1".to_string(), "alsa:hw:1,0".to_string()];
+
+        // Empty current device selects "系统默认" at index 0.
+        let (vals, labels, sel) = build_audio_device_choices(&probed, "");
+        assert_eq!(vals, vec!["", "pipewire:mic1", "alsa:hw:1,0"]);
+        assert_eq!(labels[0], "系统默认");
+        assert_eq!(sel, 0);
+
+        // Unknown custom device is appended as a distinct choice so "系统默认" remains selectable.
+        let (vals2, labels2, sel2) = build_audio_device_choices(&probed, "custom_usb_mic");
+        assert_eq!(vals2.last().map(String::as_str), Some("custom_usb_mic"));
+        assert_eq!(labels2.last().map(String::as_str), Some("自定义：custom_usb_mic"));
+        assert_eq!(sel2, 3);
+
+        // Clearing custom_device_row (empty or whitespace) explicitly resolves to "" (system default).
+        assert_eq!(resolve_explicit_custom_device_input("   "), "");
+        assert_eq!(resolve_explicit_custom_device_input("  usb-mic  "), "usb-mic");
+    }
+
+    #[test]
+    fn custom_device_sync_guard_preserves_unapplied_clear_unless_forced_or_config_changed() {
+        // Unrelated config echo (saved device unchanged): do NOT overwrite user's in-progress clear.
+        assert!(!should_sync_custom_device_entry("usb-mic", "usb-mic", false));
+        // Actual config change: sync entry to new saved device.
+        assert!(should_sync_custom_device_entry("usb-mic", "", false));
+        // Save error rollback: force revert even when saved device did not change.
+        assert!(should_sync_custom_device_entry("usb-mic", "usb-mic", true));
     }
 }
