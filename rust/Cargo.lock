@@ -1203,7 +1203,7 @@ dependencies = [
 [[package]]
 name = "koe-copylite-core"
 version = "0.1.0"
-source = "git+https://github.com/SilverKurali/KOE-CopyLite.git?rev=a430540832b63e240dd305c0b1fada9e56592765#a430540832b63e240dd305c0b1fada9e56592765"
+source = "git+https://github.com/SilverKurali/KOE-CopyLite.git?rev=d9b8b3edbac54fede95fb2e1432586b52d66e3de#d9b8b3edbac54fede95fb2e1432586b52d66e3de"
 dependencies = [
  "chrono",
  "futures-util",
@@ -1220,7 +1220,7 @@ dependencies = [
 [[package]]
 name = "koe-copylite-ui"
 version = "0.1.0"
-source = "git+https://github.com/SilverKurali/KOE-CopyLite.git?rev=a430540832b63e240dd305c0b1fada9e56592765#a430540832b63e240dd305c0b1fada9e56592765"
+source = "git+https://github.com/SilverKurali/KOE-CopyLite.git?rev=d9b8b3edbac54fede95fb2e1432586b52d66e3de#d9b8b3edbac54fede95fb2e1432586b52d66e3de"
 dependencies = [
  "gtk4",
  "koe-copylite-core",
