@@ -1,4 +1,5 @@
 pub mod autostart;
+pub mod clipboard_bridge;
 pub mod dbus_shell;
 pub mod page_doctor;
 pub mod page_history;
@@ -19,6 +20,13 @@ use tokio_util::sync::CancellationToken;
 pub use autostart::{
     autostart_file_path, is_autostart_enabled, is_autostart_enabled_at, sync_autostart,
     sync_autostart_at,
+};
+pub use clipboard_bridge::{
+    ClipboardBridgeCmd, ClipboardBridgeEvent, KOE_CLIPBOARD_BRIDGE_BUS_NAME,
+    KOE_CLIPBOARD_BRIDGE_INTERFACE, KOE_CLIPBOARD_BRIDGE_OBJECT_PATH,
+    KOE_CLIPBOARD_POPUP_TITLE, PayloadKind, ToggleSnapshot, has_sensitive_hint,
+    placement_from_toggle, select_payload_mime, should_capture_clipboard,
+    should_skip_for_sensitive_hint, spawn_clipboard_bridge_task,
 };
 pub use dbus_shell::{
     CAPSULE_PARTIAL_MAX_CHARS, SHELL_BUS_NAME, SHELL_OBJECT_PATH, ShellCommand, ShellSnapshot,

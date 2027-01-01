@@ -9,9 +9,17 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
+import {ClipboardBridge} from './clipboardBridge.js';
+
 const BUS_NAME = 'org.silverkurali.Koe.Shell';
 const OBJECT_PATH = '/org/silverkurali/Koe/Shell';
 const INTERFACE_NAME = 'org.silverkurali.Koe.Shell';
+
+const CLIPBOARD_BUS_NAME = 'org.silverkurali.Koe.ClipboardBridge';
+const CLIPBOARD_OBJECT_PATH = '/org/silverkurali/Koe/ClipboardBridge';
+const CLIPBOARD_INTERFACE_NAME = 'org.silverkurali.Koe.ClipboardBridge';
+const CLIPBOARD_POPUP_WM_CLASS = 'org.silverkurali.Koe';
+const CLIPBOARD_POPUP_TITLE = 'KOE-CopyLite';
 
 const CAPSULE_BOTTOM_MARGIN = 56;
 const CAPSULE_TOP_MARGIN = 48;
@@ -377,6 +385,12 @@ class KoeIndicator {
         });
         this._button.menu.addMenuItem(this._openItem);
 
+        this._clipboardItem = new PopupMenu.PopupMenuItem('历史剪贴板 (Super+V)');
+        this._clipboardItem.connect('activate', () => {
+            this._actions.onOpenClipboard();
+        });
+        this._button.menu.addMenuItem(this._clipboardItem);
+
         this._statusItem = new PopupMenu.PopupMenuItem('状态：Koe 未运行', {
             reactive: false,
             can_focus: false,
@@ -518,6 +532,7 @@ class KoeIndicator {
         this._icon = null;
         this._dot = null;
         this._openItem = null;
+        this._clipboardItem = null;
         this._statusItem = null;
         this._voiceSwitch = null;
         this._autoSubmitSwitch = null;
@@ -536,11 +551,26 @@ export default class KoeExtension extends Extension {
         this._proxyCancellable = null;
         this._watchId = 0;
 
+        this._clipboardBridge = new ClipboardBridge({
+            serviceName: CLIPBOARD_BUS_NAME,
+            objectPath: CLIPBOARD_OBJECT_PATH,
+            interfaceName: CLIPBOARD_INTERFACE_NAME,
+            popupWmClass: CLIPBOARD_POPUP_WM_CLASS,
+            popupTitle: CLIPBOARD_POPUP_TITLE,
+        });
+        this._clipboardBridge.enable({enabled: true, takeoverSuperV: true});
+
         this._capsule = new KoeCapsule();
         this._indicator = new KoeIndicator(this.uuid, {
             onOpenOrToggle: () => {
                 if (this._proxy)
                     this._callMethod('ToggleWindow');
+                else
+                    this._launchKoe();
+            },
+            onOpenClipboard: () => {
+                if (this._proxy)
+                    this._callMethod('OpenClipboardPage');
                 else
                     this._launchKoe();
             },
@@ -573,6 +603,9 @@ export default class KoeExtension extends Extension {
     // Strictly synchronous disable() as required by GNOME Shell 51.
     disable() {
         this._enabled = false;
+
+        this._clipboardBridge?.destroy();
+        this._clipboardBridge = null;
 
         if (this._watchId !== 0) {
             Gio.bus_unwatch_name(this._watchId);

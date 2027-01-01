@@ -123,6 +123,7 @@ impl ShellSnapshot {
 pub enum ShellCommand {
     ToggleWindow,
     ShowDiagnostics,
+    OpenClipboardPage,
     SetVoiceEnabled(bool),
     SetAutoSubmit(bool),
     SetAutostart(bool),
@@ -239,6 +240,10 @@ mod dbus_iface {
 
         pub(super) fn show_diagnostics(&self) {
             let _ = self.cmd_tx.send(ShellCommand::ShowDiagnostics);
+        }
+
+        pub(super) fn open_clipboard_page(&self) {
+            let _ = self.cmd_tx.send(ShellCommand::OpenClipboardPage);
         }
 
         pub(super) fn set_voice_enabled(&self, enabled: bool) {
@@ -537,6 +542,7 @@ mod tests {
             "GetSnapshot",
             "ToggleWindow",
             "ShowDiagnostics",
+            "OpenClipboardPage",
             "SetVoiceEnabled",
             "SetAutoSubmit",
             "SetAutostart",
@@ -590,9 +596,21 @@ mod tests {
             .expect("RegisterExtension method block");
         assert!(reg_block.contains(r#"type="b""#), "RegisterExtension XML:\n{reg_block}");
 
+        // Verify OpenClipboardPage takes no arguments.
+        let open_clip_block = xml
+            .split(r#"method name="OpenClipboardPage""#)
+            .nth(1)
+            .and_then(|s| s.split("</method>").next())
+            .expect("OpenClipboardPage method block");
+        assert!(
+            !open_clip_block.contains("<arg"),
+            "OpenClipboardPage should take no args, got:\n{open_clip_block}"
+        );
+
         // Verify commands dispatch cleanly.
         iface.toggle_window();
         iface.show_diagnostics();
+        iface.open_clipboard_page();
         iface.set_voice_enabled(false);
         iface.set_auto_submit(true);
         iface.set_autostart(true);
@@ -600,6 +618,7 @@ mod tests {
 
         assert_eq!(cmd_rx.try_recv().unwrap(), ShellCommand::ToggleWindow);
         assert_eq!(cmd_rx.try_recv().unwrap(), ShellCommand::ShowDiagnostics);
+        assert_eq!(cmd_rx.try_recv().unwrap(), ShellCommand::OpenClipboardPage);
         assert_eq!(
             cmd_rx.try_recv().unwrap(),
             ShellCommand::SetVoiceEnabled(false)

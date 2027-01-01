@@ -486,6 +486,10 @@ fn build_primary_ui(
                             ui_ref.select_page("doctor");
                             ui_ref.window.present();
                         }
+                        ShellCommand::OpenClipboardPage => {
+                            // Task 7 wires the dedicated "clipboard" page.
+                            ui_ref.present(false, healthy_cell.get());
+                        }
                         ShellCommand::SetVoiceEnabled(val) => {
                             mutate_and_persist_config(
                                 &state,
