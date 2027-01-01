@@ -138,7 +138,8 @@ pub(crate) fn spawn_clipboard_item_op(
 }
 
 pub(crate) struct ClipboardPage {
-    pub root: gtk4::Box,
+    pub nav_page: adw::NavigationPage,
+    pub settings_subpage: adw::NavigationPage,
     enabled_row: adw::SwitchRow,
     auto_paste_row: adw::SwitchRow,
     shortcut_row: adw::ActionRow,
@@ -172,63 +173,10 @@ impl ClipboardPage {
         toast_overlay: adw::ToastOverlay,
         tokio_handle: tokio::runtime::Handle,
         on_preview: Rc<dyn Fn()>,
+        on_open_settings: Rc<dyn Fn()>,
         refresh_all: Rc<dyn Fn()>,
     ) -> Rc<Self> {
-        let root = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(0)
-            .vexpand(true)
-            .hexpand(true)
-            .build();
-
-        let content = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(20)
-            .margin_top(18)
-            .margin_bottom(24)
-            .margin_start(18)
-            .margin_end(18)
-            .hexpand(true)
-            .build();
-
-        let settings_group = adw::PreferencesGroup::builder()
-            .title("剪贴板设置")
-            .description("通过 GNOME 全局快捷键 Portal 呼出极简历史浮窗，与语音自动上屏协同防污染")
-            .build();
-
-        let enabled_row = adw::SwitchRow::builder()
-            .title("启用历史剪贴板")
-            .subtitle("后台记录纯文本与图片，通过全局快捷键呼出浮窗")
-            .build();
-
-        let auto_paste_row = adw::SwitchRow::builder()
-            .title("选中自动粘贴")
-            .subtitle("在浮窗中点击或回车选中条目后，自动粘贴到上一个输入窗口")
-            .build();
-
-        let configure_shortcut_btn = gtk4::Button::builder()
-            .label("配置快捷键")
-            .valign(gtk4::Align::Center)
-            .build();
-
-        let preview_btn = gtk4::Button::builder()
-            .label("预览浮窗")
-            .valign(gtk4::Align::Center)
-            .css_classes(["flat", "pill"])
-            .build();
-
-        let shortcut_row = adw::ActionRow::builder()
-            .title("全局快捷键")
-            .use_markup(false)
-            .build();
-        shortcut_row.add_suffix(&preview_btn);
-        shortcut_row.add_suffix(&configure_shortcut_btn);
-
-        settings_group.add(&enabled_row);
-        settings_group.add(&auto_paste_row);
-        settings_group.add(&shortcut_row);
-        content.append(&settings_group);
-
+        // ── Root Page: 100% full-height clipboard history ────────────────
         let history_callbacks = {
             let cmd_tx = bridge_cmd_tx.clone();
             let toasts_activate = toast_overlay.clone();
@@ -321,23 +269,125 @@ impl ClipboardPage {
 
         let history_view = ClipboardHistoryView::new_inline(history_callbacks);
         history_view.widget().set_hexpand(true);
-        content.append(history_view.widget());
 
-        let clamp = adw::Clamp::builder()
-            .maximum_size(820)
-            .child(&content)
+        let history_content = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(12)
+            .margin_top(14)
+            .margin_bottom(24)
+            .margin_start(18)
+            .margin_end(18)
+            .hexpand(true)
             .build();
-        let scroller = gtk4::ScrolledWindow::builder()
+        history_content.append(history_view.widget());
+
+        let history_clamp = adw::Clamp::builder()
+            .maximum_size(840)
+            .child(&history_content)
+            .build();
+        let history_scroller = gtk4::ScrolledWindow::builder()
             .hscrollbar_policy(gtk4::PolicyType::Never)
             .vscrollbar_policy(gtk4::PolicyType::Automatic)
             .vexpand(true)
             .hexpand(true)
-            .child(&clamp)
+            .child(&history_clamp)
             .build();
-        root.append(&scroller);
+
+        let root_header = adw::HeaderBar::new();
+        let settings_btn = gtk4::Button::builder()
+            .icon_name("emblem-system-symbolic")
+            .tooltip_text("剪贴板设置与快捷键")
+            .build();
+        settings_btn.connect_clicked(move |_| (on_open_settings)());
+        root_header.pack_end(&settings_btn);
+
+        let root_toolbar = adw::ToolbarView::new();
+        root_toolbar.add_top_bar(&root_header);
+        root_toolbar.set_content(Some(&history_scroller));
+
+        let nav_page = adw::NavigationPage::builder()
+            .tag("clipboard")
+            .title("历史剪贴板")
+            .child(&root_toolbar)
+            .build();
+
+        // ── Subpage: 剪贴板设置 ──────────────────────────────────────────
+        let settings_content = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(20)
+            .margin_top(18)
+            .margin_bottom(24)
+            .margin_start(18)
+            .margin_end(18)
+            .build();
+
+        let settings_group = adw::PreferencesGroup::builder()
+            .title("剪贴板行为")
+            .description("通过 GNOME 全局快捷键 Portal 呼出极简历史浮窗，语音转文字内容严格不进入剪贴板")
+            .build();
+
+        let enabled_row = adw::SwitchRow::builder()
+            .title("启用历史剪贴板")
+            .subtitle("后台记录纯文本与图片，通过全局快捷键呼出浮窗")
+            .build();
+
+        let auto_paste_row = adw::SwitchRow::builder()
+            .title("选中自动粘贴")
+            .subtitle("在浮窗中点击或回车选中条目后，自动粘贴到上一个输入窗口")
+            .build();
+
+        settings_group.add(&enabled_row);
+        settings_group.add(&auto_paste_row);
+        settings_content.append(&settings_group);
+
+        let shortcut_group = adw::PreferencesGroup::builder()
+            .title("全局快捷键")
+            .description("使用 GNOME 官方 GlobalShortcuts Portal，与系统设置 → 键盘联动")
+            .build();
+
+        let configure_shortcut_btn = gtk4::Button::builder()
+            .label("配置快捷键")
+            .valign(gtk4::Align::Center)
+            .build();
+
+        let preview_btn = gtk4::Button::builder()
+            .label("预览浮窗")
+            .valign(gtk4::Align::Center)
+            .css_classes(["flat", "pill"])
+            .build();
+
+        let shortcut_row = adw::ActionRow::builder()
+            .title("呼出剪贴板浮窗")
+            .use_markup(false)
+            .build();
+        shortcut_row.add_suffix(&preview_btn);
+        shortcut_row.add_suffix(&configure_shortcut_btn);
+
+        shortcut_group.add(&shortcut_row);
+        settings_content.append(&shortcut_group);
+
+        let settings_clamp = adw::Clamp::builder()
+            .maximum_size(760)
+            .child(&settings_content)
+            .build();
+        let settings_scroller = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .vexpand(true)
+            .child(&settings_clamp)
+            .build();
+        let settings_toolbar = adw::ToolbarView::new();
+        settings_toolbar.add_top_bar(&adw::HeaderBar::new());
+        settings_toolbar.set_content(Some(&settings_scroller));
+
+        let settings_subpage = adw::NavigationPage::builder()
+            .tag("clipboard-settings")
+            .title("剪贴板设置")
+            .child(&settings_toolbar)
+            .build();
 
         let page = Rc::new(Self {
-            root,
+            nav_page,
+            settings_subpage,
             enabled_row,
             auto_paste_row,
             shortcut_row,

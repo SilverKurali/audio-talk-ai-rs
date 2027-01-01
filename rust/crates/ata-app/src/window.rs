@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ata_core::{AppState, ClipboardConfig, Config, VoiceState, VoiceStats, VoiceStatus, save_config};
 use ata_wayland::DoctorReport;
-use gtk4::{gio, glib, prelude::*};
+use gtk4::{gdk, gio, glib, prelude::*};
 use koe_copylite_core::{
     GroupedItems, NativePopupPayload, PortalShortcutCmd, PortalShortcutEvent,
     spawn_portal_shortcuts_task,
@@ -23,10 +23,14 @@ use crate::clipboard_bridge::{
     spawn_clipboard_bridge_task,
 };
 use crate::dbus_shell::{ShellCommand, ShellSnapshot, spawn_shell_dbus_service};
+use crate::page_accuracy::AccuracyPage;
+use crate::page_audio::AudioPage;
 use crate::page_clipboard::{ClipboardItemOp, ClipboardPage, spawn_clipboard_item_op};
-use crate::page_doctor::DoctorPage;
+use crate::page_doubao::DoubaoPage;
 use crate::page_history::HistoryPage;
+use crate::page_system::SystemPage;
 use crate::page_voice::VoicePage;
+use crate::search_index::{SearchEntry, filter_search_entries};
 use crate::tray::spawn_fallback_tray_task;
 use crate::{AppLaunchHooks, BackendCommand};
 
@@ -64,28 +68,76 @@ fn serialize_native_popup_payload(grouped: &GroupedItems) -> Option<String> {
 
 struct AppUi {
     window: adw::ApplicationWindow,
+    split_view: adw::NavigationSplitView,
     sidebar_list: gtk4::ListBox,
-    stack: gtk4::Stack,
-    content_page: adw::NavigationPage,
+    search_bar: gtk4::SearchBar,
+    nav_view: adw::NavigationView,
+    root_pages: Vec<(&'static str, adw::NavigationPage)>,
+    subpages: Vec<(&'static str, adw::NavigationPage)>,
+    syncing_nav: Cell<bool>,
     hold_guard: Rc<RefCell<Option<gio::ApplicationHoldGuard>>>,
 }
 
 pub fn page_index_and_title(name: &str) -> (i32, &'static str) {
     match name {
-        "history" => (1, "转写历史"),
-        "clipboard" => (2, "历史剪贴板"),
-        "doctor" => (3, "环境诊断与日志"),
-        _ => (0, "语音与豆包 ASR"),
+        "clipboard" => (1, "历史剪贴板"),
+        "history" => (2, "转写历史"),
+        "audio" => (3, "音频采集"),
+        "accuracy" => (4, "识别与词库"),
+        "doubao" => (5, "豆包 ASR"),
+        "system" | "doctor" => (6, "常规与诊断"),
+        _ => (0, "语音输入"),
     }
 }
 
 pub fn page_name_and_title_for_index(idx: i32) -> (&'static str, &'static str) {
     match idx {
-        1 => ("history", "转写历史"),
-        2 => ("clipboard", "历史剪贴板"),
-        3 => ("doctor", "环境诊断与日志"),
-        _ => ("voice", "语音与豆包 ASR"),
+        1 => ("clipboard", "历史剪贴板"),
+        2 => ("history", "转写历史"),
+        3 => ("audio", "音频采集"),
+        4 => ("accuracy", "识别与词库"),
+        5 => ("doubao", "豆包 ASR"),
+        6 => ("system", "常规与诊断"),
+        _ => ("voice", "语音输入"),
     }
+}
+
+/// Returns `true` when a hairline group divider should appear directly above sidebar row `idx`.
+///
+/// Groups:
+/// - Core (0..=2): `voice`, `clipboard`, `history`
+/// - Audio & ASR (3..=5): `audio`, `accuracy`, `doubao`
+/// - System (6): `system`
+pub fn sidebar_group_boundary_before(idx: i32) -> bool {
+    matches!(idx, 3 | 6)
+}
+
+fn canonical_page_id(name: &str) -> &'static str {
+    let (idx, _) = page_index_and_title(name);
+    page_name_and_title_for_index(idx).0
+}
+
+fn push_subpage_safe(nav_view: &adw::NavigationView, subpage: &adw::NavigationPage) {
+    let target_tag = subpage.tag();
+    if let Some(tag) = target_tag.as_deref() {
+        if nav_view
+            .visible_page()
+            .and_then(|p| p.tag())
+            .as_deref()
+            == Some(tag)
+        {
+            return;
+        }
+        if nav_view.find_page(tag).is_some() {
+            nav_view.pop_to_tag(tag);
+            return;
+        }
+    }
+    if subpage.parent().is_some() {
+        // Subpage is still finishing a pop animation; avoid GTK parent-assertion criticals.
+        return;
+    }
+    nav_view.push(subpage);
 }
 
 pub(crate) fn clipboard_sync_cmd_on_config_change(
@@ -103,7 +155,7 @@ pub(crate) fn clipboard_sync_cmd_on_config_change(
 fn ensure_sidebar_quit_css() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
-        let Some(display) = gtk4::gdk::Display::default() else {
+        let Some(display) = gdk::Display::default() else {
             return;
         };
         let provider = gtk4::CssProvider::new();
@@ -122,24 +174,75 @@ fn ensure_sidebar_quit_css() {
 }
 
 impl AppUi {
-    fn select_page(&self, name: &str) {
-        let (row_idx, title) = page_index_and_title(name);
+    fn root_page_for(&self, canonical_id: &str) -> Option<&adw::NavigationPage> {
+        self.root_pages
+            .iter()
+            .find(|(id, _)| *id == canonical_id)
+            .map(|(_, page)| page)
+            .or_else(|| self.root_pages.first().map(|(_, page)| page))
+    }
+
+    fn subpage_for(&self, tag: &str) -> Option<&adw::NavigationPage> {
+        self.subpages
+            .iter()
+            .find(|(id, _)| *id == tag)
+            .map(|(_, page)| page)
+    }
+
+    fn navigate_to(&self, page_id: &str, subpage_tag: Option<&str>) {
+        let canonical = canonical_page_id(page_id);
+        let (row_idx, _) = page_index_and_title(canonical);
+
+        self.syncing_nav.set(true);
         if let Some(row) = self.sidebar_list.row_at_index(row_idx) {
             self.sidebar_list.select_row(Some(&row));
         }
-        self.stack.set_visible_child_name(name);
-        self.content_page.set_title(title);
+        self.syncing_nav.set(false);
+
+        let Some(root_page) = self.root_page_for(canonical) else {
+            return;
+        };
+
+        let visible_tag = self.nav_view.visible_page().and_then(|p| p.tag());
+        match subpage_tag {
+            Some(sub_tag) => {
+                if visible_tag.as_deref() == Some(sub_tag) {
+                    self.split_view.set_show_content(true);
+                    return;
+                }
+                if let Some(subpage) = self.subpage_for(sub_tag) {
+                    if subpage.parent().is_none() || self.nav_view.find_page(sub_tag).is_some() {
+                        self.nav_view.replace(&[root_page.clone(), subpage.clone()]);
+                    } else {
+                        self.nav_view.replace(std::slice::from_ref(root_page));
+                    }
+                } else {
+                    self.nav_view.replace(std::slice::from_ref(root_page));
+                }
+            }
+            None => {
+                if visible_tag.as_deref() != Some(canonical) {
+                    self.nav_view.replace(std::slice::from_ref(root_page));
+                }
+            }
+        }
+        self.split_view.set_show_content(true);
+    }
+
+    fn select_page(&self, name: &str) {
+        self.navigate_to(name, None);
     }
 
     fn present(&self, open_doctor_if_unhealthy: bool, doctor_healthy: bool) {
         if open_doctor_if_unhealthy && !doctor_healthy {
-            self.select_page("doctor");
+            self.select_page("system");
         }
         self.window.present();
     }
 
     fn toggle_visible(&self, doctor_healthy: bool) {
         if self.window.is_visible() {
+            self.search_bar.set_search_mode(false);
             self.window.set_visible(false);
         } else {
             self.present(true, doctor_healthy);
@@ -329,7 +432,7 @@ fn build_primary_ui(
         &hooks.tokio_handle,
     );
 
-    // Build GTK4 + Libadwaita 4-page NavigationSplitView window.
+    // Build GTK4 + Libadwaita GNOME 51 Settings shell (NavigationSplitView + NavigationView).
     let toast_overlay = adw::ToastOverlay::new();
     let split_view = adw::NavigationSplitView::new();
     toast_overlay.set_child(Some(&split_view));
@@ -507,19 +610,60 @@ fn build_primary_ui(
         .tooltip_text("主菜单")
         .build();
 
+    let search_toggle_btn = gtk4::ToggleButton::builder()
+        .icon_name("system-search-symbolic")
+        .tooltip_text("搜索设置 (Ctrl+F)")
+        .build();
+
     let sidebar_header = adw::HeaderBar::new();
+    sidebar_header.pack_start(&search_toggle_btn);
     sidebar_header.pack_end(&menu_btn);
 
+    let search_entry = gtk4::SearchEntry::builder()
+        .placeholder_text("搜索设置…")
+        .hexpand(true)
+        .build();
+    let search_bar = gtk4::SearchBar::builder()
+        .child(&search_entry)
+        .show_close_button(false)
+        .build();
+    search_bar.connect_entry(&search_entry);
+    search_toggle_btn
+        .bind_property("active", &search_bar, "search-mode-enabled")
+        .bidirectional()
+        .sync_create()
+        .build();
+
+    // 7-item grouped navigation sidebar matching GNOME 51 Settings.
     let sidebar_list = gtk4::ListBox::builder()
         .selection_mode(gtk4::SelectionMode::Single)
+        .activate_on_single_click(true)
         .css_classes(["navigation-sidebar"])
         .build();
 
+    sidebar_list.set_header_func(|row, before| {
+        if before.is_some() && sidebar_group_boundary_before(row.index()) {
+            let sep = gtk4::Separator::builder()
+                .orientation(gtk4::Orientation::Horizontal)
+                .margin_top(6)
+                .margin_bottom(6)
+                .margin_start(12)
+                .margin_end(12)
+                .build();
+            row.set_header(Some(&sep));
+        } else {
+            row.set_header(None::<&gtk4::Widget>);
+        }
+    });
+
     let nav_items = [
-        ("voice", "audio-input-microphone-symbolic", "语音与豆包 ASR"),
-        ("history", "document-open-recent-symbolic", "转写历史"),
+        ("voice", "audio-input-microphone-symbolic", "语音输入"),
         ("clipboard", "edit-paste-symbolic", "历史剪贴板"),
-        ("doctor", "emblem-system-symbolic", "环境诊断与日志"),
+        ("history", "document-open-recent-symbolic", "转写历史"),
+        ("audio", "audio-card-symbolic", "音频采集"),
+        ("accuracy", "accessories-dictionary-symbolic", "识别与词库"),
+        ("doubao", "network-server-symbolic", "豆包 ASR"),
+        ("system", "emblem-system-symbolic", "常规与诊断"),
     ];
     for (_, icon_name, label) in nav_items {
         let row_box = gtk4::Box::builder()
@@ -537,6 +681,42 @@ fn build_primary_ui(
         let row = gtk4::ListBoxRow::builder().child(&row_box).build();
         sidebar_list.append(&row);
     }
+
+    // Live search results view inside sidebar stack.
+    let results_container = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(6)
+        .vexpand(true)
+        .build();
+    let results_list = gtk4::ListBox::builder()
+        .selection_mode(gtk4::SelectionMode::None)
+        .activate_on_single_click(true)
+        .css_classes(["navigation-sidebar"])
+        .build();
+    let results_empty_label = gtk4::Label::builder()
+        .label("未找到匹配的设置项")
+        .margin_top(28)
+        .margin_start(12)
+        .margin_end(12)
+        .css_classes(["dim-label"])
+        .visible(false)
+        .build();
+    results_container.append(&results_list);
+    results_container.append(&results_empty_label);
+
+    let sidebar_stack = gtk4::Stack::builder()
+        .transition_type(gtk4::StackTransitionType::Crossfade)
+        .vexpand(true)
+        .build();
+    sidebar_stack.add_named(&sidebar_list, Some("nav"));
+    sidebar_stack.add_named(&results_container, Some("results"));
+    sidebar_stack.set_visible_child_name("nav");
+
+    let sidebar_scroll = gtk4::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk4::PolicyType::Never)
+        .vexpand(true)
+        .child(&sidebar_stack)
+        .build();
 
     let sidebar_footer = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
@@ -590,7 +770,8 @@ fn build_primary_ui(
 
     let sidebar_toolbar = adw::ToolbarView::new();
     sidebar_toolbar.add_top_bar(&sidebar_header);
-    sidebar_toolbar.set_content(Some(&sidebar_list));
+    sidebar_toolbar.add_top_bar(&search_bar);
+    sidebar_toolbar.set_content(Some(&sidebar_scroll));
     sidebar_toolbar.add_bottom_bar(&sidebar_footer);
 
     let sidebar_page = adw::NavigationPage::builder()
@@ -598,53 +779,35 @@ fn build_primary_ui(
         .child(&sidebar_toolbar)
         .build();
 
-    let stack = gtk4::Stack::builder()
-        .transition_type(gtk4::StackTransitionType::Crossfade)
-        .vexpand(true)
-        .hexpand(true)
-        .build();
-
-    let content_header = adw::HeaderBar::new();
-    let content_toolbar = adw::ToolbarView::new();
-    content_toolbar.add_top_bar(&content_header);
-    content_toolbar.set_content(Some(&stack));
-
-    let content_page = adw::NavigationPage::builder()
-        .title("语音与豆包 ASR")
-        .child(&content_toolbar)
+    // Right pane: Libadwaita NavigationView wrapped inside an outer NavigationPage for SplitView.
+    let nav_view = adw::NavigationView::new();
+    let content_shell_page = adw::NavigationPage::builder()
+        .title("Koe")
+        .child(&nav_view)
         .build();
 
     split_view.set_sidebar(Some(&sidebar_page));
-    split_view.set_content(Some(&content_page));
+    split_view.set_content(Some(&content_shell_page));
 
-    let ui = Rc::new(AppUi {
-        window: window.clone(),
-        sidebar_list: sidebar_list.clone(),
-        stack: stack.clone(),
-        content_page: content_page.clone(),
-        hold_guard: hold_guard.clone(),
-    });
+    // Weak slots for subpage push callbacks (zero GObject/Rc cycles).
+    let clip_settings_weak = glib::WeakRef::<adw::NavigationPage>::new();
+    let context_subpage_weak = glib::WeakRef::<adw::NavigationPage>::new();
+    let hotwords_subpage_weak = glib::WeakRef::<adw::NavigationPage>::new();
+    let logs_subpage_weak = glib::WeakRef::<adw::NavigationPage>::new();
+    let ui_weak_slot: Rc<RefCell<Option<Weak<AppUi>>>> = Rc::new(RefCell::new(None));
 
-    // Dedicated action so clicking the startup diagnostics notification opens Diagnostics directly.
-    let show_diag_action = gio::SimpleAction::new("show-diagnostics", None);
-    {
-        let ui_ref = ui.clone();
-        show_diag_action.connect_activate(move |_, _| {
-            ui_ref.select_page("doctor");
-            ui_ref.window.present();
-        });
-    }
-    app.add_action(&show_diag_action);
-
-    // Build the 4 content pages.
+    // Build all 7 content pages + 4 NavigationView subpages.
     let open_diag_cb: Rc<dyn Fn()> = {
-        let ui_ref = ui.clone();
-        Rc::new(move || ui_ref.select_page("doctor"))
+        let ui_slot = Rc::clone(&ui_weak_slot);
+        Rc::new(move || {
+            if let Some(ui) = ui_slot.borrow().as_ref().and_then(Weak::upgrade) {
+                ui.select_page("system");
+            }
+        })
     };
 
     let voice_page = VoicePage::new(
         hooks.state.clone(),
-        hooks.recorder_factory.clone(),
         &initial_doctor,
         hooks.config_path.clone(),
         hooks.key_path.clone(),
@@ -654,6 +817,58 @@ fn build_primary_ui(
         toast_overlay.clone(),
         hooks.tokio_handle.clone(),
         open_diag_cb,
+    );
+
+    let audio_page = AudioPage::new(
+        hooks.state.clone(),
+        hooks.recorder_factory.clone(),
+        hooks.config_path.clone(),
+        hooks.key_path.clone(),
+        config_save_lock.clone(),
+        hooks.backend_cmd_tx.clone(),
+        toast_overlay.clone(),
+        hooks.tokio_handle.clone(),
+    );
+
+    let on_open_context: Rc<dyn Fn()> = {
+        let nav_ref = nav_view.clone();
+        let weak = context_subpage_weak.clone();
+        Rc::new(move || {
+            if let Some(sub) = weak.upgrade() {
+                push_subpage_safe(&nav_ref, &sub);
+            }
+        })
+    };
+    let on_open_hotwords: Rc<dyn Fn()> = {
+        let nav_ref = nav_view.clone();
+        let weak = hotwords_subpage_weak.clone();
+        Rc::new(move || {
+            if let Some(sub) = weak.upgrade() {
+                push_subpage_safe(&nav_ref, &sub);
+            }
+        })
+    };
+    let accuracy_page = AccuracyPage::new(
+        hooks.state.clone(),
+        hooks.config_path.clone(),
+        hooks.key_path.clone(),
+        config_save_lock.clone(),
+        window.clone(),
+        toast_overlay.clone(),
+        hooks.tokio_handle.clone(),
+        on_open_context,
+        on_open_hotwords,
+    );
+    context_subpage_weak.set(Some(&accuracy_page.context_subpage));
+    hotwords_subpage_weak.set(Some(&accuracy_page.hotwords_subpage));
+
+    let doubao_page = DoubaoPage::new(
+        hooks.state.clone(),
+        hooks.config_path.clone(),
+        hooks.key_path.clone(),
+        config_save_lock.clone(),
+        toast_overlay.clone(),
+        hooks.tokio_handle.clone(),
     );
 
     let history_page = HistoryPage::new(
@@ -807,6 +1022,15 @@ fn build_primary_ui(
         let toggle = Rc::clone(&toggle_clipboard_popup);
         Rc::new(move || toggle(false))
     };
+    let on_open_clipboard_settings: Rc<dyn Fn()> = {
+        let nav_ref = nav_view.clone();
+        let weak = clip_settings_weak.clone();
+        Rc::new(move || {
+            if let Some(sub) = weak.upgrade() {
+                push_subpage_safe(&nav_ref, &sub);
+            }
+        })
+    };
 
     let clipboard_page = ClipboardPage::new(
         &initial_cfg,
@@ -820,42 +1044,243 @@ fn build_primary_ui(
         toast_overlay.clone(),
         hooks.tokio_handle.clone(),
         on_preview_popup,
+        on_open_clipboard_settings,
         Rc::clone(&refresh_clipboard_views),
     );
+    clip_settings_weak.set(Some(&clipboard_page.settings_subpage));
     *clipboard_page_weak_slot.borrow_mut() = Some(Rc::downgrade(&clipboard_page));
     refresh_clipboard_views();
 
-    let doctor_page = Rc::new(DoctorPage::new(
+    let on_open_logs: Rc<dyn Fn()> = {
+        let nav_ref = nav_view.clone();
+        let weak = logs_subpage_weak.clone();
+        Rc::new(move || {
+            if let Some(sub) = weak.upgrade() {
+                push_subpage_safe(&nav_ref, &sub);
+            }
+        })
+    };
+
+    let system_page = SystemPage::new(
+        hooks.state.clone(),
         &initial_doctor,
         hooks.state.recent_logs(),
+        hooks.config_path.clone(),
+        hooks.key_path.clone(),
+        config_save_lock.clone(),
         hooks.backend_cmd_tx.clone(),
         toast_overlay.clone(),
         hooks.tokio_handle.clone(),
-    ));
+        on_open_logs,
+    );
+    logs_subpage_weak.set(Some(&system_page.logs_subpage));
 
-    stack.add_named(&voice_page.root, Some("voice"));
-    stack.add_named(&history_page.root, Some("history"));
-    stack.add_named(&clipboard_page.root, Some("clipboard"));
-    stack.add_named(&doctor_page.root, Some("doctor"));
+    let ui = Rc::new(AppUi {
+        window: window.clone(),
+        split_view: split_view.clone(),
+        sidebar_list: sidebar_list.clone(),
+        search_bar: search_bar.clone(),
+        nav_view: nav_view.clone(),
+        root_pages: vec![
+            ("voice", voice_page.nav_page.clone()),
+            ("clipboard", clipboard_page.nav_page.clone()),
+            ("history", history_page.nav_page.clone()),
+            ("audio", audio_page.nav_page.clone()),
+            ("accuracy", accuracy_page.nav_page.clone()),
+            ("doubao", doubao_page.nav_page.clone()),
+            ("system", system_page.nav_page.clone()),
+        ],
+        subpages: vec![
+            ("clipboard-settings", clipboard_page.settings_subpage.clone()),
+            ("accuracy-context", accuracy_page.context_subpage.clone()),
+            ("accuracy-hotwords", accuracy_page.hotwords_subpage.clone()),
+            ("system-logs", system_page.logs_subpage.clone()),
+        ],
+        syncing_nav: Cell::new(false),
+        hold_guard: hold_guard.clone(),
+    });
+    *ui_weak_slot.borrow_mut() = Some(Rc::downgrade(&ui));
 
+    // Dedicated action so clicking the startup diagnostics notification opens Diagnostics directly.
+    let show_diag_action = gio::SimpleAction::new("show-diagnostics", None);
     {
-        let stack_ref = stack.clone();
-        let content_ref = content_page.clone();
-        let split_ref = split_view.clone();
+        let ui_weak = Rc::downgrade(&ui);
+        show_diag_action.connect_activate(move |_, _| {
+            if let Some(ui_ref) = ui_weak.upgrade() {
+                ui_ref.select_page("system");
+                ui_ref.window.present();
+            }
+        });
+    }
+    app.add_action(&show_diag_action);
+
+    // Sidebar root selection & re-click pop-to-root.
+    {
+        let ui_weak = Rc::downgrade(&ui);
         sidebar_list.connect_row_selected(move |_, row| {
             let Some(row) = row else {
                 return;
             };
-            let (name, title) = page_name_and_title_for_index(row.index());
-            stack_ref.set_visible_child_name(name);
-            content_ref.set_title(title);
-            split_ref.set_show_content(true);
+            let Some(ui_ref) = ui_weak.upgrade() else {
+                return;
+            };
+            if ui_ref.syncing_nav.get() {
+                return;
+            }
+            let (name, _) = page_name_and_title_for_index(row.index());
+            ui_ref.navigate_to(name, None);
+        });
+    }
+    {
+        let ui_weak = Rc::downgrade(&ui);
+        sidebar_list.connect_row_activated(move |_, row| {
+            let Some(ui_ref) = ui_weak.upgrade() else {
+                return;
+            };
+            if ui_ref.syncing_nav.get() {
+                return;
+            }
+            let (name, _) = page_name_and_title_for_index(row.index());
+            ui_ref.navigate_to(name, None);
         });
     }
 
+    // Live sidebar settings search (GNOME 51 Settings behavior).
+    let matched_entries: Rc<RefCell<Vec<&'static SearchEntry>>> = Rc::new(RefCell::new(Vec::new()));
+    {
+        let entry_ref = search_entry.clone();
+        let stack_ref = sidebar_stack.clone();
+        let matched_ref = Rc::clone(&matched_entries);
+        search_bar.connect_search_mode_enabled_notify(move |bar| {
+            if bar.is_search_mode() {
+                entry_ref.grab_focus();
+            } else {
+                entry_ref.set_text("");
+                matched_ref.borrow_mut().clear();
+                stack_ref.set_visible_child_name("nav");
+            }
+        });
+    }
+    {
+        let results_list_ref = results_list.clone();
+        let empty_lbl_ref = results_empty_label.clone();
+        let stack_ref = sidebar_stack.clone();
+        let matched_ref = Rc::clone(&matched_entries);
+        search_entry.connect_search_changed(move |entry| {
+            let query = entry.text();
+            if query.trim().is_empty() {
+                matched_ref.borrow_mut().clear();
+                stack_ref.set_visible_child_name("nav");
+                return;
+            }
+
+            let matches = filter_search_entries(&query);
+            while let Some(child) = results_list_ref.first_child() {
+                results_list_ref.remove(&child);
+            }
+
+            if matches.is_empty() {
+                results_list_ref.set_visible(false);
+                empty_lbl_ref.set_visible(true);
+            } else {
+                for item in &matches {
+                    let item_box = gtk4::Box::builder()
+                        .orientation(gtk4::Orientation::Vertical)
+                        .spacing(2)
+                        .margin_top(6)
+                        .margin_bottom(6)
+                        .margin_start(6)
+                        .margin_end(6)
+                        .build();
+                    let title_lbl = gtk4::Label::builder()
+                        .label(item.title)
+                        .xalign(0.0)
+                        .ellipsize(gtk4::pango::EllipsizeMode::End)
+                        .build();
+                    let path_lbl = gtk4::Label::builder()
+                        .label(item.path_label)
+                        .xalign(0.0)
+                        .ellipsize(gtk4::pango::EllipsizeMode::End)
+                        .css_classes(["dim-label", "caption"])
+                        .build();
+                    item_box.append(&title_lbl);
+                    item_box.append(&path_lbl);
+                    let row = gtk4::ListBoxRow::builder().child(&item_box).build();
+                    results_list_ref.append(&row);
+                }
+                results_list_ref.set_visible(true);
+                empty_lbl_ref.set_visible(false);
+            }
+
+            *matched_ref.borrow_mut() = matches;
+            stack_ref.set_visible_child_name("results");
+        });
+    }
+    {
+        let matched_ref = Rc::clone(&matched_entries);
+        let ui_weak = Rc::downgrade(&ui);
+        let bar_ref = search_bar.clone();
+        results_list.connect_row_activated(move |_, row| {
+            let idx = usize::try_from(row.index()).ok();
+            let target = idx.and_then(|i| matched_ref.borrow().get(i).copied());
+            if let (Some(entry), Some(ui_ref)) = (target, ui_weak.upgrade()) {
+                ui_ref.navigate_to(entry.page_id, entry.subpage_tag);
+                bar_ref.set_search_mode(false);
+            }
+        });
+    }
+    {
+        let matched_ref = Rc::clone(&matched_entries);
+        let ui_weak = Rc::downgrade(&ui);
+        let bar_ref = search_bar.clone();
+        search_entry.connect_activate(move |_| {
+            let first = matched_ref.borrow().first().copied();
+            if let (Some(entry), Some(ui_ref)) = (first, ui_weak.upgrade()) {
+                ui_ref.navigate_to(entry.page_id, entry.subpage_tag);
+                bar_ref.set_search_mode(false);
+            }
+        });
+    }
+    {
+        let bar_ref = search_bar.clone();
+        search_entry.connect_stop_search(move |_| {
+            bar_ref.set_search_mode(false);
+        });
+    }
+
+    // Window-level Ctrl+F / Esc shortcut for sidebar settings search.
+    let key_ctrl = gtk4::EventControllerKey::new();
+    key_ctrl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+    {
+        let bar_ref = search_bar.clone();
+        let entry_ref = search_entry.clone();
+        key_ctrl.connect_key_pressed(move |_, key, _, mods| {
+            let relevant = mods
+                & (gdk::ModifierType::CONTROL_MASK
+                    | gdk::ModifierType::ALT_MASK
+                    | gdk::ModifierType::SUPER_MASK);
+            if relevant == gdk::ModifierType::CONTROL_MASK
+                && matches!(key, gdk::Key::f | gdk::Key::F)
+            {
+                if !bar_ref.is_search_mode() {
+                    bar_ref.set_search_mode(true);
+                }
+                entry_ref.grab_focus();
+                entry_ref.select_region(0, -1);
+                return glib::Propagation::Stop;
+            }
+            if key == gdk::Key::Escape && bar_ref.is_search_mode() {
+                bar_ref.set_search_mode(false);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+    }
+    window.add_controller(key_ctrl);
+
     // Initial page selection & visibility.
     if !initial_doctor.healthy() && !start_background {
-        ui.select_page("doctor");
+        ui.select_page("system");
     } else {
         ui.select_page("voice");
     }
@@ -928,6 +1353,10 @@ fn build_primary_ui(
                     }
                     UiEvent::Config(cfg) => {
                         voice_page.apply_config_to_widgets(&cfg);
+                        audio_page.apply_config_to_widgets(&cfg);
+                        accuracy_page.apply_config_to_widgets(&cfg);
+                        doubao_page.apply_config_to_widgets(&cfg);
+                        system_page.apply_config_to_widgets(&cfg);
                         clipboard_page.apply_config_to_widgets(&cfg);
                         if let Some(cmd) =
                             clipboard_sync_cmd_on_config_change(&last_clipboard_cfg, &cfg.clipboard)
@@ -943,10 +1372,10 @@ fn build_primary_ui(
                     UiEvent::Doctor(report) => {
                         healthy_cell.set(report.healthy());
                         voice_page.update_doctor(&report);
-                        doctor_page.update_report(&report);
+                        system_page.update_report(&report);
                     }
                     UiEvent::LogLine(line) => {
-                        doctor_page.append_log(line);
+                        system_page.append_log(line);
                     }
                     UiEvent::HistoryChanged => {
                         history_page.refresh();
@@ -1021,7 +1450,7 @@ fn build_primary_ui(
                     UiEvent::Shell(cmd) => match cmd {
                         ShellCommand::ToggleWindow => ui_ref.toggle_visible(healthy_cell.get()),
                         ShellCommand::ShowDiagnostics => {
-                            ui_ref.select_page("doctor");
+                            ui_ref.select_page("system");
                             ui_ref.window.present();
                         }
                         ShellCommand::OpenClipboardPage => {
@@ -1408,6 +1837,8 @@ mod tests {
     use ata_core::load_config;
     use tempfile::tempdir;
 
+    use crate::viewmodel::{VoiceDoubaoForm, apply_doubao_patch, apply_voice_control_patch};
+
     use super::*;
 
     #[tokio::test]
@@ -1455,19 +1886,92 @@ mod tests {
         assert!(!on_disk.voice.auto_submit);
     }
 
-    #[test]
-    fn sidebar_page_mapping_orders_four_pages_and_falls_back_to_voice() {
-        assert_eq!(page_index_and_title("voice"), (0, "语音与豆包 ASR"));
-        assert_eq!(page_index_and_title("history"), (1, "转写历史"));
-        assert_eq!(page_index_and_title("clipboard"), (2, "历史剪贴板"));
-        assert_eq!(page_index_and_title("doctor"), (3, "环境诊断与日志"));
-        assert_eq!(page_index_and_title("unknown"), (0, "语音与豆包 ASR"));
+    #[tokio::test]
+    async fn cross_page_per_slice_mutations_do_not_clobber_other_pages() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("key");
+        let mut initial = Config::default();
+        initial.clipboard.auto_paste = false;
+        let state = AppState::new(initial, dir.path().join("stats.json"));
+        let save_lock = Arc::new(tokio::sync::Mutex::new(()));
 
-        assert_eq!(page_name_and_title_for_index(0), ("voice", "语音与豆包 ASR"));
-        assert_eq!(page_name_and_title_for_index(1), ("history", "转写历史"));
-        assert_eq!(page_name_and_title_for_index(2), ("clipboard", "历史剪贴板"));
-        assert_eq!(page_name_and_title_for_index(3), ("doctor", "环境诊断与日志"));
-        assert_eq!(page_name_and_title_for_index(99), ("voice", "语音与豆包 ASR"));
+        // 1. Save Doubao credentials from DoubaoPage slice.
+        persist_config_mutation_serialized(
+            Arc::clone(&state),
+            cfg_path.clone(),
+            Some(key_path.clone()),
+            Arc::clone(&save_lock),
+            |cfg| {
+                Ok(apply_doubao_patch(
+                    cfg,
+                    "app-123",
+                    "acc-456",
+                    "api-789",
+                    "volc.seedasr.sauc.duration",
+                ))
+            },
+            None,
+        )
+        .await
+        .unwrap();
+
+        // 2. Toggle VoicePage slice afterwards; Doubao creds & clipboard config must survive intact.
+        persist_config_mutation_serialized(
+            Arc::clone(&state),
+            cfg_path.clone(),
+            Some(key_path.clone()),
+            Arc::clone(&save_lock),
+            |cfg| apply_voice_control_patch(cfg, false, false, "F8", "hold"),
+            None,
+        )
+        .await
+        .unwrap();
+
+        let on_disk = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
+        assert!(!on_disk.voice.enabled);
+        assert!(!on_disk.voice.auto_submit);
+        assert_eq!(on_disk.voice.push_to_talk, "F8");
+        assert_eq!(on_disk.voice.mode, "hold");
+        let doubao = VoiceDoubaoForm::from_config(&on_disk);
+        assert_eq!(doubao.app_key, "app-123");
+        assert_eq!(doubao.access_key, "acc-456");
+        assert_eq!(doubao.api_key, "api-789");
+        assert!(!on_disk.clipboard.auto_paste);
+    }
+
+    #[test]
+    fn sidebar_page_mapping_orders_seven_pages_aliases_doctor_and_falls_back_to_voice() {
+        assert_eq!(page_index_and_title("voice"), (0, "语音输入"));
+        assert_eq!(page_index_and_title("clipboard"), (1, "历史剪贴板"));
+        assert_eq!(page_index_and_title("history"), (2, "转写历史"));
+        assert_eq!(page_index_and_title("audio"), (3, "音频采集"));
+        assert_eq!(page_index_and_title("accuracy"), (4, "识别与词库"));
+        assert_eq!(page_index_and_title("doubao"), (5, "豆包 ASR"));
+        assert_eq!(page_index_and_title("system"), (6, "常规与诊断"));
+        assert_eq!(page_index_and_title("doctor"), (6, "常规与诊断"));
+        assert_eq!(page_index_and_title("unknown"), (0, "语音输入"));
+
+        assert_eq!(page_name_and_title_for_index(0), ("voice", "语音输入"));
+        assert_eq!(page_name_and_title_for_index(1), ("clipboard", "历史剪贴板"));
+        assert_eq!(page_name_and_title_for_index(2), ("history", "转写历史"));
+        assert_eq!(page_name_and_title_for_index(3), ("audio", "音频采集"));
+        assert_eq!(page_name_and_title_for_index(4), ("accuracy", "识别与词库"));
+        assert_eq!(page_name_and_title_for_index(5), ("doubao", "豆包 ASR"));
+        assert_eq!(page_name_and_title_for_index(6), ("system", "常规与诊断"));
+        assert_eq!(page_name_and_title_for_index(99), ("voice", "语音输入"));
+    }
+
+    #[test]
+    fn sidebar_group_boundaries_split_three_semantic_groups() {
+        assert!(!sidebar_group_boundary_before(0));
+        assert!(!sidebar_group_boundary_before(1));
+        assert!(!sidebar_group_boundary_before(2));
+        assert!(sidebar_group_boundary_before(3));
+        assert!(!sidebar_group_boundary_before(4));
+        assert!(!sidebar_group_boundary_before(5));
+        assert!(sidebar_group_boundary_before(6));
+        assert!(!sidebar_group_boundary_before(7));
     }
 
     #[test]

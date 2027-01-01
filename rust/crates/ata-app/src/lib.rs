@@ -1,9 +1,13 @@
 pub mod autostart;
 pub mod clipboard_bridge;
 pub mod dbus_shell;
+pub mod page_accuracy;
+pub mod page_audio;
 pub mod page_clipboard;
 pub mod page_doctor;
+pub mod page_doubao;
 pub mod page_history;
+pub mod page_system;
 pub mod page_voice;
 pub mod search_index;
 pub mod tray;
@@ -51,7 +55,10 @@ pub use viewmodel::{
     format_history_export_txt, format_hotwords_multiline, gdk_key_to_combo, merge_hotwords_text,
     parse_hotwords_text, summarize_doctor_report, truncate_capsule_text,
 };
-pub use window::{page_index_and_title, page_name_and_title_for_index, run_gtk_app};
+pub use window::{
+    page_index_and_title, page_name_and_title_for_index, run_gtk_app,
+    sidebar_group_boundary_before,
+};
 
 #[derive(Debug, Clone)]
 pub enum BackendCommand {

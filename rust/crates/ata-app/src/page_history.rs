@@ -12,7 +12,7 @@ use crate::page_doctor::copy_text_to_clipboard;
 use crate::viewmodel::{filter_history, format_history_export_json, format_history_export_txt};
 
 pub(crate) struct HistoryPage {
-    pub root: gtk4::Box,
+    pub nav_page: adw::NavigationPage,
     summary_label: gtk4::Label,
     search_entry: gtk4::SearchEntry,
     list_box: gtk4::ListBox,
@@ -91,8 +91,18 @@ impl HistoryPage {
             .build();
         root.append(&scroller);
 
+        let toolbar = adw::ToolbarView::new();
+        toolbar.add_top_bar(&adw::HeaderBar::new());
+        toolbar.set_content(Some(&root));
+
+        let nav_page = adw::NavigationPage::builder()
+            .tag("history")
+            .title("转写历史")
+            .child(&toolbar)
+            .build();
+
         let page = Rc::new(Self {
-            root,
+            nav_page,
             summary_label,
             search_entry: search_entry.clone(),
             list_box,
