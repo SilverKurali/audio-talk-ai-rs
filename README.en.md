@@ -32,22 +32,29 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** voice-to-text input me
 
 > <sub>Desktop preview illustrating the bundled `koe@silverkurali.org` GNOME Shell 50/51 extension: non-focus-stealing `.osd-window` live transcript capsule, top bar status indicator, and quick-toggle menu on Fedora 44–45 Wayland.</sub>
 
-### GTK4 + Libadwaita Desktop App (Actual UI Captures)
+### GTK4 + Libadwaita Desktop App (GNOME 51 Settings-Style Captures)
 
-| Voice & Doubao ASR (Live Preview, Metrics & Hotkey) | Doubao 2.0 / Vibe Coding Accuracy & Hotword Dictionary |
+| Voice Input (Live Status, Metrics & Hotkey) | Clipboard History (Full Previews & Settings Subpage) |
 | :---: | :---: |
-| ![Koe Voice & Doubao ASR main page](docs/assets/koe-voice-page.png) | ![Koe Doubao 2.0 accuracy suite: enable_ddc, local tidier, dialog_ctx, and hotword editor](docs/assets/koe-vibe-coding-accuracy.png) |
-| **Transcription History (Search, Copy, Cleanup & Export)** | **Environment Diagnostics & Live Logs (9-Check Fedora Doctor)** |
-| ![Koe Transcription History page](docs/assets/koe-history-page.png) | ![Koe Environment Diagnostics & Live Logs page](docs/assets/koe-doctor-page.png) |
+| ![Koe Voice Input page](docs/assets/koe-voice-page.png) | ![Koe Clipboard History page](docs/assets/koe-clipboard-page.png) |
+| **Accuracy & Vocabulary (Doubao 2.0, Context & Hotwords)** | **Audio Capture (PipeWire Device, Gain & Stop Delay)** |
+| ![Koe Accuracy & Vocabulary page](docs/assets/koe-vibe-coding-accuracy.png) | ![Koe Audio Capture page](docs/assets/koe-audio-page.png) |
+| **Doubao ASR (Encrypted Auth, Presets & Live Test)** | **General & Diagnostics (Capsule, 9-Check Doctor & Logs)** |
+| ![Koe Doubao ASR page](docs/assets/koe-doubao-page.png) | ![Koe General & Diagnostics page](docs/assets/koe-doctor-page.png) |
+| **Transcription History (Search, Cleanup, Export & FAB)** | **About (Cloudflare Accelerated Updates & Ed25519 Verify)** |
+| ![Koe Transcription History page](docs/assets/koe-history-page.png) | ![Koe About & Updater page](docs/assets/koe-about-page.png) |
 
 ## Features
 
-- **Native GTK4 + Libadwaita Desktop App (`org.silverkurali.Koe`)**: Follows GNOME light/dark theme, accent color, and HiDPI scaling automatically across 4 focused pages:
-  - **Voice & Doubao ASR**: Live status banner and streaming partial transcript preview, usage metrics (total sessions, total characters, average & recent CPM), interactive hotkey capture with built-in presets, `toggle` / `hold` modes, PipeWire audio device selection & refresh, software gain (`0..=10`), stop delay (`0..=5000 ms`), **Doubao 2.0 / Vibe Coding accuracy suite** (cloud semantic smoothing `enable_ddc`, local zero-latency filler/punctuation/hotword-casing tidier, 2.0 `dialog_ctx` domain prompt & recent turn memory, multi-line hotword editor with one-click Vibe Coding pack & `.txt` import/export), Doubao 2.0 / 1.0 service presets, `APP ID + Access Token` & `X-Api-Key` auth, and a live **Test Connection** button.
-  - **History**: Live search, one-click copy, multi-select and delete-by-date cleanup, and `.txt` / `.json` export via native file dialog.
-  - **Clipboard History (`历史剪贴板`)**: Integrates the standalone [SilverKurali/KOE-CopyLite](https://github.com/SilverKurali/KOE-CopyLite) engine to record plain text and images in the background, supporting pin/delete/clear-unpinned actions, popup preview, auto-paste toggle, and custom global shortcut binding via GNOME's official **XDG Desktop Portal `GlobalShortcuts` v2** (synced natively with Settings → Keyboard without modifying GNOME's default `Super + V` notification tray binding). Press your configured shortcut to summon the native GNOME Shell `St / uiGroup` Style B overlay popup (`clipboardPopup.js`, creating zero `Meta.Window` and never triggering Dash-to-Dock `intellihide`, with instant 0 ms placement above/below the focused window and automatic GTK4 fallback when offline), and paste straight into the previous input window via `/dev/uinput`.
-  - **Diagnostics & Logs**: Asynchronous Fedora 44–45 GNOME Wayland environment checks, one-click copy for fix commands, inline one-click GNOME extension enable button, live re-check backend recovery, and live log viewer.
-  - A dedicated **Quit Koe (`退出 Koe`)** button sits at the bottom-left of the sidebar (alongside the top-left menu and panel indicator entries) to cleanly stop the voice, clipboard, and portal background services.
+- **Native GTK4 + Libadwaita Desktop App (`org.silverkurali.Koe`)**: Modeled after **GNOME 51 official Settings**, following light/dark theme, accent color, and HiDPI scaling automatically with an 8-item 3-group sidebar, live `Ctrl+F` settings search, bottom-left **Quit Koe (`退出 Koe`)**, and native `adw::NavigationView` subpages:
+  - **Voice Input**: Live status banner and streaming partial transcript preview, usage metrics (total sessions, total characters, average & recent CPM), enable/auto-submit toggles, interactive hotkey capture, and `toggle` / `hold` modes.
+  - **Clipboard History (`历史剪贴板`)**: Integrates the standalone [SilverKurali/KOE-CopyLite](https://github.com/SilverKurali/KOE-CopyLite) engine with a 100% full-height history browser (with a bottom-right scroll-to-top FAB) and a dedicated settings subpage for **XDG Desktop Portal `GlobalShortcuts` v2** shortcut binding. Summons the native GNOME Shell `St / uiGroup` Style B popup (`clipboardPopup.js`, zero `Meta.Window`, zero Dash-to-Dock conflict, caret-anchored with micro-scale breathing animation) and pastes cleanly into the previous window.
+  - **Transcription History**: Live search, one-click copy, multi-select and delete-by-date cleanup, scroll-to-top FAB, and `.txt` / `.json` export via native file dialog.
+  - **Audio Capture**: Async PipeWire / ALSA source enumeration, custom device name, software gain (`0..=10`), and stop delay (`0..=5000 ms`) with instant save.
+  - **Accuracy & Vocabulary**: **Doubao 2.0 / Vibe Coding accuracy suite** (`enable_ddc`, local zero-latency tidier, `dialog_ctx` recent context turns) plus dedicated subpages for domain prompt and hotword dictionary (one-click Vibe Coding pack, dedup, `.txt` import/export).
+  - **Doubao ASR**: Doubao 2.0 / 1.0 presets, `APP ID + Access Token` & `X-Api-Key` auth (AES-256-GCM encrypted at rest), and live **Test Connection**.
+  - **General & Diagnostics**: Native voice capsule toggle/position, silent login autostart, error notifications, 9-check Fedora 44–45 environment doctor (with one-click GNOME extension enable), and a dedicated **Live Logs** subpage.
+  - **About & Verified Updates**: Pyramid-centered About page with one-click **Copy System Info** (Markdown) and 24-hour silent update checks (non-intrusive sidebar dot badge). Uses a **3-tier Cloudflare Workers → GitHub failover** chain that automatically matches your Fedora release (`fc44`/`fc45`) and CPU architecture (`x86_64`/`aarch64`), enforces **Ed25519 signature + streaming SHA-256 verification**, and upgrades cleanly via native `pkexec dnf upgrade`.
 - **Native GNOME Shell 50 / 51 Companion Extension (`koe@silverkurali.org`)**:
   - **Native OSD Voice Capsule**: Styled with GNOME Shell's native frosted `.osd-window` pill (`bottom-center` default or `top-center`), showing a pulsing recording dot and **live Doubao streaming partial transcript preview**. Click-through (`reactive: false`), **zero focus stealing**, and always-on-top even over fullscreen apps.
   - **Native Top Bar Indicator**: Integrated cleanly into GNOME's right status area with status color dot and quick menu (show/hide window, clipboard history shortcut, toggle voice input, auto-submit, login autostart, open diagnostics, quit). Communicates over Session D-Bus (`org.silverkurali.Koe.Shell`) and automatically suppresses the pure-Rust `ksni` fallback tray icon whenever active so you never see duplicate icons.
@@ -214,7 +221,7 @@ You are helping a user install and configure Koe (native Fedora Linux 44–45 GN
    - Fix any remaining issues reported by `koe --doctor`.
 
 4. CONFIGURE DOUBAO STREAMING ASR:
-   - Launch `koe` and configure ByteDance Volcengine Doubao Streaming ASR on the Voice & Doubao ASR page: enter `APP ID` (`App Key`) + `Access Token` (`Access Key`, NOT Secret Key), or a new-console single `API Key` (`X-Api-Key`). Pick the matching service preset (default Doubao 2.0 hourly: `volc.seedasr.sauc.duration`; 1.0 hourly: `volc.bigasr.sauc.duration`), click "Test Connection" to verify live connectivity, and save (Koe encrypts secrets automatically using AES-256-GCM with `~/.config/koe/key`).
+   - Launch `koe` and configure ByteDance Volcengine Doubao Streaming ASR on the "Doubao ASR" (`豆包 ASR`) page: enter `APP ID` (`App Key`) + `Access Token` (`Access Key`, NOT Secret Key), or a new-console single `API Key` (`X-Api-Key`). Pick the matching service preset (default Doubao 2.0 hourly: `volc.seedasr.sauc.duration`; 1.0 hourly: `volc.bigasr.sauc.duration`), click "Test Connection" to verify live connectivity, and save (Koe encrypts secrets automatically using AES-256-GCM with `~/.config/koe/key`).
    - Mention optional login autostart (manages `~/.config/autostart/koe.desktop` with `Exec=koe --background`), default hotkey `F9`, `Esc` to cancel, and `R` to retry.
 
 Always reply in the user's language and walk them through each step.

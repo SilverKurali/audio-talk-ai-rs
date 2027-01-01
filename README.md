@@ -32,22 +32,29 @@
 
 > <sub>上图展示 Fedora 44–45（GNOME 50 / 51 Wayland）下内置扩展 `koe@silverkurali.org` 的原生 `.osd-window` 无焦点抢占语音胶囊、顶栏状态图标与快捷开关菜单效果。</sub>
 
-### GTK4 + Libadwaita 桌面应用（实机界面截图）
+### GTK4 + Libadwaita 桌面应用（GNOME 51「设置」风格实机截图）
 
-| 语音与豆包 ASR（实时预览 / 统计 / 热键） | 豆包 2.0 / Vibe Coding 准确率与热词词库 |
+| 语音输入（实时状态 / 统计 / 热键） | 历史剪贴板（全屏大图预览 / 独立设置子页） |
 | :---: | :---: |
-| ![Koe 主界面：语音与豆包 ASR](docs/assets/koe-voice-page.png) | ![Koe 识别准确率优化：云端顺滑、本地整洁、dialog_ctx 与热词词库](docs/assets/koe-vibe-coding-accuracy.png) |
-| **转写历史（搜索 / 复制 / 按日期清理 / 导出）** | **环境诊断与实时日志（Fedora 44–45 9 项健康检查）** |
-| ![Koe 转写历史页面](docs/assets/koe-history-page.png) | ![Koe 环境诊断与日志页面](docs/assets/koe-doctor-page.png) |
+| ![Koe 语音输入页面](docs/assets/koe-voice-page.png) | ![Koe 历史剪贴板页面](docs/assets/koe-clipboard-page.png) |
+| **识别与词库（豆包 2.0 顺滑 / 上文记忆 / 热词词库）** | **音频采集（PipeWire 设备 / 增益 / 停止延迟）** |
+| ![Koe 识别与词库页面](docs/assets/koe-vibe-coding-accuracy.png) | ![Koe 音频采集页面](docs/assets/koe-audio-page.png) |
+| **豆包 ASR（加密凭据 / 2.0 预设 / 连接测试）** | **常规与诊断（原生胶囊 / 9 项健康检查 / 实时日志）** |
+| ![Koe 豆包 ASR 页面](docs/assets/koe-doubao-page.png) | ![Koe 常规与诊断页面](docs/assets/koe-doctor-page.png) |
+| **转写历史（搜索 / 按日期清理 / 导出 / 悬浮回顶）** | **关于（Cloudflare 全球加速更新 / Ed25519 验签）** |
+| ![Koe 转写历史页面](docs/assets/koe-history-page.png) | ![Koe 关于与自动更新页面](docs/assets/koe-about-page.png) |
 
 ## 核心特性
 
-- **原生 GTK4 + Libadwaita 桌面应用（`org.silverkurali.Koe`）**：自动跟随 GNOME 浅色/深色主题、强调色与 HiDPI 缩放，包含 4 个清晰页面：
-  - **语音与豆包 ASR**：实时状态与流式预览、用量统计（总次数、总字数、平均/最近语速）、按键捕获与常用预设、录音模式与 PipeWire 设备切换、软件增益、停止延迟，以及 **豆包 2.0 / Vibe Coding 识别准确率优化**（云端语义顺滑 `enable_ddc`、本地零延迟口水词/标点/术语大小写整洁、2.0 `dialog_ctx` 领域背景提示与最近上文记忆、多行热词词库 + 一键 Vibe Coding 词包 + `.txt` 导入导出）、2.0 / 1.0 版本预设、`APP ID + Access Token` / 新版 `X-Api-Key` 双鉴权与实时「测试连接」。
-  - **转写历史**：实时搜索、一键复制、多选删除或按日期清理，以及通过原生文件对话框导出 `.txt` / `.json`。
-  - **历史剪贴板**：集成独立开源引擎 [SilverKurali/KOE-CopyLite](https://github.com/SilverKurali/KOE-CopyLite)，后台记录纯文本与图片，支持置顶/删除/清空非置顶、预览浮窗、选中自动粘贴开关，以及通过 **GNOME 官方 XDG Desktop Portal `GlobalShortcuts` v2** 绑定自定义全局快捷键（与“系统设置 → 键盘”原生联动，不改动 GNOME 默认 `Super + V` 通知栏绑定）；按所绑快捷键呼出原生 GNOME Shell `St / uiGroup` **Style B** 浮窗（`clipboardPopup.js`，不创建 `Meta.Window`、不触发 Dash-to-Dock `intellihide`、0 ms 定位在当前窗口上下；扩展离线时自动回退 GTK4 浮窗），选中后通过 `/dev/uinput` 自动粘贴到上一个输入窗口。
-  - **环境诊断与日志**：异步检查 Fedora 44–45 GNOME Wayland 环境、一键复制修复命令、内联**一键启用 GNOME 原生扩展**、动态复检恢复后端以及实时日志查看。
-  - 侧边栏左下角内置 **「退出 Koe」** 按钮（也可从左上角主菜单或顶栏图标菜单触发），点击即可完全停止后台语音、剪贴板与 Portal 服务。
+- **原生 GTK4 + Libadwaita 桌面应用（`org.silverkurali.Koe`）**：采用 **GNOME 51 官方「设置」风格**，自动跟随浅色/深色主题、强调色与 HiDPI 缩放；左侧 8 项 3 组细分隔线导航 + 左上角 `🔍` / `Ctrl+F` 实时全局设置搜索 + 左下角 **「退出 Koe」** 完全退出按钮，右侧通过原生 `adw::NavigationView` 滑入二级子页：
+  - **语音输入**：实时状态与流式预览、用量统计（总次数、总字数、平均/最近语速）、启用开关、自动上屏、按键捕获与录音模式（`toggle` / `hold`）。
+  - **历史剪贴板**：集成独立开源引擎 [SilverKurali/KOE-CopyLite](https://github.com/SilverKurali/KOE-CopyLite)，主屏 100% 释放给纯文本与大图历史浏览（带右下角悬浮一键回顶圆球），设置与 **GNOME 官方 XDG Desktop Portal `GlobalShortcuts` v2** 快捷键绑定收纳于右上角齿轮二级子页；呼出原生 GNOME Shell `St / uiGroup` **Style B** 浮窗（`clipboardPopup.js`，零 `Meta.Window`、零 Dash-to-Dock 冲突、支持光标就近定位与微缩放呼吸过渡），选中后极速粘贴到上一个输入窗口。
+  - **转写历史**：实时搜索、一键复制、多选删除或按日期清理、悬浮一键回顶，以及通过原生文件对话框导出 `.txt` / `.json`。
+  - **音频采集**：PipeWire / ALSA 麦克风源异步枚举与自定义设备名、软件增益（`0..=10`）与停止延迟（`0..=5000 ms`），改动即时生效。
+  - **识别与词库**：**豆包 2.0 / Vibe Coding 识别准确率优化**（云端语义顺滑 `enable_ddc`、本地零延迟口水词/标点/术语大小写整洁、`dialog_ctx` 上下文记忆轮数），并通过二级子页独立编辑「领域提示词」与「热词词库」（含一键 Vibe Coding 词包、去重整理、`.txt` 导入导出）。
+  - **豆包 ASR**：2.0 / 1.0 服务版本预设、`APP ID + Access Token` / 新版 `X-Api-Key` 双鉴权（AES-256-GCM 加密落盘）与实时「测试连接」。
+  - **常规与诊断**：原生语音胶囊位置/开关、开机静默到托盘、出错通知、9 项 Fedora 44–45 健康体检（含一键启用 GNOME 原生扩展）以及「实时日志」独立子页。
+  - **关于与安全自动更新**：金字塔居中关于页（支持一键「复制系统信息」）、启动后每 24 小时静默检查更新（侧边栏柔和蓝点提示，零弹窗打扰）；通过 **Cloudflare 边缘节点 + GitHub 三级自动故障转移**加速检查与流式下载对应 Fedora 44/45 & 架构专用 RPM，强制校验 **Ed25519 发布签名 + SHA-256 哈希**后支持原生 `pkexec dnf upgrade` 升级。
 - **原生 GNOME Shell 50 / 51 伴生扩展（`koe@silverkurali.org`）**：
   - **原生 OSD 语音胶囊**：复用 GNOME Shell 原生 `.osd-window` 磨砂深色胶囊风格，支持 `bottom-center`（默认）与 `top-center` 位置；录音时显示呼吸红点与**豆包流式实时预览文字**，完全穿透点击（`reactive: false`）、**零焦点抢占**，全屏应用之上亦稳定可见。
   - **原生顶栏状态图标**：直接集成在 GNOME 右上角状态栏（显示待机 / 录音 / 识别 / 异常色点与快捷菜单，含「历史剪贴板」入口），并通过 Session D-Bus（`org.silverkurali.Koe.Shell`）自动隐藏纯 Rust `ksni` 回退托盘图标，绝不出现重复图标。
@@ -214,7 +221,7 @@ You are helping a user install and configure Koe (native Fedora Linux 44–45 GN
    - Fix any remaining issues reported by `koe --doctor`.
 
 4. CONFIGURE DOUBAO STREAMING ASR:
-   - Launch `koe` and configure ByteDance Volcengine Doubao Streaming ASR on the "语音与豆包 ASR" page: enter `APP ID` (`App Key`) + `Access Token` (`Access Key`, NOT Secret Key), or a new-console single `API Key` (`X-Api-Key`). Pick the matching service preset (default Doubao 2.0 hourly: `volc.seedasr.sauc.duration`; 1.0 hourly: `volc.bigasr.sauc.duration`), click "测试连接" to verify live connectivity, and save (Koe encrypts secrets automatically using AES-256-GCM with `~/.config/koe/key`).
+   - Launch `koe` and configure ByteDance Volcengine Doubao Streaming ASR on the "豆包 ASR" page: enter `APP ID` (`App Key`) + `Access Token` (`Access Key`, NOT Secret Key), or a new-console single `API Key` (`X-Api-Key`). Pick the matching service preset (default Doubao 2.0 hourly: `volc.seedasr.sauc.duration`; 1.0 hourly: `volc.bigasr.sauc.duration`), click "测试连接" to verify live connectivity, and save (Koe encrypts secrets automatically using AES-256-GCM with `~/.config/koe/key`).
    - Mention optional autostart ("开机静默启动", which manages `~/.config/autostart/koe.desktop` with `Exec=koe --background`), default hotkey `F9`, `Esc` to cancel, and `R` to retry.
 
 Always reply in the user's language and walk them through each step.
