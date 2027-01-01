@@ -1,5 +1,7 @@
 pub mod doubao;
+pub mod openai_audio;
 pub mod util;
+pub mod wav;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
