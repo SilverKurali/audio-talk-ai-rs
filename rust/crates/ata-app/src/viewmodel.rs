@@ -566,6 +566,98 @@ pub fn apply_voice_and_doubao_form(cfg: &Config, form: VoiceDoubaoForm) -> Resul
     Ok(next)
 }
 
+pub fn apply_voice_control_patch(
+    cfg: &Config,
+    enabled: bool,
+    auto_submit: bool,
+    push_to_talk: &str,
+    mode: &str,
+) -> Result<Config, String> {
+    let combo = parse_hotkey(push_to_talk).map_err(|e| e.to_string())?;
+    validate_voice_hotkey(combo).map_err(|e| e.to_string())?;
+    let canonical_mode = match mode.trim() {
+        "toggle" => "toggle".to_string(),
+        "hold" => "hold".to_string(),
+        other => return Err(format!("不支持的录音模式：{other}")),
+    };
+    let mut next = cfg.clone();
+    next.voice.enabled = enabled;
+    next.voice.auto_submit = auto_submit;
+    next.voice.push_to_talk = combo.to_string();
+    next.voice.mode = canonical_mode;
+    Ok(next)
+}
+
+pub fn apply_audio_patch(cfg: &Config, device: &str, gain: i32, stop_delay_ms: i32) -> Config {
+    let mut next = cfg.clone();
+    next.voice.device = device.trim().to_string();
+    next.voice.gain = gain.clamp(0, 10);
+    next.voice.stop_delay_ms = stop_delay_ms.clamp(0, 5000);
+    next
+}
+
+pub fn apply_accuracy_patch(
+    cfg: &Config,
+    enable_ddc: bool,
+    tidy_text: bool,
+    recent_context_turns: i32,
+) -> Config {
+    let mut next = cfg.clone();
+    next.voice.enable_ddc = enable_ddc;
+    next.voice.tidy_text = tidy_text;
+    next.voice.recent_context_turns = recent_context_turns.clamp(0, MAX_RECENT_CONTEXT_TURNS);
+    next
+}
+
+pub fn apply_context_prompt_patch(cfg: &Config, context_prompt: &str) -> Config {
+    let mut next = cfg.clone();
+    next.voice.context_prompt = context_prompt.trim().to_string();
+    next
+}
+
+pub fn apply_hotwords_patch(cfg: &Config, hotwords_text: &str) -> Config {
+    let mut next = cfg.clone();
+    next.voice.hotwords = parse_hotwords_text(hotwords_text);
+    next
+}
+
+pub fn apply_doubao_patch(
+    cfg: &Config,
+    app_key: &str,
+    access_key: &str,
+    api_key: &str,
+    resource_id: &str,
+) -> Config {
+    let mut next = cfg.clone();
+    next.set_doubao_auth(
+        app_key.trim().to_string(),
+        access_key.trim().to_string(),
+        api_key.trim().to_string(),
+        resource_id.trim().to_string(),
+    );
+    next
+}
+
+pub fn apply_system_appearance_patch(
+    cfg: &Config,
+    capsule_enabled: bool,
+    capsule_position: &str,
+    autostart: bool,
+    notify_on_error: bool,
+) -> Result<Config, String> {
+    let canonical_pos = match capsule_position.trim() {
+        "top-center" => "top-center".to_string(),
+        "bottom-center" | "" => "bottom-center".to_string(),
+        other => return Err(format!("不支持的胶囊位置：{other}")),
+    };
+    let mut next = cfg.clone();
+    next.app.capsule_enabled = capsule_enabled;
+    next.app.capsule_position = canonical_pos;
+    next.app.autostart = autostart;
+    next.app.notify_on_error = notify_on_error;
+    Ok(next)
+}
+
 pub fn summarize_doctor_report(report: &DoctorReport) -> DoctorSummary {
     let mut passed = 0usize;
     let mut warnings = 0usize;
@@ -911,5 +1003,65 @@ mod tests {
         assert!(!can_offer_enable_extension(
             GnomeExtensionStatus::NotInstalled
         ));
+    }
+
+    #[test]
+    fn per_slice_config_patches_isolate_other_pages_and_validate_inputs() {
+        let mut base = Config::default();
+        base.voice.gain = 6;
+        base.voice.stop_delay_ms = 320;
+        base.voice.device = "alsa_input.usb".to_string();
+        base.app.autostart = true;
+        base.clipboard.enabled = true;
+        base.set_doubao_auth(
+            "app-1".to_string(),
+            "acc-1".to_string(),
+            "api-1".to_string(),
+            "volc.seedasr.sauc.duration".to_string(),
+        );
+
+        let voice_next = apply_voice_control_patch(&base, false, false, "Alt+Super", "hold")
+            .expect("valid voice control patch");
+        assert!(!voice_next.voice.enabled);
+        assert!(!voice_next.voice.auto_submit);
+        assert_eq!(voice_next.voice.push_to_talk, "Alt+Super");
+        assert_eq!(voice_next.voice.mode, "hold");
+        assert_eq!(voice_next.voice.gain, 6);
+        assert_eq!(voice_next.voice.device, "alsa_input.usb");
+        assert!(voice_next.app.autostart);
+        assert_eq!(VoiceDoubaoForm::from_config(&voice_next).app_key, "app-1");
+
+        assert!(apply_voice_control_patch(&base, true, true, "bad-key-xyz", "toggle").is_err());
+        assert!(apply_voice_control_patch(&base, true, true, "F9", "invalid").is_err());
+
+        let audio_next = apply_audio_patch(&base, "  pw-mic  ", 99, 9999);
+        assert_eq!(audio_next.voice.device, "pw-mic");
+        assert_eq!(audio_next.voice.gain, 10);
+        assert_eq!(audio_next.voice.stop_delay_ms, 5000);
+        assert_eq!(VoiceDoubaoForm::from_config(&audio_next).app_key, "app-1");
+
+        let acc_next = apply_accuracy_patch(&base, false, false, 999);
+        assert!(!acc_next.voice.enable_ddc);
+        assert!(!acc_next.voice.tidy_text);
+        assert_eq!(acc_next.voice.recent_context_turns, MAX_RECENT_CONTEXT_TURNS);
+
+        let prompt_next = apply_context_prompt_patch(&base, "  Rust GNOME  ");
+        assert_eq!(prompt_next.voice.context_prompt, "Rust GNOME");
+        let hw_next = apply_hotwords_patch(&base, "Rust\nGNOME\nrust");
+        assert_eq!(hw_next.voice.hotwords, vec!["Rust", "GNOME"]);
+
+        let doubao_next = apply_doubao_patch(&base, "app-2", "acc-2", "api-2", "volc.custom");
+        assert_eq!(VoiceDoubaoForm::from_config(&doubao_next).app_key, "app-2");
+        assert_eq!(doubao_next.voice.gain, 6);
+        assert!(doubao_next.app.autostart);
+
+        let sys_next =
+            apply_system_appearance_patch(&base, false, "top-center", false, false).unwrap();
+        assert!(!sys_next.app.capsule_enabled);
+        assert_eq!(sys_next.app.capsule_position, "top-center");
+        assert!(!sys_next.app.autostart);
+        assert!(!sys_next.app.notify_on_error);
+        assert_eq!(sys_next.voice.gain, 6);
+        assert!(apply_system_appearance_patch(&base, true, "left", false, true).is_err());
     }
 }

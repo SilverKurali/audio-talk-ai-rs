@@ -1,0 +1,339 @@
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchEntry {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub path_label: &'static str,
+    pub page_id: &'static str,
+    pub subpage_tag: Option<&'static str>,
+    pub keywords: &'static str,
+}
+
+pub const SEARCH_ENTRIES: &[SearchEntry] = &[
+    // ── 语音输入 (voice) ─────────────────────────────────────────────
+    SearchEntry {
+        id: "voice-enabled",
+        title: "启用语音输入",
+        path_label: "语音输入 · 语音控制",
+        page_id: "voice",
+        subpage_tag: None,
+        keywords: "voice speech 语音 输入 开关 热键 监听 录音 暂停",
+    },
+    SearchEntry {
+        id: "voice-auto-submit",
+        title: "自动上屏",
+        path_label: "语音输入 · 语音控制",
+        page_id: "voice",
+        subpage_tag: None,
+        keywords: "auto submit paste uinput shift insert 自动 上屏 粘贴 输字",
+    },
+    SearchEntry {
+        id: "voice-hotkey",
+        title: "语音热键",
+        path_label: "语音输入 · 语音控制",
+        page_id: "voice",
+        subpage_tag: None,
+        keywords: "hotkey shortcut push to talk f9 alt super 快捷键 按键 捕获 唤醒",
+    },
+    SearchEntry {
+        id: "voice-mode",
+        title: "录音模式",
+        path_label: "语音输入 · 语音控制",
+        page_id: "voice",
+        subpage_tag: None,
+        keywords: "toggle hold mode 切换 按住 说话 录音 模式",
+    },
+    SearchEntry {
+        id: "voice-stats",
+        title: "语音统计与实时状态",
+        path_label: "语音输入",
+        page_id: "voice",
+        subpage_tag: None,
+        keywords: "stats status cpm 统计 字数 语速 状态 字幕",
+    },
+    // ── 历史剪贴板 (clipboard + clipboard-settings) ──────────────────
+    SearchEntry {
+        id: "clipboard-history",
+        title: "历史剪贴板",
+        path_label: "历史剪贴板",
+        page_id: "clipboard",
+        subpage_tag: None,
+        keywords: "clipboard history copylite copy paste 剪贴板 历史 截图 图片 固定",
+    },
+    SearchEntry {
+        id: "clipboard-enabled",
+        title: "启用历史剪贴板",
+        path_label: "历史剪贴板 → 剪贴板设置",
+        page_id: "clipboard",
+        subpage_tag: Some("clipboard-settings"),
+        keywords: "clipboard enabled 剪贴板 开关 后台 记录",
+    },
+    SearchEntry {
+        id: "clipboard-auto-paste",
+        title: "选中自动粘贴",
+        path_label: "历史剪贴板 → 剪贴板设置",
+        page_id: "clipboard",
+        subpage_tag: Some("clipboard-settings"),
+        keywords: "auto paste clipboard ctrl v 自动 粘贴 浮窗",
+    },
+    SearchEntry {
+        id: "clipboard-shortcut",
+        title: "剪贴板全局快捷键",
+        path_label: "历史剪贴板 → 剪贴板设置",
+        page_id: "clipboard",
+        subpage_tag: Some("clipboard-settings"),
+        keywords: "super v shortcut portal globalshortcuts 快捷键 配置 预览 浮窗 键盘",
+    },
+    // ── 转写历史 (history) ───────────────────────────────────────────
+    SearchEntry {
+        id: "transcription-history",
+        title: "转写历史与导出",
+        path_label: "转写历史",
+        page_id: "history",
+        subpage_tag: None,
+        keywords: "history export txt json search delete 转写 历史 记录 搜索 导出 删除",
+    },
+    // ── 音频采集 (audio) ─────────────────────────────────────────────
+    SearchEntry {
+        id: "audio-device",
+        title: "输入设备",
+        path_label: "音频采集 · 输入源",
+        page_id: "audio",
+        subpage_tag: None,
+        keywords: "audio mic microphone pipewire alsa device 音频 麦克风 话筒 输入 设备 刷新",
+    },
+    SearchEntry {
+        id: "audio-custom-device",
+        title: "自定义设备名称",
+        path_label: "音频采集 · 输入源",
+        page_id: "audio",
+        subpage_tag: None,
+        keywords: "custom device source alsa pipewire 自定义 音频 设备 名称",
+    },
+    SearchEntry {
+        id: "audio-gain",
+        title: "软件增益",
+        path_label: "音频采集 · 采集调节",
+        page_id: "audio",
+        subpage_tag: None,
+        keywords: "gain volume boost 增益 音量 放大 麦克风 声音",
+    },
+    SearchEntry {
+        id: "audio-stop-delay",
+        title: "停止延迟 (ms)",
+        path_label: "音频采集 · 采集调节",
+        page_id: "audio",
+        subpage_tag: None,
+        keywords: "stop delay ms buffer 停止 延迟 缓冲 尾字 截断",
+    },
+    // ── 识别与词库 (accuracy + subpages) ─────────────────────────────
+    SearchEntry {
+        id: "accuracy-ddc",
+        title: "云端语义顺滑（去除口水词）",
+        path_label: "识别与词库 · 语义与文本优化",
+        page_id: "accuracy",
+        subpage_tag: None,
+        keywords: "ddc disfluency smooth 语义 顺滑 口水词 语气词 豆包 2.0 准确率",
+    },
+    SearchEntry {
+        id: "accuracy-tidy",
+        title: "本地句子整洁与术语校正",
+        path_label: "识别与词库 · 语义与文本优化",
+        page_id: "accuracy",
+        subpage_tag: None,
+        keywords: "tidy punctuation casing 句子 整洁 标点 空格 术语 大小写 校正",
+    },
+    SearchEntry {
+        id: "accuracy-dialog-ctx",
+        title: "上下文记忆轮数（dialog_ctx）",
+        path_label: "识别与词库 · 语义与文本优化",
+        page_id: "accuracy",
+        subpage_tag: None,
+        keywords: "dialog_ctx context memory rounds 上下文 记忆 轮数 清空 上文",
+    },
+    SearchEntry {
+        id: "accuracy-context-prompt",
+        title: "领域提示词",
+        path_label: "识别与词库 → 领域提示词",
+        page_id: "accuracy",
+        subpage_tag: Some("accuracy-context"),
+        keywords: "context prompt vibe coding 领域 提示词 语境 默认 恢复",
+    },
+    SearchEntry {
+        id: "accuracy-hotwords",
+        title: "热词词库",
+        path_label: "识别与词库 → 热词词库",
+        page_id: "accuracy",
+        subpage_tag: Some("accuracy-hotwords"),
+        keywords: "hotwords dictionary vibe coding import export 热词 词库 术语 导入 导出 去重",
+    },
+    // ── 豆包 ASR (doubao) ────────────────────────────────────────────
+    SearchEntry {
+        id: "doubao-app-key",
+        title: "App Key（火山 APP ID）",
+        path_label: "豆包 ASR · 火山引擎认证",
+        page_id: "doubao",
+        subpage_tag: None,
+        keywords: "doubao asr app key id volcengine 豆包 火山 引擎 认证 密钥",
+    },
+    SearchEntry {
+        id: "doubao-access-key",
+        title: "Access Key（火山 Access Token）",
+        path_label: "豆包 ASR · 火山引擎认证",
+        page_id: "doubao",
+        subpage_tag: None,
+        keywords: "doubao asr access key token 豆包 火山 令牌 密钥",
+    },
+    SearchEntry {
+        id: "doubao-api-key",
+        title: "API Key（X-Api-Key 单密钥）",
+        path_label: "豆包 ASR · 火山引擎认证",
+        page_id: "doubao",
+        subpage_tag: None,
+        keywords: "doubao asr api key x-api-key 豆包 火山 单密钥 认证",
+    },
+    SearchEntry {
+        id: "doubao-resource-id",
+        title: "服务版本预设与 Resource ID",
+        path_label: "豆包 ASR · 模型与连接",
+        page_id: "doubao",
+        subpage_tag: None,
+        keywords: "doubao resource id preset 2.0 1.0 test connection 豆包 模型 版本 预设 测试 连接",
+    },
+    // ── 常规与诊断 (system + system-logs) ────────────────────────────
+    SearchEntry {
+        id: "system-capsule",
+        title: "显示原生语音胶囊与位置",
+        path_label: "常规与诊断 · 桌面与外观",
+        page_id: "system",
+        subpage_tag: None,
+        keywords: "capsule osd gnome position top bottom 胶囊 悬浮 字幕 外观 位置 顶部 底部",
+    },
+    SearchEntry {
+        id: "system-autostart",
+        title: "开机静默到托盘",
+        path_label: "常规与诊断 · 桌面与外观",
+        page_id: "system",
+        subpage_tag: None,
+        keywords: "autostart background tray startup 开机 自启 静默 托盘 后台",
+    },
+    SearchEntry {
+        id: "system-notify",
+        title: "出错时系统通知",
+        path_label: "常规与诊断 · 桌面与外观",
+        page_id: "system",
+        subpage_tag: None,
+        keywords: "notify notification error 通知 弹窗 异常 提醒",
+    },
+    SearchEntry {
+        id: "system-doctor",
+        title: "环境诊断与 GNOME 扩展",
+        path_label: "常规与诊断 · 环境诊断",
+        page_id: "system",
+        subpage_tag: None,
+        keywords: "doctor check gnome extension uinput evdev pipewire 环境 诊断 体检 扩展 权限",
+    },
+    SearchEntry {
+        id: "system-logs",
+        title: "实时日志",
+        path_label: "常规与诊断 → 实时日志",
+        page_id: "system",
+        subpage_tag: Some("system-logs"),
+        keywords: "log debug console troubleshoot 实时 日志 排错 复制 清空",
+    },
+];
+
+pub fn filter_search_entries(query: &str) -> Vec<&'static SearchEntry> {
+    let tokens: Vec<String> = query
+        .split_whitespace()
+        .map(str::to_lowercase)
+        .filter(|t| !t.is_empty())
+        .collect();
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+
+    SEARCH_ENTRIES
+        .iter()
+        .filter(|entry| {
+            let haystack = format!(
+                "{} {} {} {}",
+                entry.title, entry.path_label, entry.page_id, entry.keywords
+            )
+            .to_lowercase();
+            tokens.iter().all(|tok| haystack.contains(tok))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALID_PAGE_IDS: &[&str] = &[
+        "voice",
+        "clipboard",
+        "history",
+        "audio",
+        "accuracy",
+        "doubao",
+        "system",
+    ];
+
+    #[test]
+    fn empty_and_whitespace_queries_return_no_results() {
+        assert!(filter_search_entries("").is_empty());
+        assert!(filter_search_entries("   \t\n ").is_empty());
+    }
+
+    #[test]
+    fn search_entries_cover_valid_pages_and_match_chinese_english_and_multiword_queries() {
+        assert!(!SEARCH_ENTRIES.is_empty());
+        for entry in SEARCH_ENTRIES {
+            assert!(
+                VALID_PAGE_IDS.contains(&entry.page_id),
+                "unexpected page_id {} on entry {}",
+                entry.page_id,
+                entry.id
+            );
+        }
+
+        let hotwords = filter_search_entries("热词");
+        assert!(
+            hotwords
+                .iter()
+                .any(|e| e.page_id == "accuracy" && e.subpage_tag == Some("accuracy-hotwords"))
+        );
+
+        let super_v = filter_search_entries("Super");
+        assert!(
+            super_v
+                .iter()
+                .any(|e| e.page_id == "clipboard" && e.subpage_tag == Some("clipboard-settings"))
+        );
+
+        let shortcut = filter_search_entries("快捷键");
+        assert!(
+            shortcut
+                .iter()
+                .any(|e| e.page_id == "clipboard" && e.subpage_tag == Some("clipboard-settings"))
+        );
+
+        let doubao_api = filter_search_entries("豆包 api");
+        assert!(
+            doubao_api
+                .iter()
+                .any(|e| e.page_id == "doubao" && e.id == "doubao-api-key")
+        );
+
+        let gain = filter_search_entries("增益");
+        assert!(gain.iter().any(|e| e.page_id == "audio"));
+
+        let logs = filter_search_entries("日志");
+        assert!(
+            logs.iter()
+                .any(|e| e.page_id == "system" && e.subpage_tag == Some("system-logs"))
+        );
+
+        assert!(filter_search_entries("不存在的设置项xyz123").is_empty());
+    }
+}

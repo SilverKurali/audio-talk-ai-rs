@@ -5,6 +5,7 @@ pub mod page_clipboard;
 pub mod page_doctor;
 pub mod page_history;
 pub mod page_voice;
+pub mod search_index;
 pub mod tray;
 pub mod tray_icon;
 pub mod viewmodel;
@@ -35,6 +36,7 @@ pub use dbus_shell::{
 };
 pub use koe_copylite_core::{ClipboardStore, ClipboardSuppressor};
 pub use page_clipboard::format_portal_shortcut_status;
+pub use search_index::{SEARCH_ENTRIES, SearchEntry, filter_search_entries};
 pub use tray::{
     KoeTray, should_run_fallback_tray, spawn_fallback_tray_task, tray_state_from_snapshot,
     tray_status_label,
@@ -42,7 +44,9 @@ pub use tray::{
 pub use tray_icon::{CompositeTrayState, render_tray_icon_argb32};
 pub use viewmodel::{
     DoctorSummary, GdkCaptureOutcome, MAX_HOTWORDS, VIBE_CODING_HOTWORDS, VoiceDoubaoForm,
-    apply_voice_and_doubao_form, can_offer_enable_extension, capture_gdk_hotkey,
+    apply_accuracy_patch, apply_audio_patch, apply_context_prompt_patch, apply_doubao_patch,
+    apply_hotwords_patch, apply_system_appearance_patch, apply_voice_and_doubao_form,
+    apply_voice_control_patch, can_offer_enable_extension, capture_gdk_hotkey,
     doubao_resource_preset_index, filter_history, format_history_export_json,
     format_history_export_txt, format_hotwords_multiline, gdk_key_to_combo, merge_hotwords_text,
     parse_hotwords_text, summarize_doctor_report, truncate_capsule_text,
