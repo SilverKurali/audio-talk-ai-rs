@@ -13,7 +13,9 @@
 
 [中文](README.md) | [Changelog](CHANGELOG.md) | [License](LICENSE)
 
-A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** voice-to-text input method built for **Vibe Coding** and **chat applications**. Written in Rust with GTK4 / Libadwaita and paired with a bundled GNOME Shell OSD voice capsule and top bar indicator — type less, speak more.
+<sub>Quick Nav: [Screenshots](#screenshots--previews) · [Features](#features) · [Installation & Updates](#installation--updates) · [Hotkeys](#hotkeys) · [Configuration & Security](#configuration--security) · [AI Agent Setup](#let-your-ai-agent-install-this-for-you)</sub>
+
+A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** **voice-to-text input & minimalist clipboard history** suite built for **Vibe Coding** and everyday chat. Written in Rust with GTK4 / Libadwaita (GNOME 51 Settings style), integrating a native GNOME Shell OSD voice capsule, top bar status menu, Style B clipboard overlay ([KOE-CopyLite](https://github.com/SilverKurali/KOE-CopyLite)), and Cloudflare-accelerated Ed25519-verified updates — type less, speak more.
 
 > **⚠️ Platform Exclusivity**
 >
@@ -22,7 +24,7 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** voice-to-text input me
 
 > **🎙️ ASR Provider**
 >
-> Koe currently supports **Doubao Streaming ASR (`doubao`, ByteDance Volcengine)** only — delivering fast real-time streaming recognition with live partial text preview directly inside the native GNOME OSD capsule, plus custom hotwords tailored for Vibe Coding project names, libraries, and technical terminology.
+> Koe currently supports **Doubao Streaming ASR (`doubao`, ByteDance Volcengine)** only — delivering low-latency real-time streaming recognition with live partial text preview directly inside the native GNOME OSD capsule, plus Doubao 2.0 semantic smoothing, multi-turn context memory, and custom hotwords tailored for Vibe Coding terminology.
 
 ## Screenshots & Previews
 
@@ -37,50 +39,74 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** voice-to-text input me
 | Voice Input (Live Status, Metrics & Hotkey) | Clipboard History (Full Previews & Settings Subpage) |
 | :---: | :---: |
 | ![Koe Voice Input page](docs/assets/koe-voice-page.png) | ![Koe Clipboard History page](docs/assets/koe-clipboard-page.png) |
-| **Accuracy & Vocabulary (Doubao 2.0, Context & Hotwords)** | **Audio Capture (PipeWire Device, Gain & Stop Delay)** |
-| ![Koe Accuracy & Vocabulary page](docs/assets/koe-vibe-coding-accuracy.png) | ![Koe Audio Capture page](docs/assets/koe-audio-page.png) |
-| **Doubao ASR (Encrypted Auth, Presets & Live Test)** | **General & Diagnostics (Capsule, 9-Check Doctor & Logs)** |
-| ![Koe Doubao ASR page](docs/assets/koe-doubao-page.png) | ![Koe General & Diagnostics page](docs/assets/koe-doctor-page.png) |
-| **Transcription History (Search, Cleanup, Export & FAB)** | **About (Cloudflare Accelerated Updates & Ed25519 Verify)** |
-| ![Koe Transcription History page](docs/assets/koe-history-page.png) | ![Koe About & Updater page](docs/assets/koe-about-page.png) |
+| **Accuracy & Vocabulary (Doubao 2.0, Context & Hotwords)** | **About (Cloudflare Accelerated Updates & Ed25519 Verify)** |
+| ![Koe Accuracy & Vocabulary page](docs/assets/koe-vibe-coding-accuracy.png) | ![Koe About & Updater page](docs/assets/koe-about-page.png) |
+
+<details>
+<summary>Expand to view the other 5 pages (Clipboard Settings / Audio Capture / Doubao ASR / General & Diagnostics / Transcription History)</summary>
+
+<br>
+
+| Audio Capture (PipeWire Device, Gain & Stop Delay) | Doubao ASR (Encrypted Auth, Presets & Live Test) |
+| :---: | :---: |
+| ![Koe Audio Capture page](docs/assets/koe-audio-page.png) | ![Koe Doubao ASR page](docs/assets/koe-doubao-page.png) |
+| **General & Diagnostics (Capsule, 9-Check Doctor & Logs)** | **Transcription History (Search, Cleanup, Export & FAB)** |
+| ![Koe General & Diagnostics page](docs/assets/koe-doctor-page.png) | ![Koe Transcription History page](docs/assets/koe-history-page.png) |
 
 #### Native `adw::NavigationView` Subpage: Clipboard Settings (GNOME GlobalShortcuts Portal v2)
 
 ![Koe Clipboard Settings subpage](docs/assets/koe-clipboard-settings-page.png)
 
+</details>
+
 ## Features
 
-- **Native GTK4 + Libadwaita Desktop App (`org.silverkurali.Koe`)**: Modeled after **GNOME 51 official Settings**, following light/dark theme, accent color, and HiDPI scaling automatically with an 8-item 3-group sidebar, live `Ctrl+F` settings search, bottom-left **Quit Koe (`退出 Koe`)**, and native `adw::NavigationView` subpages:
-  - **Voice Input**: Live status banner and streaming partial transcript preview, usage metrics (total sessions, total characters, average & recent CPM), enable/auto-submit toggles, interactive hotkey capture, and `toggle` / `hold` modes.
-  - **Clipboard History (`历史剪贴板`)**: Integrates the standalone [SilverKurali/KOE-CopyLite](https://github.com/SilverKurali/KOE-CopyLite) engine with a 100% full-height history browser (with a bottom-right scroll-to-top FAB) and a dedicated settings subpage for **XDG Desktop Portal `GlobalShortcuts` v2** shortcut binding. Summons the native GNOME Shell `St / uiGroup` Style B popup (`clipboardPopup.js`, zero `Meta.Window`, zero Dash-to-Dock conflict, caret-anchored with micro-scale breathing animation) and pastes cleanly into the previous window.
-  - **Transcription History**: Live search, one-click copy, multi-select and delete-by-date cleanup, scroll-to-top FAB, and `.txt` / `.json` export via native file dialog.
-  - **Audio Capture**: Async PipeWire / ALSA source enumeration, custom device name, software gain (`0..=10`), and stop delay (`0..=5000 ms`) with instant save.
-  - **Accuracy & Vocabulary**: **Doubao 2.0 / Vibe Coding accuracy suite** (`enable_ddc`, local zero-latency tidier, `dialog_ctx` recent context turns) plus dedicated subpages for domain prompt and hotword dictionary (one-click Vibe Coding pack, dedup, `.txt` import/export).
-  - **Doubao ASR**: Doubao 2.0 / 1.0 presets, `APP ID + Access Token` & `X-Api-Key` auth (AES-256-GCM encrypted at rest), and live **Test Connection**.
-  - **General & Diagnostics**: Native voice capsule toggle/position, silent login autostart, error notifications, 9-check Fedora 44–45 environment doctor (with one-click GNOME extension enable), and a dedicated **Live Logs** subpage.
-  - **About & Verified Updates**: Pyramid-centered About page with one-click **Copy System Info** (Markdown) and 24-hour silent update checks (non-intrusive sidebar dot badge). Uses a **3-tier Cloudflare Workers → GitHub failover** chain that automatically matches your Fedora release (`fc44`/`fc45`) and CPU architecture (`x86_64`/`aarch64`), enforces **Ed25519 signature + streaming SHA-256 verification**, and upgrades cleanly via native `pkexec dnf upgrade`.
-- **Native GNOME Shell 50 / 51 Companion Extension (`koe@silverkurali.org`)**:
-  - **Native OSD Voice Capsule**: Styled with GNOME Shell's native frosted `.osd-window` pill (`bottom-center` default or `top-center`), showing a pulsing recording dot and **live Doubao streaming partial transcript preview**. Click-through (`reactive: false`), **zero focus stealing**, and always-on-top even over fullscreen apps.
-  - **Native Top Bar Indicator**: Integrated cleanly into GNOME's right status area with status color dot and quick menu (show/hide window, clipboard history shortcut, toggle voice input, auto-submit, login autostart, open diagnostics, quit). Communicates over Session D-Bus (`org.silverkurali.Koe.Shell`) and automatically suppresses the pure-Rust `ksni` fallback tray icon whenever active so you never see duplicate icons.
-  - **Clipboard Bridge & Native Overlay (`clipboardBridge.js` / `clipboardPopup.js`)**: Exposes `org.silverkurali.Koe.ClipboardBridge` for Wayland clipboard read/write, placement snapshots, native `St / uiGroup` popup control (zero `Meta.Window`, zero Dash-to-Dock conflict), and paste routing (zero unofficial key-grab or GSettings `toggle-message-tray` hacks).
-- **Silent Login Autostart & Background-First Lifecycle**: Enabling autostart manages `~/.config/autostart/koe.desktop` (`Exec=koe --background`) so Koe starts silently in the top bar at login with no window shown. Click the top bar / tray icon to open or hide the main window; clicking the window close button (`×`) hides it back to the background without stopping voice input.
-- **Global Evdev Hotkeys**: Supports `toggle` (press to start, press again to stop) and `hold` (press and hold to speak) modes, `Esc` to cancel recording, and `R` to retry the last recognition error. Includes 2 ms multi-device deduplication and read-only non-blocking listeners (never grabs input devices via `EVIOCGRAB`).
-- **PipeWire Audio + Wayland Clipboard + `/dev/uinput` Auto-Submit & Double-Layer Anti-Pollution Guard**: Captures 16 kHz audio via PipeWire (`pw-record`, enumerating sources via `wpctl` / `pactl`), copies recognized text via `wl-clipboard`, and submits it straight into the focused input field via direct `/dev/uinput` `Shift+Insert` (automatically saving and restoring prior clipboard contents while applying a `750 ms` post-restore cooldown plus `3 s` SHA-256 content-hash suppression across both `paste_autotype` and `copy_clipboard` so voice dictations never pollute clipboard history).
-- **Encrypted Credentials & Local State**: API credentials are encrypted at rest with **AES-256-GCM** (`enc:<base64>`) inside `~/.config/koe/config.toml` using a `0600` per-user key at `~/.config/koe/key`. Transcription history and usage stats are stored locally under `~/.local/state/koe/` (`history.json`, `stats.json`), and clipboard history is stored under `~/.local/state/koe/clipboard/`.
+### 1. Native Desktop App (`org.silverkurali.Koe`, GNOME 51 Settings Style)
 
-## Installation (Official Fedora RPM)
+Automatically follows system light/dark themes, accent colors, and HiDPI scaling, featuring an 8-item 3-group sidebar, live `Ctrl+F` settings search, bottom-left **Quit Koe (`退出 Koe`)**, and native `adw::NavigationView` subpages:
 
-Download the RPM matching your architecture (`x86_64` or `aarch64`) from [GitHub Releases](https://github.com/SilverKurali/koe/releases), then run:
+- **Voice Input**: Live status banner and streaming partial transcript preview, usage metrics (total sessions, total characters, average & recent CPM), enable/auto-submit toggles, interactive hotkey capture, and `toggle` / `hold` modes.
+- **Clipboard History**: Full-height text and large-image history browser (with a bottom-right scroll-to-top FAB after scrolling past one viewport) plus a top-right gear button that pushes the dedicated **Clipboard Settings** subpage.
+- **Transcription History**: Live search, one-click copy, multi-select and delete-by-date cleanup, scroll-to-top FAB, and `.txt` / `.json` export via native file dialog.
+- **Audio Capture**: Async PipeWire / ALSA source enumeration, custom device name, software gain (`0..=10`), and stop delay (`0..=5000 ms`) with instant save.
+- **Accuracy & Vocabulary**: **Doubao 2.0 / Vibe Coding accuracy suite** (`enable_ddc` semantic smoothing, local zero-latency tidier, `dialog_ctx` recent context turns) plus dedicated subpages for domain prompt and hotword dictionary (one-click Vibe Coding pack, dedup, `.txt` import/export).
+- **Doubao ASR**: Doubao 2.0 / 1.0 presets, `APP ID + Access Token` & `X-Api-Key` auth (AES-256-GCM encrypted at rest), and live **Test Connection**.
+- **General & Diagnostics**: Native voice capsule toggle/position, **Silent Login Autostart (`开机静默到托盘`)**, error notifications, 9-check Fedora 44–45 environment doctor (with one-click GNOME extension enable), and a dedicated **Live Logs** subpage.
+- **About**: Pyramid-centered About page with one-click **Copy System Info** (Markdown) and built-in verified software updates.
+
+### 2. Native GNOME Shell 50 / 51 Companion Extension (`koe@silverkurali.org`)
+
+- **Native OSD Voice Capsule**: Styled with GNOME Shell's native frosted `.osd-window` pill (`bottom-center` default or `top-center`), showing a pulsing recording dot and **live Doubao streaming partial transcript preview**. Click-through (`reactive: false`), **zero focus stealing**, and always-on-top even over fullscreen apps.
+- **Native Top Bar Indicator**: Integrated cleanly into GNOME's right status area with status color dot and quick menu (including Clipboard History). Communicates over Session D-Bus (`org.silverkurali.Koe.Shell`) and automatically suppresses the pure-Rust `ksni` fallback tray icon whenever active so you never see duplicate icons.
+- **Clipboard Bridge & Native Overlay (`clipboardBridge.js` / `clipboardPopup.js`)**: Exposes `org.silverkurali.Koe.ClipboardBridge` for Wayland clipboard monitoring/read/write, caret/window placement snapshots, native `St / uiGroup` Style B popup (zero `Meta.Window`, zero Dash-to-Dock conflict, anchor-pivoted micro-scale breathing animation), and Clutter virtual-keyboard paste routing — with zero unofficial key-grab or GSettings hacks.
+
+### 3. Minimalist Clipboard, Global Hotkeys & Anti-Pollution Guard
+
+- **Integrated [SilverKurali/KOE-CopyLite](https://github.com/SilverKurali/KOE-CopyLite)**: Binds global shortcuts cleanly through **GNOME's official XDG Desktop Portal `GlobalShortcuts` v2** (recommended `Super+V`, synced with Settings → Keyboard). Persists text and images (PNG / JPEG / WebP / BMP) in SQLite WAL with pinning protection and fast auto-paste (`~20 ms` when the previous window is already focused, `70 ms` on focus switch; auto-sends `Ctrl+Shift+V` to terminals).
+- **Global Evdev Voice Hotkeys**: Supports `toggle` (press to start, press again to stop) and `hold` (press and hold to speak), `Esc` to cancel recording, and `R` to retry the last recognition error. Includes 2 ms multi-device deduplication, hotplug reconnection, and read-only non-blocking listeners (never calls `EVIOCGRAB`).
+- **PipeWire Audio + `/dev/uinput` Auto-Submit + Double-Layer Anti-Pollution**: Captures 16 kHz audio via PipeWire (`pw-record`, `wpctl` / `pactl`), copies recognized text via `wl-clipboard`, and submits it via direct `/dev/uinput` `Shift+Insert` while saving/restoring prior clipboard contents and applying a `750 ms` cooldown + `3 s` SHA-256 content-hash guard across both `paste_autotype` and `copy_clipboard` so voice dictations never pollute clipboard history.
+- **Background-First Lifecycle**: Enabling **General & Diagnostics → Silent Login Autostart (`开机静默到托盘`)** manages `~/.config/autostart/koe.desktop` (`Exec=koe --background`) so Koe starts silently in the top bar at login. Closing the window hides it back to the background; click bottom-left **Quit Koe (`退出 Koe`)** or top bar Quit to exit completely.
+
+### 4. Encryption & Verified Auto-Updates
+
+- **At-Rest Encryption**: API credentials are encrypted at rest with **AES-256-GCM** (`enc:<base64>`) inside `~/.config/koe/config.toml` using a `0600` per-user key at `~/.config/koe/key`.
+- **Cloudflare-Accelerated Ed25519 Verified Updates**: Built-in pure-`rustls` updater (zero OpenSSL) checks and downloads release RPMs through a 3-tier Cloudflare Workers → GitHub failover chain with mandatory **Ed25519 signature + streaming SHA-256** verification.
+
+## Installation & Updates
+
+### Official Fedora RPM Installation
+
+Download the RPM matching both your **Fedora release (`fc44` or `fc45`)** and **CPU architecture (`x86_64` or `aarch64`)** from [GitHub Releases](https://github.com/SilverKurali/koe/releases), then run (example for Fedora 45 `x86_64`):
 
 ```bash
-sudo dnf install ./koe-*.x86_64.rpm
+sudo dnf install ./koe-*.fc45.x86_64.rpm
 sudo usermod -aG input "$USER"
 # Log out and log back in (activates input group membership and loads the new GNOME extension)
 gnome-extensions enable koe@silverkurali.org
 koe --doctor
 ```
 
-> **Note**: On ARM64 systems, replace `x86_64` with `aarch64` in the command above.
+> **Note**: On Fedora 44, choose the `fc44` RPM; on ARM64 systems, replace `x86_64` with `aarch64`.
 
 The official RPM automatically installs and configures:
 
@@ -95,7 +121,15 @@ The official RPM automatically installs and configures:
 - **Runtime dependencies (`Requires`)**: `gtk4`, `libadwaita`, `pipewire-utils`, `wl-clipboard` (plus `Recommends: gnome-shell-extension-appindicator` as an optional fallback tray).
 - **Post-install scriptlet**: Best-effort loads `uinput` and reloads udev rules automatically.
 
-## Build RPM from Source (Developers on Fedora 44–45)
+### In-App Auto-Updates & Cryptographic Verification
+
+Once installed, future upgrades can be handled directly inside Koe:
+
+- Open **About** and click **Check for Updates** (when silent update checks are enabled, Koe checks quietly every 24 hours and shows only a subtle accent dot beside **About** when a newer release is available).
+- Automatically detects your Fedora release (`fc44` / `fc45`) and CPU architecture (`x86_64` / `aarch64`), resolving updates via **Cloudflare custom domain → Cloudflare Workers edge → GitHub Releases direct** failover.
+- Enforces strict version/tag/asset binding, **Ed25519 release signature verification (`SHA256SUMS.txt.sig`)**, and **streaming SHA-256 verification** before invoking native `pkexec dnf upgrade`.
+
+### Build RPM from Source (Developers on Fedora 44–45)
 
 ```bash
 sudo dnf install cargo rust gtk4-devel libadwaita-devel rpm-build
@@ -109,7 +143,7 @@ sudo dnf install ./build/rpmbuild/RPMS/$(uname -m)/koe-*.rpm
 
 ## CLI Usage
 
-Koe uses single-instance GNOME desktop activation (`org.silverkurali.Koe`) and exposes only 4 CLI flags:
+Koe uses single-instance GNOME desktop activation (`org.silverkurali.Koe`). Common commands:
 
 ```bash
 koe                     # Launch Koe and show the main window (or raise the existing window)
@@ -117,6 +151,7 @@ koe --background        # Start silently in the background without showing a win
 koe --doctor            # Run Fedora 44–45 GNOME Wayland environment diagnostics and exit
 koe --config <PATH>     # Use a custom config.toml file path
 koe --verbose           # Enable debug-level logging to /tmp/koe.log
+koe --version           # Print version (or use -h / --help for CLI help)
 ```
 
 ## Hotkeys
@@ -124,15 +159,16 @@ koe --verbose           # Enable debug-level logging to /tmp/koe.log
 | Hotkey | Action |
 | --- | --- |
 | Recording hotkey (default `F9`) | Start/stop recording (`toggle`) or hold to speak (`hold`) |
-| Clipboard history shortcut (custom) | Toggle the Style B clipboard history popup via GNOME's official `GlobalShortcuts` v2 portal (configurable from the Clipboard History page or Settings → Keyboard) |
+| Clipboard history shortcut (recommended `Super+V`) | Toggle the Style B clipboard history popup via GNOME's official `GlobalShortcuts` v2 portal (configure via Clipboard History → top-right gear → Clipboard Settings, or Settings → Keyboard) |
 | `Esc` | Cancel current recording |
 | `R` | Retry last recognition error |
+| `Ctrl+F` | Focus the sidebar global settings search bar |
 
-**Hotkey Rules**:
+**Voice Hotkey Rules**:
 
 - Supported global keys and modifier combos: `F9`, `Alt+F8`, `Alt+Super`, `Ctrl+Alt+Shift`, `Tab`, `CapsLock`, etc.
 - Unsupported keys: text-producing keys (letters, digits, punctuation, Space) and single bare modifiers (combine at least two modifiers such as `Alt+Super` or pair with a function/special key).
-- Use **Key Capture** in the Voice & Doubao ASR page, or pick a built-in preset / type a combo (such as `Alt+Super`) and press `Enter` or **Apply & Save** for immediate hot-reload.
+- Use **Key Capture** on the **Voice Input** page, or pick a built-in preset / type a combo (such as `Alt+Super`) and press `Enter` or **Apply & Save** for immediate hot-reload.
 
 ## Configuration & Security
 
@@ -142,10 +178,11 @@ All settings can be configured from the GTK4 desktop UI with live hot-reload. If
 
 ```toml
 [app]
-autostart = false
+autostart = false                    # silent login autostart (manages ~/.config/autostart/koe.desktop)
 notify_on_error = true
 capsule_enabled = true
 capsule_position = "bottom-center"   # "bottom-center" | "top-center"
+auto_check_updates = true            # silently check for updates every 24 hours on startup
 
 [voice]
 enabled = true
@@ -163,7 +200,7 @@ hotwords = ["Koe", "Libadwaita", "PipeWire", "Vibe Coding", "GitHub Actions"]
 
 [clipboard]
 enabled = true                       # enable KOE-CopyLite clipboard history integration (shortcut configured via GNOME GlobalShortcuts v2 portal)
-auto_paste = true                    # auto-paste selected history items via /dev/uinput
+auto_paste = true                    # auto-paste selected history items via GNOME Shell virtual keyboard (with /dev/uinput fallback)
 max_items = 50                       # max unpinned history items to keep (1..=500)
 
 [[asr_providers]]
@@ -188,17 +225,18 @@ resource_id = "volc.seedasr.sauc.duration"
   - Autostart entry: `~/.config/autostart/koe.desktop`
   - History & stats: `~/.local/state/koe/history.json`, `~/.local/state/koe/stats.json`
   - Clipboard history: `~/.local/state/koe/clipboard/`
+  - Update state & cache: `~/.local/state/koe/last-update-check`, `~/.cache/koe/updates/`
   - Runtime log: `/tmp/koe.log` (use `koe --verbose` for debug logs)
 
 ## Let Your AI Agent Install This for You
 
-Copy the prompt below to your AI assistant — it will verify your Fedora 44–45 GNOME Wayland environment, install the official RPM, and walk you through Doubao ASR setup:
+Copy the prompt below to your AI assistant — it will verify your Fedora 44–45 GNOME Wayland environment, install the matching official RPM, and walk you through Doubao ASR and clipboard shortcut setup:
 
 <details>
 <summary>Click to expand prompt</summary>
 
 ```text
-You are helping a user install and configure Koe (native Fedora Linux 44–45 GNOME 50/51 Wayland voice-to-text input app powered by Doubao Streaming ASR).
+You are helping a user install and configure Koe (native Fedora Linux 44–45 GNOME 50/51 Wayland voice-to-text input & clipboard history desktop app powered by Doubao Streaming ASR and KOE-CopyLite).
 
 1. STRICT PLATFORM PRE-CHECK (run BEFORE doing anything else):
    - Check `/etc/os-release` (`ID=fedora`, `VERSION_ID` must be `44` or `45`).
@@ -206,8 +244,8 @@ You are helping a user install and configure Koe (native Fedora Linux 44–45 GN
    - If the host is NOT Fedora Linux 44–45 on GNOME Wayland, stop immediately and explain that Koe exclusively supports Fedora Linux 44 (GNOME 50) & Fedora Linux 45 (GNOME 51) on Wayland.
 
 2. INSTALL RPM (repo: https://github.com/SilverKurali/koe):
-   - Preferred: download the latest `.rpm` matching `$(uname -m)` (`x86_64` or `aarch64`) from https://github.com/SilverKurali/koe/releases and install with:
-       sudo dnf install ./koe-*.$(uname -m).rpm
+   - Preferred: download the latest `.rpm` matching both `fc${VERSION_ID}` (`fc44` or `fc45`) and `$(uname -m)` (`x86_64` or `aarch64`) from https://github.com/SilverKurali/koe/releases and install with:
+       sudo dnf install ./koe-*.fc${VERSION_ID}.$(uname -m).rpm
    - Fallback (build RPM from source):
        sudo dnf install -y cargo rust gtk4-devel libadwaita-devel rpm-build
        git clone --depth 1 https://github.com/SilverKurali/koe.git
@@ -224,9 +262,10 @@ You are helping a user install and configure Koe (native Fedora Linux 44–45 GN
        koe --doctor
    - Fix any remaining issues reported by `koe --doctor`.
 
-4. CONFIGURE DOUBAO STREAMING ASR:
+4. CONFIGURE DOUBAO STREAMING ASR & CLIPBOARD SHORTCUT:
    - Launch `koe` and configure ByteDance Volcengine Doubao Streaming ASR on the "Doubao ASR" (`豆包 ASR`) page: enter `APP ID` (`App Key`) + `Access Token` (`Access Key`, NOT Secret Key), or a new-console single `API Key` (`X-Api-Key`). Pick the matching service preset (default Doubao 2.0 hourly: `volc.seedasr.sauc.duration`; 1.0 hourly: `volc.bigasr.sauc.duration`), click "Test Connection" to verify live connectivity, and save (Koe encrypts secrets automatically using AES-256-GCM with `~/.config/koe/key`).
-   - Mention optional login autostart (manages `~/.config/autostart/koe.desktop` with `Exec=koe --background`), default hotkey `F9`, `Esc` to cancel, and `R` to retry.
+   - Guide the user to optionally bind the clipboard popup shortcut (recommended `Super+V`) via Clipboard History (`历史剪贴板`) → top-right gear (Clipboard Settings) → Configure Shortcut (uses GNOME official `GlobalShortcuts` v2 portal).
+   - Mention optional login autostart ("General & Diagnostics → Silent Login Autostart / 开机静默到托盘", which manages `~/.config/autostart/koe.desktop` with `Exec=koe --background`), built-in verified updates ("About → Check for Updates"), default voice hotkey `F9`, `Esc` to cancel, `R` to retry, and `Ctrl+F` to search settings.
 
 Always reply in the user's language and walk them through each step.
 ```
