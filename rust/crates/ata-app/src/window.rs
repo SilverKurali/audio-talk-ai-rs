@@ -23,6 +23,7 @@ use crate::clipboard_bridge::{
     spawn_clipboard_bridge_task,
 };
 use crate::dbus_shell::{ShellCommand, ShellSnapshot, spawn_shell_dbus_service};
+use crate::page_about::AboutPage;
 use crate::page_accuracy::AccuracyPage;
 use crate::page_audio::AudioPage;
 use crate::page_clipboard::{ClipboardItemOp, ClipboardPage, spawn_clipboard_item_op};
@@ -32,6 +33,7 @@ use crate::page_system::SystemPage;
 use crate::page_voice::VoicePage;
 use crate::search_index::{SearchEntry, filter_search_entries};
 use crate::tray::spawn_fallback_tray_task;
+use crate::updater::should_run_silent_check_now;
 use crate::{AppLaunchHooks, BackendCommand};
 
 const APP_ID: &str = "org.silverkurali.Koe";
@@ -91,6 +93,7 @@ pub fn page_index_and_title(name: &str) -> (i32, &'static str) {
         "accuracy" => (4, "识别与词库"),
         "doubao" => (5, "豆包 ASR"),
         "system" | "doctor" => (6, "常规与诊断"),
+        "about" => (7, "关于"),
         _ => (0, "语音输入"),
     }
 }
@@ -103,6 +106,7 @@ pub fn page_name_and_title_for_index(idx: i32) -> (&'static str, &'static str) {
         4 => ("accuracy", "识别与词库"),
         5 => ("doubao", "豆包 ASR"),
         6 => ("system", "常规与诊断"),
+        7 => ("about", "关于"),
         _ => ("voice", "语音输入"),
     }
 }
@@ -112,7 +116,7 @@ pub fn page_name_and_title_for_index(idx: i32) -> (&'static str, &'static str) {
 /// Groups:
 /// - Core (0..=2): `voice`, `clipboard`, `history`
 /// - Audio & ASR (3..=5): `audio`, `accuracy`, `doubao`
-/// - System (6): `system`
+/// - System (6..=7): `system`, `about`
 pub fn sidebar_group_boundary_before(idx: i32) -> bool {
     matches!(idx, 3 | 6)
 }
@@ -203,6 +207,12 @@ fn ensure_sidebar_quit_css() {
             ".koe-sidebar-quit-btn:hover { \
                 background-color: alpha(@destructive_bg_color, 0.14); \
                 color: @destructive_color; \
+            } \
+            .koe-update-dot { \
+                min-width: 8px; \
+                min-height: 8px; \
+                border-radius: 999px; \
+                background-color: @accent_bg_color; \
             }",
         );
         gtk4::style_context_add_provider_for_display(
@@ -606,6 +616,7 @@ fn build_primary_ui(
     app.add_action(&quit_action);
 
     let app_menu = gio::Menu::new();
+    app_menu.append(Some("关于 Koe"), Some("app.show-about"));
     app_menu.append(Some("退出 Koe"), Some("app.quit-koe"));
     let menu_btn = gtk4::MenuButton::builder()
         .icon_name("open-menu-symbolic")
@@ -667,8 +678,14 @@ fn build_primary_ui(
         ("accuracy", "accessories-dictionary-symbolic", "识别与词库"),
         ("doubao", "network-server-symbolic", "豆包 ASR"),
         ("system", "emblem-system-symbolic", "常规与诊断"),
+        ("about", "help-about-symbolic", "关于"),
     ];
-    for (_, icon_name, label) in nav_items {
+    let about_update_dot = gtk4::Box::builder()
+        .valign(gtk4::Align::Center)
+        .css_classes(["koe-update-dot"])
+        .visible(false)
+        .build();
+    for (id, icon_name, label) in nav_items {
         let row_box = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(10)
@@ -678,9 +695,16 @@ fn build_primary_ui(
             .margin_end(6)
             .build();
         let icon = gtk4::Image::from_icon_name(icon_name);
-        let lbl = gtk4::Label::builder().label(label).xalign(0.0).build();
+        let lbl = gtk4::Label::builder()
+            .label(label)
+            .xalign(0.0)
+            .hexpand(true)
+            .build();
         row_box.append(&icon);
         row_box.append(&lbl);
+        if id == "about" {
+            row_box.append(&about_update_dot);
+        }
         let row = gtk4::ListBoxRow::builder().child(&row_box).build();
         sidebar_list.append(&row);
     }
@@ -1050,7 +1074,25 @@ fn build_primary_ui(
         on_open_logs,
     );
 
-    // Register all 7 static root pages and 4 subpages once with Libadwaita NavigationView
+    let on_update_badge: Rc<dyn Fn(bool)> = {
+        let dot = about_update_dot.clone();
+        Rc::new(move |available: bool| {
+            dot.set_visible(available);
+        })
+    };
+    let about_page = AboutPage::new(
+        hooks.state.clone(),
+        &initial_doctor,
+        hooks.config_path.clone(),
+        hooks.key_path.clone(),
+        config_save_lock.clone(),
+        window.clone(),
+        toast_overlay.clone(),
+        hooks.tokio_handle.clone(),
+        on_update_badge,
+    );
+
+    // Register all 8 static root pages and 4 subpages once with Libadwaita NavigationView
     // so replace_with_tags / push_by_tag remain reliable even during active pop transitions.
     for page in [
         &voice_page.nav_page,
@@ -1060,6 +1102,7 @@ fn build_primary_ui(
         &accuracy_page.nav_page,
         &doubao_page.nav_page,
         &system_page.nav_page,
+        &about_page.nav_page,
         &clipboard_page.settings_subpage,
         &accuracy_page.context_subpage,
         &accuracy_page.hotwords_subpage,
@@ -1091,6 +1134,29 @@ fn build_primary_ui(
         });
     }
     app.add_action(&show_diag_action);
+
+    // Hamburger menu shortcut to About page.
+    let show_about_action = gio::SimpleAction::new("show-about", None);
+    {
+        let ui_weak = Rc::downgrade(&ui);
+        show_about_action.connect_activate(move |_, _| {
+            if let Some(ui_ref) = ui_weak.upgrade() {
+                ui_ref.select_page("about");
+                ui_ref.window.present();
+            }
+        });
+    }
+    app.add_action(&show_about_action);
+
+    // Schedule non-blocking silent update check 5 seconds after startup (24h cooldown).
+    if initial_cfg.app.auto_check_updates && should_run_silent_check_now() {
+        let about_weak = Rc::downgrade(&about_page);
+        glib::timeout_add_seconds_local_once(5, move || {
+            if let Some(page) = about_weak.upgrade() {
+                page.trigger_check(true);
+            }
+        });
+    }
 
     // Sidebar root selection & re-click pop-to-root.
     {
@@ -1341,6 +1407,7 @@ fn build_primary_ui(
                         accuracy_page.apply_config_to_widgets(&cfg);
                         doubao_page.apply_config_to_widgets(&cfg);
                         system_page.apply_config_to_widgets(&cfg);
+                        about_page.apply_config_to_widgets(&cfg);
                         clipboard_page.apply_config_to_widgets(&cfg);
                         if let Some(cmd) =
                             clipboard_sync_cmd_on_config_change(&last_clipboard_cfg, &cfg.clipboard)
@@ -1357,6 +1424,7 @@ fn build_primary_ui(
                         healthy_cell.set(report.healthy());
                         voice_page.update_doctor(&report);
                         system_page.update_report(&report);
+                        about_page.update_doctor(&report);
                     }
                     UiEvent::LogLine(line) => {
                         system_page.append_log(line);
@@ -1925,7 +1993,7 @@ mod tests {
     }
 
     #[test]
-    fn sidebar_page_mapping_orders_seven_pages_aliases_doctor_and_falls_back_to_voice() {
+    fn sidebar_page_mapping_orders_eight_pages_aliases_doctor_and_falls_back_to_voice() {
         assert_eq!(page_index_and_title("voice"), (0, "语音输入"));
         assert_eq!(page_index_and_title("clipboard"), (1, "历史剪贴板"));
         assert_eq!(page_index_and_title("history"), (2, "转写历史"));
@@ -1934,6 +2002,7 @@ mod tests {
         assert_eq!(page_index_and_title("doubao"), (5, "豆包 ASR"));
         assert_eq!(page_index_and_title("system"), (6, "常规与诊断"));
         assert_eq!(page_index_and_title("doctor"), (6, "常规与诊断"));
+        assert_eq!(page_index_and_title("about"), (7, "关于"));
         assert_eq!(page_index_and_title("unknown"), (0, "语音输入"));
 
         assert_eq!(page_name_and_title_for_index(0), ("voice", "语音输入"));
@@ -1943,6 +2012,7 @@ mod tests {
         assert_eq!(page_name_and_title_for_index(4), ("accuracy", "识别与词库"));
         assert_eq!(page_name_and_title_for_index(5), ("doubao", "豆包 ASR"));
         assert_eq!(page_name_and_title_for_index(6), ("system", "常规与诊断"));
+        assert_eq!(page_name_and_title_for_index(7), ("about", "关于"));
         assert_eq!(page_name_and_title_for_index(99), ("voice", "语音输入"));
     }
 
@@ -1956,6 +2026,7 @@ mod tests {
         assert!(!sidebar_group_boundary_before(5));
         assert!(sidebar_group_boundary_before(6));
         assert!(!sidebar_group_boundary_before(7));
+        assert!(!sidebar_group_boundary_before(8));
     }
 
     #[test]

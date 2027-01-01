@@ -1,6 +1,7 @@
 pub mod autostart;
 pub mod clipboard_bridge;
 pub mod dbus_shell;
+pub mod page_about;
 pub mod page_accuracy;
 pub mod page_audio;
 pub mod page_clipboard;
