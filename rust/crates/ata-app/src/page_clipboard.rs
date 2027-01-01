@@ -15,6 +15,7 @@ use tokio::sync::mpsc;
 use tracing::warn;
 
 use crate::clipboard_bridge::ClipboardBridgeCmd;
+use crate::scroll_top_fab::wrap_with_scroll_top_fab;
 use crate::window::persist_config_mutation_serialized;
 
 pub fn humanize_portal_trigger(raw: &str) -> String {
@@ -293,6 +294,8 @@ impl ClipboardPage {
             .child(&history_clamp)
             .build();
 
+        let history_overlay = wrap_with_scroll_top_fab(&history_scroller);
+
         let root_header = adw::HeaderBar::new();
         let settings_btn = gtk4::Button::builder()
             .icon_name("emblem-system-symbolic")
@@ -303,7 +306,7 @@ impl ClipboardPage {
 
         let root_toolbar = adw::ToolbarView::new();
         root_toolbar.add_top_bar(&root_header);
-        root_toolbar.set_content(Some(&history_scroller));
+        root_toolbar.set_content(Some(&history_overlay));
 
         let nav_page = adw::NavigationPage::builder()
             .tag("clipboard")

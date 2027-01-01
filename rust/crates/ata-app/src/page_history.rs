@@ -9,6 +9,7 @@ use gtk4::{gio, glib, prelude::*};
 use libadwaita as adw;
 
 use crate::page_doctor::copy_text_to_clipboard;
+use crate::scroll_top_fab::wrap_with_scroll_top_fab;
 use crate::viewmodel::{filter_history, format_history_export_json, format_history_export_txt};
 
 pub(crate) struct HistoryPage {
@@ -89,7 +90,8 @@ impl HistoryPage {
             .vexpand(true)
             .child(&list_box)
             .build();
-        root.append(&scroller);
+        let scroller_overlay = wrap_with_scroll_top_fab(&scroller);
+        root.append(&scroller_overlay);
 
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&adw::HeaderBar::new());

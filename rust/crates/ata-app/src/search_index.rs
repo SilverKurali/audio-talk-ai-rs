@@ -240,6 +240,38 @@ pub const SEARCH_ENTRIES: &[SearchEntry] = &[
         subpage_tag: Some("system-logs"),
         keywords: "log debug console troubleshoot 实时 日志 排错 复制 清空",
     },
+    SearchEntry {
+        id: "about-root",
+        title: "关于 Koe",
+        path_label: "关于",
+        page_id: "about",
+        subpage_tag: None,
+        keywords: "about version author license github silverkurali 关于 版本 作者 许可证 开源",
+    },
+    SearchEntry {
+        id: "about-check-update",
+        title: "检查更新与下载新版",
+        path_label: "关于 · 软件更新",
+        page_id: "about",
+        subpage_tag: None,
+        keywords: "update upgrade release version cloudflare rpm 检查 更新 升级 新版本 下载",
+    },
+    SearchEntry {
+        id: "about-auto-update",
+        title: "启动时静默检查更新",
+        path_label: "关于 · 软件更新",
+        page_id: "about",
+        subpage_tag: None,
+        keywords: "auto update startup silent 自动 检查 更新 启动 静默",
+    },
+    SearchEntry {
+        id: "about-sysinfo",
+        title: "复制系统信息",
+        path_label: "关于 · 系统详情",
+        page_id: "about",
+        subpage_tag: None,
+        keywords: "system info fedora gnome issue bug 复制 系统 信息 反馈",
+    },
 ];
 
 pub fn filter_search_entries(query: &str) -> Vec<&'static SearchEntry> {
@@ -277,6 +309,7 @@ mod tests {
         "accuracy",
         "doubao",
         "system",
+        "about",
     ];
 
     #[test]
@@ -333,6 +366,9 @@ mod tests {
             logs.iter()
                 .any(|e| e.page_id == "system" && e.subpage_tag == Some("system-logs"))
         );
+
+        let updates = filter_search_entries("检查更新");
+        assert!(updates.iter().any(|e| e.page_id == "about"));
 
         assert!(filter_search_entries("不存在的设置项xyz123").is_empty());
     }

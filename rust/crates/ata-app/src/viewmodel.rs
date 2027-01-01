@@ -658,6 +658,12 @@ pub fn apply_system_appearance_patch(
     Ok(next)
 }
 
+pub fn apply_about_update_patch(cfg: &Config, auto_check_updates: bool) -> Config {
+    let mut next = cfg.clone();
+    next.app.auto_check_updates = auto_check_updates;
+    next
+}
+
 pub fn summarize_doctor_report(report: &DoctorReport) -> DoctorSummary {
     let mut passed = 0usize;
     let mut warnings = 0usize;

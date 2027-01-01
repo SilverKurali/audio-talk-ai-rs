@@ -9,6 +9,7 @@ pub mod page_doubao;
 pub mod page_history;
 pub mod page_system;
 pub mod page_voice;
+pub mod scroll_top_fab;
 pub mod search_index;
 pub mod tray;
 pub mod tray_icon;
@@ -48,10 +49,10 @@ pub use tray::{
 pub use tray_icon::{CompositeTrayState, render_tray_icon_argb32};
 pub use viewmodel::{
     DoctorSummary, GdkCaptureOutcome, MAX_HOTWORDS, VIBE_CODING_HOTWORDS, VoiceDoubaoForm,
-    apply_accuracy_patch, apply_audio_patch, apply_context_prompt_patch, apply_doubao_patch,
-    apply_hotwords_patch, apply_system_appearance_patch, apply_voice_and_doubao_form,
-    apply_voice_control_patch, can_offer_enable_extension, capture_gdk_hotkey,
-    doubao_resource_preset_index, filter_history, format_history_export_json,
+    apply_about_update_patch, apply_accuracy_patch, apply_audio_patch, apply_context_prompt_patch,
+    apply_doubao_patch, apply_hotwords_patch, apply_system_appearance_patch,
+    apply_voice_and_doubao_form, apply_voice_control_patch, can_offer_enable_extension,
+    capture_gdk_hotkey, doubao_resource_preset_index, filter_history, format_history_export_json,
     format_history_export_txt, format_hotwords_multiline, gdk_key_to_combo, merge_hotwords_text,
     parse_hotwords_text, summarize_doctor_report, truncate_capsule_text,
 };

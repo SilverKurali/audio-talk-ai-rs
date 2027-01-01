@@ -159,6 +159,8 @@ pub struct AppConfig {
     pub capsule_enabled: bool,
     #[serde(default = "default_capsule_position")]
     pub capsule_position: String,
+    #[serde(default = "default_true")]
+    pub auto_check_updates: bool,
 }
 
 impl Default for AppConfig {
@@ -168,6 +170,7 @@ impl Default for AppConfig {
             notify_on_error: true,
             capsule_enabled: true,
             capsule_position: default_capsule_position(),
+            auto_check_updates: true,
         }
     }
 }
