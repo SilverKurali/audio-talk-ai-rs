@@ -44,6 +44,10 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** voice-to-text input me
 | **Transcription History (Search, Cleanup, Export & FAB)** | **About (Cloudflare Accelerated Updates & Ed25519 Verify)** |
 | ![Koe Transcription History page](docs/assets/koe-history-page.png) | ![Koe About & Updater page](docs/assets/koe-about-page.png) |
 
+#### Native `adw::NavigationView` Subpage: Clipboard Settings (GNOME GlobalShortcuts Portal v2)
+
+![Koe Clipboard Settings subpage](docs/assets/koe-clipboard-settings-page.png)
+
 ## Features
 
 - **Native GTK4 + Libadwaita Desktop App (`org.silverkurali.Koe`)**: Modeled after **GNOME 51 official Settings**, following light/dark theme, accent color, and HiDPI scaling automatically with an 8-item 3-group sidebar, live `Ctrl+F` settings search, bottom-left **Quit Koe (`退出 Koe`)**, and native `adw::NavigationView` subpages:

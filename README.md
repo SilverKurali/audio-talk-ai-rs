@@ -44,6 +44,10 @@
 | **转写历史（搜索 / 按日期清理 / 导出 / 悬浮回顶）** | **关于（Cloudflare 全球加速更新 / Ed25519 验签）** |
 | ![Koe 转写历史页面](docs/assets/koe-history-page.png) | ![Koe 关于与自动更新页面](docs/assets/koe-about-page.png) |
 
+#### 原生 `adw::NavigationView` 二级子页：剪贴板设置（GNOME GlobalShortcuts Portal v2）
+
+![Koe 剪贴板设置子页](docs/assets/koe-clipboard-settings-page.png)
+
 ## 核心特性
 
 - **原生 GTK4 + Libadwaita 桌面应用（`org.silverkurali.Koe`）**：采用 **GNOME 51 官方「设置」风格**，自动跟随浅色/深色主题、强调色与 HiDPI 缩放；左侧 8 项 3 组细分隔线导航 + 左上角 `🔍` / `Ctrl+F` 实时全局设置搜索 + 左下角 **「退出 Koe」** 完全退出按钮，右侧通过原生 `adw::NavigationView` 滑入二级子页：
