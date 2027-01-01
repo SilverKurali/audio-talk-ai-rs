@@ -1,11 +1,12 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use ata_core::{AppState, Config, VoiceState, VoiceStats, VoiceStatus, save_config};
+use ata_core::{AppState, ClipboardConfig, Config, VoiceState, VoiceStats, VoiceStatus, save_config};
 use ata_wayland::DoctorReport;
 use gtk4::{gio, glib, prelude::*};
+use koe_copylite_ui::{ClipboardPopupWindow, PopupCallbacks};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use tokio::sync::{mpsc, watch};
@@ -13,7 +14,12 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use crate::autostart::sync_autostart;
+use crate::clipboard_bridge::{
+    ClipboardBridgeCmd, ClipboardBridgeEvent, KOE_CLIPBOARD_POPUP_TITLE,
+    spawn_clipboard_bridge_task,
+};
 use crate::dbus_shell::{ShellCommand, ShellSnapshot, spawn_shell_dbus_service};
+use crate::page_clipboard::{ClipboardItemOp, ClipboardPage, spawn_clipboard_item_op};
 use crate::page_doctor::DoctorPage;
 use crate::page_history::HistoryPage;
 use crate::page_voice::VoicePage;
@@ -30,6 +36,7 @@ enum UiEvent {
     Doctor(DoctorReport),
     LogLine(String),
     HistoryChanged,
+    Clipboard(ClipboardBridgeEvent),
     Shell(ShellCommand),
     Shutdown,
 }
@@ -42,13 +49,41 @@ struct AppUi {
     hold_guard: Rc<RefCell<Option<gio::ApplicationHoldGuard>>>,
 }
 
+pub fn page_index_and_title(name: &str) -> (i32, &'static str) {
+    match name {
+        "history" => (1, "转写历史"),
+        "clipboard" => (2, "历史剪贴板"),
+        "doctor" => (3, "环境诊断与日志"),
+        _ => (0, "语音与豆包 ASR"),
+    }
+}
+
+pub fn page_name_and_title_for_index(idx: i32) -> (&'static str, &'static str) {
+    match idx {
+        1 => ("history", "转写历史"),
+        2 => ("clipboard", "历史剪贴板"),
+        3 => ("doctor", "环境诊断与日志"),
+        _ => ("voice", "语音与豆包 ASR"),
+    }
+}
+
+pub(crate) fn clipboard_sync_cmd_on_config_change(
+    prev: &ClipboardConfig,
+    next: &ClipboardConfig,
+) -> Option<ClipboardBridgeCmd> {
+    if prev.enabled == next.enabled && prev.takeover_super_v == next.takeover_super_v {
+        return None;
+    }
+    Some(ClipboardBridgeCmd::SyncConfig {
+        enabled: next.enabled,
+        takeover_super_v: next.takeover_super_v,
+        restore_on_disable: false,
+    })
+}
+
 impl AppUi {
     fn select_page(&self, name: &str) {
-        let (row_idx, title) = match name {
-            "history" => (1, "转写历史"),
-            "doctor" => (2, "环境诊断与日志"),
-            _ => (0, "语音与豆包 ASR"),
-        };
+        let (row_idx, title) = page_index_and_title(name);
         if let Some(row) = self.sidebar_list.row_at_index(row_idx) {
             self.sidebar_list.select_row(Some(&row));
         }
@@ -169,6 +204,8 @@ fn build_primary_ui(
     doctor_healthy_cell: Rc<Cell<bool>>,
     start_background: bool,
 ) -> Rc<AppUi> {
+    koe_copylite_ui::ensure_css_loaded();
+
     let hold_guard = Rc::new(RefCell::new(Some(app.hold())));
     let config_save_lock = Arc::new(tokio::sync::Mutex::new(()));
 
@@ -186,6 +223,8 @@ fn build_primary_ui(
     let (snapshot_tx, snapshot_rx) = watch::channel(initial_snapshot);
     let (ext_attached_tx, ext_attached_rx) = watch::channel(false);
     let (shell_cmd_tx, shell_cmd_rx) = mpsc::unbounded_channel::<ShellCommand>();
+    let (clip_cmd_tx, clip_cmd_rx) = mpsc::unbounded_channel::<ClipboardBridgeCmd>();
+    let (clip_event_tx, clip_event_rx) = mpsc::unbounded_channel::<ClipboardBridgeEvent>();
 
     spawn_snapshot_aggregator(
         hooks.state.clone(),
@@ -212,6 +251,18 @@ fn build_primary_ui(
             hooks.shutdown.clone(),
         )
     };
+    let _clipboard_bridge_handle = {
+        let _guard = hooks.tokio_handle.enter();
+        spawn_clipboard_bridge_task(
+            Arc::clone(&hooks.clipboard_store),
+            (*hooks.clipboard_suppressor).clone(),
+            initial_cfg.clipboard.enabled,
+            initial_cfg.clipboard.takeover_super_v,
+            clip_cmd_rx,
+            clip_event_tx,
+            hooks.shutdown.clone(),
+        )
+    };
 
     // Bridge all Tokio streams into an async_channel consumed on GLib MainContext.
     let (ui_tx, ui_rx) = async_channel::unbounded::<UiEvent>();
@@ -220,12 +271,13 @@ fn build_primary_ui(
         hooks.doctor_rx.clone(),
         hooks.history_changed_rx.clone(),
         shell_cmd_rx,
+        clip_event_rx,
         ui_tx,
         hooks.shutdown.clone(),
         &hooks.tokio_handle,
     );
 
-    // Build GTK4 + Libadwaita 3-page NavigationSplitView window.
+    // Build GTK4 + Libadwaita 4-page NavigationSplitView window.
     let toast_overlay = adw::ToastOverlay::new();
     let split_view = adw::NavigationSplitView::new();
     toast_overlay.set_child(Some(&split_view));
@@ -244,6 +296,127 @@ fn build_primary_ui(
         glib::Propagation::Stop
     });
 
+    // Weak slots break any potential Rc cycles between popup, clipboard page, and refresh callbacks.
+    let popup_weak_slot: Rc<RefCell<Option<Weak<ClipboardPopupWindow>>>> =
+        Rc::new(RefCell::new(None));
+    let clipboard_page_weak_slot: Rc<RefCell<Option<Weak<ClipboardPage>>>> =
+        Rc::new(RefCell::new(None));
+    let popup_toggle_gen: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+
+    let refresh_clipboard_views: Rc<dyn Fn()> = {
+        let store = Arc::clone(&hooks.clipboard_store);
+        let handle = hooks.tokio_handle.clone();
+        let page_slot = Rc::clone(&clipboard_page_weak_slot);
+        let popup_slot = Rc::clone(&popup_weak_slot);
+        Rc::new(move || {
+            let store = Arc::clone(&store);
+            let (tx, rx) = async_channel::bounded(1);
+            handle.spawn_blocking(move || {
+                let res = store.list_grouped().map_err(|err| err.to_string());
+                let _ = tx.send_blocking(res);
+            });
+            let page_slot = Rc::clone(&page_slot);
+            let popup_slot = Rc::clone(&popup_slot);
+            glib::MainContext::default().spawn_local(async move {
+                match rx.recv().await {
+                    Ok(Ok(grouped)) => {
+                        if let Some(page) = page_slot.borrow().as_ref().and_then(Weak::upgrade) {
+                            page.set_items(&grouped);
+                        }
+                        if let Some(popup) = popup_slot.borrow().as_ref().and_then(Weak::upgrade) {
+                            popup.set_items(&grouped);
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        warn!(%err, "failed to load clipboard items for refresh");
+                    }
+                    Err(_) => {}
+                }
+            });
+        })
+    };
+
+    let popup = {
+        let state_activate = Arc::clone(&hooks.state);
+        let cmd_activate = clip_cmd_tx.clone();
+        let popup_slot_activate = Rc::clone(&popup_weak_slot);
+        let gen_activate = Rc::clone(&popup_toggle_gen);
+        let on_activate: Rc<dyn Fn(i64)> = Rc::new(move |id| {
+            gen_activate.set(gen_activate.get().wrapping_add(1));
+            if let Some(popup) = popup_slot_activate
+                .borrow()
+                .as_ref()
+                .and_then(Weak::upgrade)
+            {
+                popup.hide_popup();
+            }
+            let auto_paste = state_activate.current_config().clipboard.auto_paste;
+            let _ = cmd_activate.send(ClipboardBridgeCmd::ActivateItem { id, auto_paste });
+        });
+
+        let store_pin = Arc::clone(&hooks.clipboard_store);
+        let handle_pin = hooks.tokio_handle.clone();
+        let toasts_pin = toast_overlay.clone();
+        let refresh_pin = Rc::clone(&refresh_clipboard_views);
+        let on_toggle_pin: Rc<dyn Fn(i64)> = Rc::new(move |id| {
+            spawn_clipboard_item_op(
+                ClipboardItemOp::TogglePin(id),
+                &store_pin,
+                &handle_pin,
+                &toasts_pin,
+                &refresh_pin,
+            );
+        });
+
+        let store_del = Arc::clone(&hooks.clipboard_store);
+        let handle_del = hooks.tokio_handle.clone();
+        let toasts_del = toast_overlay.clone();
+        let refresh_del = Rc::clone(&refresh_clipboard_views);
+        let on_delete: Rc<dyn Fn(i64)> = Rc::new(move |id| {
+            spawn_clipboard_item_op(
+                ClipboardItemOp::Delete(id),
+                &store_del,
+                &handle_del,
+                &toasts_del,
+                &refresh_del,
+            );
+        });
+
+        let store_clear = Arc::clone(&hooks.clipboard_store);
+        let handle_clear = hooks.tokio_handle.clone();
+        let toasts_clear = toast_overlay.clone();
+        let refresh_clear = Rc::clone(&refresh_clipboard_views);
+        let on_clear_unpinned: Rc<dyn Fn()> = Rc::new(move || {
+            spawn_clipboard_item_op(
+                ClipboardItemOp::ClearUnpinned,
+                &store_clear,
+                &handle_clear,
+                &toasts_clear,
+                &refresh_clear,
+            );
+        });
+
+        let cmd_dismiss = clip_cmd_tx.clone();
+        let gen_dismiss = Rc::clone(&popup_toggle_gen);
+        let on_dismiss: Rc<dyn Fn()> = Rc::new(move || {
+            gen_dismiss.set(gen_dismiss.get().wrapping_add(1));
+            let _ = cmd_dismiss.send(ClipboardBridgeCmd::DismissToPrevious);
+        });
+
+        ClipboardPopupWindow::new(
+            app,
+            KOE_CLIPBOARD_POPUP_TITLE,
+            PopupCallbacks {
+                on_activate,
+                on_toggle_pin,
+                on_delete,
+                on_clear_unpinned,
+                on_dismiss,
+            },
+        )
+    };
+    *popup_weak_slot.borrow_mut() = Some(Rc::downgrade(&popup));
+
     // Primary menu with explicit "退出 Koe" action.
     let quit_action = gio::SimpleAction::new("quit-koe", None);
     {
@@ -251,8 +424,9 @@ fn build_primary_ui(
         let backend_tx = hooks.backend_cmd_tx.clone();
         let shutdown = hooks.shutdown.clone();
         let hold_ref = hold_guard.clone();
+        let popup_ref = Rc::clone(&popup);
         quit_action.connect_activate(move |_, _| {
-            trigger_clean_quit(&app_ref, &backend_tx, &shutdown, &hold_ref);
+            trigger_clean_quit(&app_ref, &popup_ref, &backend_tx, &shutdown, &hold_ref);
         });
     }
     app.add_action(&quit_action);
@@ -276,6 +450,7 @@ fn build_primary_ui(
     let nav_items = [
         ("voice", "audio-input-microphone-symbolic", "语音与豆包 ASR"),
         ("history", "document-open-recent-symbolic", "转写历史"),
+        ("clipboard", "edit-paste-symbolic", "历史剪贴板"),
         ("doctor", "emblem-system-symbolic", "环境诊断与日志"),
     ];
     for (_, icon_name, label) in nav_items {
@@ -342,7 +517,7 @@ fn build_primary_ui(
     }
     app.add_action(&show_diag_action);
 
-    // Build the 3 content pages.
+    // Build the 4 content pages.
     let open_diag_cb: Rc<dyn Fn()> = {
         let ui_ref = ui.clone();
         Rc::new(move || ui_ref.select_page("doctor"))
@@ -369,6 +544,61 @@ fn build_primary_ui(
         hooks.tokio_handle.clone(),
     );
 
+    let on_preview_popup: Rc<dyn Fn()> = {
+        let store = Arc::clone(&hooks.clipboard_store);
+        let handle = hooks.tokio_handle.clone();
+        let popup_slot = Rc::clone(&popup_weak_slot);
+        let gen_ref = Rc::clone(&popup_toggle_gen);
+        let toasts = toast_overlay.clone();
+        Rc::new(move || {
+            let my_gen = gen_ref.get().wrapping_add(1);
+            gen_ref.set(my_gen);
+            let store = Arc::clone(&store);
+            let (tx, rx) = async_channel::bounded(1);
+            handle.spawn_blocking(move || {
+                let res = store.list_grouped().map_err(|err| err.to_string());
+                let _ = tx.send_blocking(res);
+            });
+            let popup_slot = Rc::clone(&popup_slot);
+            let gen_ref = Rc::clone(&gen_ref);
+            let toasts = toasts.clone();
+            glib::MainContext::default().spawn_local(async move {
+                match rx.recv().await {
+                    Ok(Ok(grouped)) => {
+                        if gen_ref.get() != my_gen {
+                            return;
+                        }
+                        if let Some(popup) = popup_slot.borrow().as_ref().and_then(Weak::upgrade) {
+                            popup.set_items(&grouped);
+                            popup.show_popup();
+                        }
+                    }
+                    Ok(Err(err)) => {
+                        warn!(%err, "failed to load clipboard items for preview");
+                        toasts.add_toast(adw::Toast::new(&format!("读取剪贴板历史失败：{err}")));
+                    }
+                    Err(_) => {}
+                }
+            });
+        })
+    };
+
+    let clipboard_page = ClipboardPage::new(
+        &initial_cfg,
+        hooks.state.clone(),
+        Arc::clone(&hooks.clipboard_store),
+        clip_cmd_tx.clone(),
+        hooks.config_path.clone(),
+        hooks.key_path.clone(),
+        config_save_lock.clone(),
+        toast_overlay.clone(),
+        hooks.tokio_handle.clone(),
+        on_preview_popup,
+        Rc::clone(&refresh_clipboard_views),
+    );
+    *clipboard_page_weak_slot.borrow_mut() = Some(Rc::downgrade(&clipboard_page));
+    refresh_clipboard_views();
+
     let doctor_page = Rc::new(DoctorPage::new(
         &initial_doctor,
         hooks.state.recent_logs(),
@@ -379,6 +609,7 @@ fn build_primary_ui(
 
     stack.add_named(&voice_page.root, Some("voice"));
     stack.add_named(&history_page.root, Some("history"));
+    stack.add_named(&clipboard_page.root, Some("clipboard"));
     stack.add_named(&doctor_page.root, Some("doctor"));
 
     {
@@ -389,11 +620,7 @@ fn build_primary_ui(
             let Some(row) = row else {
                 return;
             };
-            let (name, title) = match row.index() {
-                1 => ("history", "转写历史"),
-                2 => ("doctor", "环境诊断与日志"),
-                _ => ("voice", "语音与豆包 ASR"),
-            };
+            let (name, title) = page_name_and_title_for_index(row.index());
             stack_ref.set_visible_child_name(name);
             content_ref.set_title(title);
             split_ref.set_show_content(true);
@@ -427,6 +654,7 @@ fn build_primary_ui(
         let app_ref = app.clone();
         let ui_ref = ui.clone();
         let state = hooks.state.clone();
+        let clipboard_store = Arc::clone(&hooks.clipboard_store);
         let config_path = hooks.config_path.clone();
         let key_path = hooks.key_path.clone();
         let backend_tx = hooks.backend_cmd_tx.clone();
@@ -434,6 +662,11 @@ fn build_primary_ui(
         let tokio_handle = hooks.tokio_handle.clone();
         let toasts = toast_overlay.clone();
         let healthy_cell = doctor_healthy_cell;
+        let popup_ref = Rc::clone(&popup);
+        let clip_cmd_tx_loop = clip_cmd_tx.clone();
+        let refresh_views = Rc::clone(&refresh_clipboard_views);
+        let toggle_gen = Rc::clone(&popup_toggle_gen);
+        let mut last_clipboard_cfg = initial_cfg.clipboard.clone();
 
         glib::MainContext::default().spawn_local(async move {
             let mut last_notified_error: Option<(u64, String)> = None;
@@ -468,6 +701,13 @@ fn build_primary_ui(
                     }
                     UiEvent::Config(cfg) => {
                         voice_page.apply_config_to_widgets(&cfg);
+                        clipboard_page.apply_config_to_widgets(&cfg);
+                        if let Some(cmd) =
+                            clipboard_sync_cmd_on_config_change(&last_clipboard_cfg, &cfg.clipboard)
+                        {
+                            let _ = clip_cmd_tx_loop.send(cmd);
+                        }
+                        last_clipboard_cfg = cfg.clipboard.clone();
                     }
                     UiEvent::Doctor(report) => {
                         healthy_cell.set(report.healthy());
@@ -480,6 +720,58 @@ fn build_primary_ui(
                     UiEvent::HistoryChanged => {
                         history_page.refresh();
                     }
+                    UiEvent::Clipboard(clip_evt) => match clip_evt {
+                        ClipboardBridgeEvent::TogglePopup { target_x, target_y } => {
+                            if popup_ref.is_visible() {
+                                toggle_gen.set(toggle_gen.get().wrapping_add(1));
+                                popup_ref.hide_popup();
+                                let _ = clip_cmd_tx_loop.send(ClipboardBridgeCmd::DismissToPrevious);
+                            } else {
+                                let my_gen = toggle_gen.get().wrapping_add(1);
+                                toggle_gen.set(my_gen);
+                                let _ = clip_cmd_tx_loop.send(ClipboardBridgeCmd::PositionPopup {
+                                    x: target_x,
+                                    y: target_y,
+                                });
+                                let store = Arc::clone(&clipboard_store);
+                                let (tx, rx) = async_channel::bounded(1);
+                                tokio_handle.spawn_blocking(move || {
+                                    let res = store.list_grouped().map_err(|err| err.to_string());
+                                    let _ = tx.send_blocking(res);
+                                });
+                                let popup_show = Rc::clone(&popup_ref);
+                                let gen_check = Rc::clone(&toggle_gen);
+                                let toasts_show = toasts.clone();
+                                glib::MainContext::default().spawn_local(async move {
+                                    match rx.recv().await {
+                                        Ok(Ok(grouped)) => {
+                                            if gen_check.get() != my_gen {
+                                                return;
+                                            }
+                                            popup_show.set_items(&grouped);
+                                            popup_show.show_popup();
+                                        }
+                                        Ok(Err(err)) => {
+                                            warn!(%err, "failed to load clipboard items for popup");
+                                            toasts_show.add_toast(adw::Toast::new(&format!(
+                                                "读取剪贴板历史失败：{err}"
+                                            )));
+                                        }
+                                        Err(_) => {}
+                                    }
+                                });
+                            }
+                        }
+                        ClipboardBridgeEvent::ItemsUpdated => {
+                            refresh_views();
+                        }
+                        ClipboardBridgeEvent::SuperVStatus {
+                            grabbed,
+                            taken_over,
+                        } => {
+                            clipboard_page.update_super_v_status(grabbed, taken_over);
+                        }
+                    },
                     UiEvent::Shell(cmd) => match cmd {
                         ShellCommand::ToggleWindow => ui_ref.toggle_visible(healthy_cell.get()),
                         ShellCommand::ShowDiagnostics => {
@@ -487,8 +779,8 @@ fn build_primary_ui(
                             ui_ref.window.present();
                         }
                         ShellCommand::OpenClipboardPage => {
-                            // Task 7 wires the dedicated "clipboard" page.
-                            ui_ref.present(false, healthy_cell.get());
+                            ui_ref.select_page("clipboard");
+                            ui_ref.window.present();
                         }
                         ShellCommand::SetVoiceEnabled(val) => {
                             mutate_and_persist_config(
@@ -539,11 +831,18 @@ fn build_primary_ui(
                             );
                         }
                         ShellCommand::Quit => {
-                            trigger_clean_quit(&app_ref, &backend_tx, &shutdown, &ui_ref.hold_guard);
+                            trigger_clean_quit(
+                                &app_ref,
+                                &popup_ref,
+                                &backend_tx,
+                                &shutdown,
+                                &ui_ref.hold_guard,
+                            );
                             break;
                         }
                     },
                     UiEvent::Shutdown => {
+                        popup_ref.hide_popup();
                         let _ = ui_ref.hold_guard.borrow_mut().take();
                         app_ref.quit();
                         break;
@@ -649,11 +948,13 @@ fn mutate_and_persist_config<F>(
 
 fn trigger_clean_quit(
     app: &adw::Application,
+    popup: &Rc<ClipboardPopupWindow>,
     backend_tx: &mpsc::UnboundedSender<BackendCommand>,
     shutdown: &CancellationToken,
     hold_guard: &Rc<RefCell<Option<gio::ApplicationHoldGuard>>>,
 ) {
     debug!("triggering clean Koe shutdown");
+    popup.hide_popup();
     let _ = backend_tx.send(BackendCommand::Quit);
     shutdown.cancel();
     let _ = hold_guard.borrow_mut().take();
@@ -745,6 +1046,7 @@ fn spawn_tokio_to_gtk_bridge(
     mut doctor_rx: watch::Receiver<DoctorReport>,
     mut history_changed_rx: watch::Receiver<u64>,
     mut shell_cmd_rx: mpsc::UnboundedReceiver<ShellCommand>,
+    clip_event_rx: mpsc::UnboundedReceiver<ClipboardBridgeEvent>,
     ui_tx: async_channel::Sender<UiEvent>,
     shutdown: CancellationToken,
     tokio_handle: &tokio::runtime::Handle,
@@ -755,6 +1057,7 @@ fn spawn_tokio_to_gtk_bridge(
         let mut stats_rx = state.stats_rx();
         let mut config_rx = state.config_rx();
         let mut log_rx = state.log_rx();
+        let mut clip_event_rx = Some(clip_event_rx);
 
         loop {
             tokio::select! {
@@ -807,6 +1110,21 @@ fn spawn_tokio_to_gtk_bridge(
                             if ui_tx.send(UiEvent::Shell(cmd)).await.is_err() { break; }
                         }
                         None => break,
+                    }
+                }
+                maybe_clip = async {
+                    match clip_event_rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    match maybe_clip {
+                        Some(evt) => {
+                            if ui_tx.send(UiEvent::Clipboard(evt)).await.is_err() { break; }
+                        }
+                        None => {
+                            clip_event_rx = None;
+                        }
                     }
                 }
             }
@@ -864,5 +1182,54 @@ mod tests {
         let on_disk = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
         assert!(!on_disk.voice.enabled);
         assert!(!on_disk.voice.auto_submit);
+    }
+
+    #[test]
+    fn sidebar_page_mapping_orders_four_pages_and_falls_back_to_voice() {
+        assert_eq!(page_index_and_title("voice"), (0, "语音与豆包 ASR"));
+        assert_eq!(page_index_and_title("history"), (1, "转写历史"));
+        assert_eq!(page_index_and_title("clipboard"), (2, "历史剪贴板"));
+        assert_eq!(page_index_and_title("doctor"), (3, "环境诊断与日志"));
+        assert_eq!(page_index_and_title("unknown"), (0, "语音与豆包 ASR"));
+
+        assert_eq!(page_name_and_title_for_index(0), ("voice", "语音与豆包 ASR"));
+        assert_eq!(page_name_and_title_for_index(1), ("history", "转写历史"));
+        assert_eq!(page_name_and_title_for_index(2), ("clipboard", "历史剪贴板"));
+        assert_eq!(page_name_and_title_for_index(3), ("doctor", "环境诊断与日志"));
+        assert_eq!(page_name_and_title_for_index(99), ("voice", "语音与豆包 ASR"));
+    }
+
+    #[test]
+    fn clipboard_config_diff_emits_sync_only_when_bridge_fields_change() {
+        let base = ClipboardConfig::default();
+        assert_eq!(clipboard_sync_cmd_on_config_change(&base, &base), None);
+
+        // Changing auto_paste or max_items does not require a D-Bus SetConfig call.
+        let mut non_bridge = base.clone();
+        non_bridge.auto_paste = !base.auto_paste;
+        non_bridge.max_items = 120;
+        assert_eq!(clipboard_sync_cmd_on_config_change(&base, &non_bridge), None);
+
+        let mut disabled = base.clone();
+        disabled.enabled = false;
+        assert_eq!(
+            clipboard_sync_cmd_on_config_change(&base, &disabled),
+            Some(ClipboardBridgeCmd::SyncConfig {
+                enabled: false,
+                takeover_super_v: true,
+                restore_on_disable: false,
+            })
+        );
+
+        let mut no_takeover = base.clone();
+        no_takeover.takeover_super_v = false;
+        assert_eq!(
+            clipboard_sync_cmd_on_config_change(&base, &no_takeover),
+            Some(ClipboardBridgeCmd::SyncConfig {
+                enabled: true,
+                takeover_super_v: false,
+                restore_on_disable: false,
+            })
+        );
     }
 }

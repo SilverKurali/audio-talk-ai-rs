@@ -1,6 +1,7 @@
 pub mod autostart;
 pub mod clipboard_bridge;
 pub mod dbus_shell;
+pub mod page_clipboard;
 pub mod page_doctor;
 pub mod page_history;
 pub mod page_voice;
@@ -32,6 +33,8 @@ pub use dbus_shell::{
     CAPSULE_PARTIAL_MAX_CHARS, SHELL_BUS_NAME, SHELL_OBJECT_PATH, ShellCommand, ShellSnapshot,
     SnapshotTuple, spawn_shell_dbus_service,
 };
+pub use koe_copylite_core::{ClipboardStore, ClipboardSuppressor};
+pub use page_clipboard::{SuperVStatusInfo, format_super_v_status, super_v_action_label};
 pub use tray::{
     KoeTray, should_run_fallback_tray, spawn_fallback_tray_task, tray_state_from_snapshot,
     tray_status_label,
@@ -44,7 +47,7 @@ pub use viewmodel::{
     format_history_export_txt, format_hotwords_multiline, gdk_key_to_combo, merge_hotwords_text,
     parse_hotwords_text, summarize_doctor_report, truncate_capsule_text,
 };
-pub use window::run_gtk_app;
+pub use window::{page_index_and_title, page_name_and_title_for_index, run_gtk_app};
 
 #[derive(Debug, Clone)]
 pub enum BackendCommand {
@@ -57,6 +60,8 @@ pub enum BackendCommand {
 pub struct AppLaunchHooks {
     pub state: Arc<AppState>,
     pub history: Arc<HistoryStore>,
+    pub clipboard_store: Arc<ClipboardStore>,
+    pub clipboard_suppressor: Arc<ClipboardSuppressor>,
     pub recorder_factory: Arc<dyn AudioRecorderFactory>,
     pub doctor_rx: watch::Receiver<DoctorReport>,
     pub history_changed_rx: watch::Receiver<u64>,

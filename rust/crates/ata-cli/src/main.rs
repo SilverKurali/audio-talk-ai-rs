@@ -7,7 +7,9 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ata_app::{AppLaunchHooks, BackendCommand, run_gtk_app};
+use ata_app::{
+    AppLaunchHooks, BackendCommand, ClipboardStore, ClipboardSuppressor, run_gtk_app,
+};
 use ata_asr::BuiltinAsrRegistry;
 use ata_core::{
     AppState, HistoryStore, default_config_path, find_config, key_file_path, load_config,
@@ -286,9 +288,19 @@ fn initialize_primary_backend(
             .take(20)
             .map(|entry| entry.text),
     );
+    let clipboard_dir = st_dir.join("clipboard");
+    let clipboard_store = Arc::new(
+        ClipboardStore::open(&clipboard_dir, cfg.clipboard.clamped_max_items()).map_err(|err| {
+            error!(path = %clipboard_dir.display(), error = %err, "failed to open clipboard store");
+            format!("failed to open clipboard store: {err}")
+        })?,
+    );
+    let clipboard_suppressor = Arc::new(ClipboardSuppressor::new());
     let asr_registry = Arc::new(BuiltinAsrRegistry::new());
     let recorder_factory = Arc::new(WaylandRecorderFactory);
-    let output_dispatcher = Arc::new(WaylandOutputDispatcher::default());
+    let output_dispatcher = Arc::new(WaylandOutputDispatcher::with_clipboard_suppressor(
+        Arc::clone(&clipboard_suppressor),
+    ));
     let shutdown = CancellationToken::new();
 
     // Run doctor once with the exact resolved config path; reused as supervisor initial report.
@@ -361,6 +373,8 @@ fn initialize_primary_backend(
     let hooks = AppLaunchHooks {
         state: app_state,
         history,
+        clipboard_store,
+        clipboard_suppressor,
         recorder_factory,
         doctor_rx,
         history_changed_rx,
