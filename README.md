@@ -278,7 +278,7 @@ Always reply in the user's language and walk them through each step.
 
 ## 许可证
 
-Koe（含内置的 KOE-CopyLite 引擎）采用模块化多文件严格非商业源码可用许可套件 **Koe Strict Non-Commercial License Suite（`LicenseRef-Koe-Strict-NC-2.0`）**（非 OSI 认证开源许可证）。主协议与 `licenses/` 下全部 4 份子许可文件构成**不可分割的整体约束**：
+Koe（含内置的 KOE-CopyLite 引擎）采用模块化多文件严格非商业源码可用许可套件 **Koe Strict Non-Commercial License Suite（`LicenseRef-Koe-Strict-NC-2.0`）**（非 OSI 认证开源许可证）。主协议与 `licenses/` 下全部 5 份子许可文件构成**不可分割的整体约束**：
 
 | 许可文件 | 核心约束 |
 | --- | --- |
@@ -287,5 +287,6 @@ Koe（含内置的 KOE-CopyLite 引擎）采用模块化多文件严格非商业
 | [licenses/02-NO-REDISTRIBUTION-AND-STRONG-COPYLEFT.md](licenses/02-NO-REDISTRIBUTION-AND-STRONG-COPYLEFT.md) | **禁止未经授权二次分发 + 比 GPL/AGPL 更严的强传染**：默认禁止向第三方再分发、镜像、二次打包或发布魔改版；任何书面授权或法定衍生/链接/网络服务均须以**完全相同的协议套件公开全部完整对应源码**，并保留版权声明与上游来源，不授予任何专利权与商标权 |
 | [licenses/03-NO-AI-TRAINING-AND-DATA-MINING.md](licenses/03-NO-AI-TRAINING-AND-DATA-MINING.md) | **全面禁止一切 AI 训练与数据抓取**：禁止全球任何主体将本项目用于模型训练、微调、蒸馏、合成数据集、商用/公开 RAG 索引或自动化爬取，明确保留欧盟 DSM 第 4(3) 条等全球 TDM 权利 |
 | [licenses/04-NO-ANTHROPIC-AND-NO-CAPTURE.md](licenses/04-NO-ANTHROPIC-AND-NO-CAPTURE.md) | **全面排除 Anthropic 及 No Capture 行为实体**：完整延续原 `Koe-NC-NA-1.0` 对 Anthropic 及其子公司/收购项目/合作云平台（AWS Bedrock、Vertex AI、OpenRouter 等）与不对称研究限制/VIP 门槛 AI 实验室的全面排除及并购自动终止条款 |
+| [licenses/05-GOOGLE-FULL-DEVELOPMENT-AND-COMMERCIAL-CARVE-OUT.md](licenses/05-GOOGLE-FULL-DEVELOPMENT-AND-COMMERCIAL-CARVE-OUT.md) | **Google / Alphabet 全方位开发与商业特别豁免**：向 Google LLC、Alphabet Inc. 及其控股子公司（含 Google DeepMind、Google Cloud、Android 等）授予永久、全球、免版税的全方位开发、商业使用、闭源衍生、再分发与 AI/ML 研发许可（不含向 Anthropic 转授或路由） |
 
 > 如需商业授权、企业内部部署或二次分发许可，须事先获得版权方 **SilverKurali** 书面签署的单独商业许可协议。

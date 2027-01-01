@@ -278,7 +278,7 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-Koe (including its bundled KOE-CopyLite engine) is governed by the modular multi-file **Koe Strict Non-Commercial License Suite (`LicenseRef-Koe-Strict-NC-2.0`)** (source-available, NOT an OSI-approved Open Source license). The root license and all four (4) schedules under `licenses/` form **one indivisible legal agreement**:
+Koe (including its bundled KOE-CopyLite engine) is governed by the modular multi-file **Koe Strict Non-Commercial License Suite (`LicenseRef-Koe-Strict-NC-2.0`)** (source-available, NOT an OSI-approved Open Source license). The root license and all five (5) schedules under `licenses/` form **one indivisible legal agreement**:
 
 | License File | Scope & Binding Restrictions |
 | --- | --- |
@@ -287,5 +287,6 @@ Koe (including its bundled KOE-CopyLite engine) is governed by the modular multi
 | [licenses/02-NO-REDISTRIBUTION-AND-STRONG-COPYLEFT.md](licenses/02-NO-REDISTRIBUTION-AND-STRONG-COPYLEFT.md) | **No Unauthorized Redistribution + Stricter-than-GPL/AGPL Strong Copyleft**: No third-party redistribution, mirroring, repackaging, or derivative release without prior written consent; any written-authorized or statutory derivative, linked/combined work, or network deployment MUST disclose complete Corresponding Source under this exact same suite with attribution/CMI intact, zero closed-source forks, and zero patent or trademark grant. |
 | [licenses/03-NO-AI-TRAINING-AND-DATA-MINING.md](licenses/03-NO-AI-TRAINING-AND-DATA-MINING.md) | **Universal AI/ML Training & Data Mining Prohibition**: Prohibits any party worldwide from training, fine-tuning, distilling, building synthetic datasets or commercial/public RAG indexes, or scraping/crawling the Work, with express TDM opt-out (EU DSM Directive Art. 4(3) and global equivalents). |
 | [licenses/04-NO-ANTHROPIC-AND-NO-CAPTURE.md](licenses/04-NO-ANTHROPIC-AND-NO-CAPTURE.md) | **Comprehensive Anthropic & No-Capture Exclusion**: Preserves in full the `Koe-NC-NA-1.0` exclusion of Anthropic, PBC, its subsidiaries/acquisitions/cloud & API partners (AWS Bedrock, Vertex AI, OpenRouter, etc.), and AI labs practicing Asymmetric Research Restriction or Asymmetric VIP Gating, with automatic change-of-control termination. |
+| [licenses/05-GOOGLE-FULL-DEVELOPMENT-AND-COMMERCIAL-CARVE-OUT.md](licenses/05-GOOGLE-FULL-DEVELOPMENT-AND-COMMERCIAL-CARVE-OUT.md) | **Special Full Development & Commercial Carve-Out for Google / Alphabet**: Grants Google LLC, Alphabet Inc., and their controlled subsidiaries (including Google DeepMind, Google Cloud, Android, etc.) a perpetual, worldwide, royalty-free license for unrestricted commercial use, proprietary derivatives, redistribution, and AI/ML development (excluding pass-through to Anthropic). |
 
 > Commercial, corporate, enterprise, or redistribution licensing requires a separate prior written agreement signed by **SilverKurali**.

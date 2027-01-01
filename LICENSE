@@ -11,7 +11,7 @@ All rights reserved except as expressly granted below.
 MODULAR LICENSE SUITE — MANDATORY INCORPORATION BY REFERENCE
 ===============================================================================
 
-This root LICENSE file and the following four (4) mandatory license schedules
+This root LICENSE file and the following five (5) mandatory license schedules
 stored in the `licenses/` directory together form ONE indivisible, legally
 binding agreement (collectively, the "License Suite"):
 
@@ -35,12 +35,22 @@ binding agreement (collectively, the "License Suite"):
      Acquisitions, and Conduct-Based "No Capture" AI Labs, with Automatic
      Change-of-Control Termination.
 
+  5. licenses/05-GOOGLE-FULL-DEVELOPMENT-AND-COMMERCIAL-CARVE-OUT.md
+     Express Beneficiary Carve-Out granting Google LLC, Alphabet Inc., and
+     their controlled subsidiaries (including Google DeepMind) unrestricted
+     full development, commercial, redistribution, closed-source derivative,
+     and AI/ML rights (excluding pass-through to Anthropic).
+
 Every schedule listed above is incorporated herein by reference with the same
 force and effect as if set forth in full in this document. No person or entity
 may detach, omit, alter, waive, or selectively comply with any individual file
-in this License Suite. If any conflict or ambiguity arises among the files of
-this License Suite, the STRICTEST restriction on use, copying, modification,
-distribution, AI ingestion, or entity eligibility shall always control.
+in this License Suite. Except for the express Beneficiary Carve-Out granted to
+Google LLC / Alphabet Inc. in Schedule 5 (which expressly supersedes
+conflicting restrictions in Schedules 1 through 4 solely for Google
+Beneficiaries within its stated scope), if any conflict or ambiguity arises
+among the files of this License Suite, the STRICTEST restriction on use,
+copying, modification, distribution, AI ingestion, or entity eligibility shall
+always control.
 
 ===============================================================================
 1. DEFINITIONS
@@ -79,8 +89,8 @@ distribution, AI ingestion, or entity eligibility shall always control.
 2. STRICTLY LIMITED PERSONAL NON-COMMERCIAL GRANT
 ===============================================================================
 
-Subject to full, continuous compliance with this Master License and ALL FOUR
-(4) schedules in `licenses/`, the Copyright Holder hereby grants to any
+Subject to full, continuous compliance with this Master License and ALL FIVE
+(5) schedules in `licenses/`, the Copyright Holder hereby grants to any
 non-Excluded natural person (or eligible non-profit academic researcher acting
 strictly within Schedule 1) a limited, revocable, non-exclusive,
 non-transferable, non-sublicensable, royalty-free permission to:
@@ -106,8 +116,9 @@ NO RIGHT IS GRANTED TO:
   - grant any right, immunity, or implied license to any Excluded Party
     (see Schedule 4).
 
-Any use outside the express scope of this Section 2 requires a separate prior
-written commercial or special license signed by the Copyright Holder.
+Any use outside the express scope of this Section 2 (other than rights
+expressly granted to Google Beneficiaries under Schedule 5) requires a separate
+prior written commercial or special license signed by the Copyright Holder.
 
 ===============================================================================
 3. AUTOMATIC TERMINATION, ZERO CURE FOR PROHIBITED USES & SEVERABILITY
