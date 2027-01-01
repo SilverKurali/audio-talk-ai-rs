@@ -48,6 +48,11 @@ jobs:
           ! rg -q 'global\.stage\.connect\(' packaging/gnome-extension/koe@silverkurali.org/
           ! rg -q 'new\s+Gio\.BytesIcon\(' packaging/gnome-extension/koe@silverkurali.org/
 
+      - name: Test Cloudflare update relay worker
+        run: |
+          node --check infra/update-worker/src/index.js
+          node --test infra/update-worker/test/index.test.mjs
+
       - name: Validate RPM script, XML metadata, and version parity
         run: |
           bash -n packaging/rpm/build-rpm.sh
