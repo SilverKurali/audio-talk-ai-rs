@@ -25,7 +25,7 @@ pub use clipboard_bridge::{
     ClipboardBridgeCmd, ClipboardBridgeEvent, KOE_CLIPBOARD_BRIDGE_BUS_NAME,
     KOE_CLIPBOARD_BRIDGE_INTERFACE, KOE_CLIPBOARD_BRIDGE_OBJECT_PATH,
     KOE_CLIPBOARD_POPUP_TITLE, PayloadKind, ToggleSnapshot, has_sensitive_hint,
-    placement_from_toggle, select_payload_mime, should_capture_clipboard,
+    placement_from_toggle, select_payload_mime, should_capture_clipboard, should_commit_capture,
     should_skip_for_sensitive_hint, spawn_clipboard_bridge_task,
 };
 pub use dbus_shell::{

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures_util::StreamExt;
@@ -145,6 +146,10 @@ pub fn should_capture_clipboard(enabled: bool, suppressed: bool) -> bool {
     enabled && !suppressed
 }
 
+pub fn should_commit_capture(expected_gen: u64, current_gen: u64, suppressed: bool) -> bool {
+    expected_gen == current_gen && !suppressed
+}
+
 pub fn has_sensitive_hint(mimes: &[String]) -> bool {
     mimes
         .iter()
@@ -209,6 +214,7 @@ pub fn spawn_clipboard_bridge_task(
     event_tx: mpsc::UnboundedSender<ClipboardBridgeEvent>,
     shutdown: CancellationToken,
 ) -> JoinHandle<()> {
+    let suppressor = Arc::new(suppressor);
     tokio::spawn(async move {
         run_bridge_loop(
             store,
@@ -225,16 +231,30 @@ pub fn spawn_clipboard_bridge_task(
     })
 }
 
+fn invalidate_captures(
+    capture_gen: &AtomicU64,
+    active_capture_cancel: &mut Option<CancellationToken>,
+) -> u64 {
+    if let Some(cancel) = active_capture_cancel.take() {
+        cancel.cancel();
+    }
+    capture_gen.fetch_add(1, Ordering::AcqRel) + 1
+}
+
 async fn run_bridge_loop(
     store: Arc<ClipboardStore>,
-    suppressor: ClipboardSuppressor,
+    suppressor: Arc<ClipboardSuppressor>,
     mut state: BridgeRuntimeState,
     mut cmd_rx: mpsc::UnboundedReceiver<ClipboardBridgeCmd>,
     event_tx: mpsc::UnboundedSender<ClipboardBridgeEvent>,
     shutdown: CancellationToken,
 ) {
+    let capture_gen = Arc::new(AtomicU64::new(0));
+    let mut active_capture_cancel: Option<CancellationToken> = None;
+
     loop {
         if shutdown.is_cancelled() {
+            invalidate_captures(&capture_gen, &mut active_capture_cancel);
             return;
         }
 
@@ -273,9 +293,9 @@ async fn run_bridge_loop(
             }
         };
 
-        let mut proxy: Option<zbus::Proxy<'_>> = None;
-        let mut clipboard_stream = None;
-        let mut toggle_stream = None;
+        let mut proxy: Option<zbus::Proxy<'static>> = None;
+        let mut clipboard_stream: Option<zbus::proxy::SignalStream<'static>> = None;
+        let mut toggle_stream: Option<zbus::proxy::SignalStream<'static>> = None;
 
         let initially_owned = match BusName::try_from(KOE_CLIPBOARD_BRIDGE_BUS_NAME) {
             Ok(name) => dbus.name_has_owner(name).await.unwrap_or(false),
@@ -300,7 +320,10 @@ async fn run_bridge_loop(
 
         loop {
             tokio::select! {
-                _ = shutdown.cancelled() => return,
+                _ = shutdown.cancelled() => {
+                    invalidate_captures(&capture_gen, &mut active_capture_cancel);
+                    return;
+                }
                 cmd = cmd_rx.recv() => {
                     match cmd {
                         Some(cmd) => {
@@ -311,14 +334,20 @@ async fn run_bridge_loop(
                                 &store,
                                 &suppressor,
                                 &event_tx,
+                                &capture_gen,
+                                &mut active_capture_cancel,
                             )
                             .await;
                         }
-                        None => return,
+                        None => {
+                            invalidate_captures(&capture_gen, &mut active_capture_cancel);
+                            return;
+                        }
                     }
                 }
                 owner = owner_changes.next() => {
                     let Some(signal) = owner else {
+                        invalidate_captures(&capture_gen, &mut active_capture_cancel);
                         break;
                     };
                     let Ok(args) = signal.args() else {
@@ -333,6 +362,7 @@ async fn run_bridge_loop(
                         .is_none_or(|owner| owner.as_str().is_empty());
                     if !vanished {
                         info!(bus = KOE_CLIPBOARD_BRIDGE_BUS_NAME, "clipboard bridge owner appeared; attaching");
+                        invalidate_captures(&capture_gen, &mut active_capture_cancel);
                         attach_and_sync_proxy(
                             &conn,
                             &state,
@@ -344,6 +374,7 @@ async fn run_bridge_loop(
                         .await;
                     } else {
                         info!(bus = KOE_CLIPBOARD_BRIDGE_BUS_NAME, "clipboard bridge owner vanished");
+                        invalidate_captures(&capture_gen, &mut active_capture_cancel);
                         proxy = None;
                         clipboard_stream = None;
                         toggle_stream = None;
@@ -356,16 +387,21 @@ async fn run_bridge_loop(
                 clip = next_optional_signal(&mut clipboard_stream) => {
                     match clip {
                         Some(msg) => {
-                            if let Some(active_proxy) = proxy.as_ref() {
-                                handle_clipboard_changed(
+                            let expected_gen = invalidate_captures(&capture_gen, &mut active_capture_cancel);
+                            if let Some(active_proxy) = proxy.as_ref()
+                                && should_capture_clipboard(state.enabled, suppressor.is_suppressed())
+                            {
+                                spawn_clipboard_capture(
                                     active_proxy,
                                     &msg,
-                                    state.enabled,
                                     &store,
                                     &suppressor,
                                     &event_tx,
-                                )
-                                .await;
+                                    &capture_gen,
+                                    expected_gen,
+                                    &mut active_capture_cancel,
+                                    &shutdown,
+                                );
                             }
                         }
                         None => {
@@ -394,15 +430,15 @@ async fn run_bridge_loop(
     }
 }
 
-async fn attach_and_sync_proxy<'a>(
+async fn attach_and_sync_proxy(
     conn: &zbus::Connection,
     state: &BridgeRuntimeState,
     event_tx: &mpsc::UnboundedSender<ClipboardBridgeEvent>,
-    proxy_slot: &mut Option<zbus::Proxy<'a>>,
-    clipboard_stream: &mut Option<zbus::proxy::SignalStream<'a>>,
-    toggle_stream: &mut Option<zbus::proxy::SignalStream<'a>>,
+    proxy_slot: &mut Option<zbus::Proxy<'static>>,
+    clipboard_stream: &mut Option<zbus::proxy::SignalStream<'static>>,
+    toggle_stream: &mut Option<zbus::proxy::SignalStream<'static>>,
 ) -> bool {
-    let built = zbus::proxy::Builder::<'_, zbus::Proxy<'a>>::new(conn)
+    let built = zbus::proxy::Builder::<'static, zbus::Proxy<'static>>::new(conn)
         .destination(KOE_CLIPBOARD_BRIDGE_BUS_NAME)
         .and_then(|b| b.path(KOE_CLIPBOARD_BRIDGE_OBJECT_PATH))
         .and_then(|b| b.interface(KOE_CLIPBOARD_BRIDGE_INTERFACE));
@@ -492,13 +528,16 @@ async fn wait_or_handle_offline(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_command(
     cmd: ClipboardBridgeCmd,
     state: &mut BridgeRuntimeState,
-    proxy: Option<&zbus::Proxy<'_>>,
+    proxy: Option<&zbus::Proxy<'static>>,
     store: &Arc<ClipboardStore>,
-    suppressor: &ClipboardSuppressor,
+    suppressor: &Arc<ClipboardSuppressor>,
     event_tx: &mpsc::UnboundedSender<ClipboardBridgeEvent>,
+    capture_gen: &Arc<AtomicU64>,
+    active_capture_cancel: &mut Option<CancellationToken>,
 ) {
     match cmd {
         ClipboardBridgeCmd::SyncConfig {
@@ -508,6 +547,9 @@ async fn handle_command(
         } => {
             state.enabled = enabled;
             state.takeover_super_v = takeover_super_v;
+            if !enabled {
+                invalidate_captures(capture_gen, active_capture_cancel);
+            }
             if let Some(proxy) = proxy {
                 if let Err(err) = call_with_timeout::<_, ()>(
                     proxy,
@@ -554,6 +596,7 @@ async fn handle_command(
             }
         }
         ClipboardBridgeCmd::CopyItem { id } => {
+            invalidate_captures(capture_gen, active_capture_cancel);
             let Some(proxy) = proxy else {
                 warn!(id, "clipboard bridge unavailable; cannot copy item");
                 return;
@@ -573,6 +616,7 @@ async fn handle_command(
             }
         }
         ClipboardBridgeCmd::ActivateItem { id, auto_paste } => {
+            invalidate_captures(capture_gen, active_capture_cancel);
             let Some(proxy) = proxy else {
                 warn!(id, "clipboard bridge unavailable; cannot activate item");
                 return;
@@ -688,77 +732,167 @@ where
         .map_err(|err| err.to_string())
 }
 
-async fn handle_clipboard_changed(
+async fn call_with_timeout_cancellable<B, R>(
     proxy: &zbus::Proxy<'_>,
-    msg: &zbus::Message,
-    enabled: bool,
-    store: &Arc<ClipboardStore>,
-    suppressor: &ClipboardSuppressor,
-    event_tx: &mpsc::UnboundedSender<ClipboardBridgeEvent>,
-) {
-    if !should_capture_clipboard(enabled, suppressor.is_suppressed()) {
-        return;
+    method: &str,
+    body: &B,
+    cancel: &CancellationToken,
+) -> Result<Option<R>, String>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+    R: for<'de> serde::Deserialize<'de> + zbus::zvariant::Type,
+{
+    tokio::select! {
+        _ = cancel.cancelled() => Ok(None),
+        res = call_with_timeout(proxy, method, body) => res.map(Some),
     }
+}
 
+#[allow(clippy::too_many_arguments)]
+fn spawn_clipboard_capture(
+    proxy: &zbus::Proxy<'static>,
+    msg: &zbus::Message,
+    store: &Arc<ClipboardStore>,
+    suppressor: &Arc<ClipboardSuppressor>,
+    event_tx: &mpsc::UnboundedSender<ClipboardBridgeEvent>,
+    capture_gen: &Arc<AtomicU64>,
+    expected_gen: u64,
+    active_capture_cancel: &mut Option<CancellationToken>,
+    shutdown: &CancellationToken,
+) {
     let Ok((mimes,)) = msg.body().deserialize::<(Vec<String>,)>() else {
         debug!("ignoring malformed ClipboardChanged signal");
         return;
     };
 
-    if has_sensitive_hint(&mimes) {
-        let hint_res =
-            call_with_timeout::<_, Vec<u8>>(proxy, "ReadClipboard", &(SENSITIVE_MIME_HINT,)).await;
-        if should_skip_for_sensitive_hint(hint_res.as_deref().map_err(String::as_str)) {
-            debug!("skipping clipboard capture due to sensitive password-manager hint or read failure");
-            return;
-        }
-    }
-
-    if !should_capture_clipboard(enabled, suppressor.is_suppressed()) {
-        return;
-    }
-
     let Some((mime, kind)) = select_payload_mime(&mimes) else {
         return;
     };
 
-    let bytes: Vec<u8> = match call_with_timeout(proxy, "ReadClipboard", &(mime.as_str(),)).await {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            debug!(mime, error = %err, "clipboard bridge ReadClipboard failed");
+    let cancel = shutdown.child_token();
+    *active_capture_cancel = Some(cancel.clone());
+
+    let proxy = proxy.clone();
+    let store = Arc::clone(store);
+    let suppressor = Arc::clone(suppressor);
+    let event_tx = event_tx.clone();
+    let capture_gen = Arc::clone(capture_gen);
+
+    tokio::spawn(async move {
+        if cancel.is_cancelled()
+            || !should_commit_capture(
+                expected_gen,
+                capture_gen.load(Ordering::Acquire),
+                suppressor.is_suppressed(),
+            )
+        {
             return;
         }
-    };
 
-    if !should_capture_clipboard(enabled, suppressor.is_suppressed()) {
-        return;
-    }
-
-    let store_clone = Arc::clone(store);
-    let inserted = tokio::task::spawn_blocking(move || match kind {
-        PayloadKind::Image => store_clone.insert_image(&bytes).map_err(|e| e.to_string()),
-        PayloadKind::Text => match std::str::from_utf8(&bytes) {
-            Ok(text) => store_clone.insert_text(text).map_err(|e| e.to_string()),
-            Err(err) => {
-                debug!(error = %err, "ignoring non-UTF-8 text clipboard payload");
-                Ok(None)
+        if has_sensitive_hint(&mimes) {
+            let hint_res = match call_with_timeout_cancellable::<_, Vec<u8>>(
+                &proxy,
+                "ReadClipboard",
+                &(SENSITIVE_MIME_HINT,),
+                &cancel,
+            )
+            .await
+            {
+                Ok(Some(bytes)) => Ok(bytes),
+                Ok(None) => return,
+                Err(err) => Err(err),
+            };
+            if should_skip_for_sensitive_hint(hint_res.as_deref().map_err(String::as_str)) {
+                debug!("skipping clipboard capture due to sensitive password-manager hint or read failure");
+                return;
             }
-        },
-    })
-    .await;
+        }
 
-    match inserted {
-        Ok(Ok(Some(_))) => {
-            let _ = event_tx.send(ClipboardBridgeEvent::ItemsUpdated);
+        if cancel.is_cancelled()
+            || !should_commit_capture(
+                expected_gen,
+                capture_gen.load(Ordering::Acquire),
+                suppressor.is_suppressed(),
+            )
+        {
+            return;
         }
-        Ok(Ok(None)) => {}
-        Ok(Err(err)) => {
-            warn!(mime, error = %err, "failed to persist clipboard item");
+
+        let bytes = match call_with_timeout_cancellable::<_, Vec<u8>>(
+            &proxy,
+            "ReadClipboard",
+            &(mime.as_str(),),
+            &cancel,
+        )
+        .await
+        {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return,
+            Err(err) => {
+                debug!(mime, error = %err, "clipboard bridge ReadClipboard failed");
+                return;
+            }
+        };
+
+        if cancel.is_cancelled()
+            || !should_commit_capture(
+                expected_gen,
+                capture_gen.load(Ordering::Acquire),
+                suppressor.is_suppressed(),
+            )
+        {
+            return;
         }
-        Err(err) => {
-            warn!(mime, error = %err, "clipboard store insert task panicked");
+
+        let store_clone = Arc::clone(&store);
+        let capture_gen_check = Arc::clone(&capture_gen);
+        let suppressor_check = Arc::clone(&suppressor);
+        let cancel_check = cancel.clone();
+        let mime_for_err = mime.clone();
+        let inserted = tokio::task::spawn_blocking(move || {
+            if cancel_check.is_cancelled()
+                || !should_commit_capture(
+                    expected_gen,
+                    capture_gen_check.load(Ordering::Acquire),
+                    suppressor_check.is_suppressed(),
+                )
+            {
+                return Ok(None);
+            }
+            match kind {
+                PayloadKind::Image => store_clone.insert_image(&bytes).map_err(|e| e.to_string()),
+                PayloadKind::Text => match std::str::from_utf8(&bytes) {
+                    Ok(text) => store_clone.insert_text(text).map_err(|e| e.to_string()),
+                    Err(err) => {
+                        debug!(error = %err, "ignoring non-UTF-8 text clipboard payload");
+                        Ok(None)
+                    }
+                },
+            }
+        })
+        .await;
+
+        match inserted {
+            Ok(Ok(Some(_))) => {
+                if !cancel.is_cancelled()
+                    && should_commit_capture(
+                        expected_gen,
+                        capture_gen.load(Ordering::Acquire),
+                        suppressor.is_suppressed(),
+                    )
+                {
+                    let _ = event_tx.send(ClipboardBridgeEvent::ItemsUpdated);
+                }
+            }
+            Ok(Ok(None)) => {}
+            Ok(Err(err)) => {
+                warn!(mime = mime_for_err, error = %err, "failed to persist clipboard item");
+            }
+            Err(err) => {
+                warn!(mime = mime_for_err, error = %err, "clipboard store insert task panicked");
+            }
         }
-    }
+    });
 }
 
 async fn handle_toggle_requested(
@@ -914,12 +1048,94 @@ mod tests {
         assert_eq!(rust_body.trim(), js_body.trim());
     }
 
+    fn extension_js_source() -> String {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../packaging/gnome-extension/koe@silverkurali.org/extension.js");
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()))
+    }
+
+    fn normalize_ws(src: &str) -> String {
+        src.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn extension_js_disables_bridge_on_enable_and_clears_grab_on_vanish() {
+        let js = extension_js_source();
+
+        let enable_section = js
+            .split_once("enable() {")
+            .expect("enable() method")
+            .1
+            .split_once("// Strictly synchronous disable()")
+            .expect("disable() boundary")
+            .0;
+        let norm_enable = normalize_ws(enable_section);
+        assert!(
+            norm_enable.contains("this._clipboardBridge.enable({enabled: false, takeoverSuperV: false});"),
+            "enable() must initialize clipboardBridge with capture & Super+V takeover disabled until Koe pushes SyncConfig; got: {norm_enable}"
+        );
+        assert!(
+            !norm_enable.contains("takeoverSuperV: true"),
+            "enable() must never unconditionally set takeoverSuperV: true"
+        );
+
+        let vanish_section = js
+            .split_once("_onNameVanished() {")
+            .expect("_onNameVanished() method")
+            .1
+            .split_once("_teardownProxy() {")
+            .expect("_teardownProxy() boundary")
+            .0;
+        let norm_vanish = normalize_ws(vanish_section);
+        assert!(
+            norm_vanish.contains(
+                "this._clipboardBridge?.setConfig({ enabled: false, takeoverSuperV: false, restoreOnDisable: false, });"
+            ),
+            "_onNameVanished() must release Super+V grab without mutating toggle-message-tray GSettings; got: {norm_vanish}"
+        );
+    }
+
     #[test]
     fn capture_guard_skips_when_disabled_or_suppressed() {
         assert!(should_capture_clipboard(true, false));
         assert!(!should_capture_clipboard(false, false));
         assert!(!should_capture_clipboard(true, true));
         assert!(!should_capture_clipboard(false, true));
+    }
+
+    #[test]
+    fn newer_capture_generation_invalidates_in_flight_older_generation() {
+        let capture_gen = Arc::new(AtomicU64::new(0));
+        let suppressor = ClipboardSuppressor::new();
+
+        let older_gen = capture_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        assert!(should_commit_capture(
+            older_gen,
+            capture_gen.load(Ordering::Acquire),
+            suppressor.is_suppressed(),
+        ));
+
+        // A newer ClipboardChanged event bumps capture_gen, invalidating the older read.
+        let newer_gen = capture_gen.fetch_add(1, Ordering::AcqRel) + 1;
+        assert!(!should_commit_capture(
+            older_gen,
+            capture_gen.load(Ordering::Acquire),
+            suppressor.is_suppressed(),
+        ));
+        assert!(should_commit_capture(
+            newer_gen,
+            capture_gen.load(Ordering::Acquire),
+            suppressor.is_suppressed(),
+        ));
+
+        // Suppression also blocks committing even when generation matches.
+        let _guard = suppressor.begin_suppression(DEFAULT_SUPPRESSION_COOLDOWN);
+        assert!(!should_commit_capture(
+            newer_gen,
+            capture_gen.load(Ordering::Acquire),
+            suppressor.is_suppressed(),
+        ));
     }
 
     #[test]
