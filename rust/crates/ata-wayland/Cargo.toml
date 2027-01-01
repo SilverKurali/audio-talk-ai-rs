@@ -9,6 +9,7 @@ ata-core.workspace = true
 async-trait.workspace = true
 koe-copylite-core.workspace = true
 libc.workspace = true
+notify.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true

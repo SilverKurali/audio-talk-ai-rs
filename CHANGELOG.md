@@ -19,6 +19,10 @@ All notable project changes are tracked here.
 - **CI 跳过纯文档变更**：在 `.github/workflows/ci.yml` 中为 `README*.md`、`CHANGELOG.md`、`PROJECT_STRUCTURE.md`、`AGENTS.md` 与 `docs/**` 增加 `paths-ignore`，避免纯文档/配图改动重复触发耗时的 Fedora 容器构建。
 - **项目许可证变更（`LicenseRef-Koe-NC-NA-1.0`）**：将项目许可证由 `GPL-3.0-only` 更换为自定义源码可用非商业许可证 **Koe Non-Commercial + No Anthropic & No Capture License（`LicenseRef-Koe-NC-NA-1.0`）**，综合参考 MITNC-1.0、MITNC-1.1 与 MITNA-1.0，保留严格非商用（仅限个人与学习使用）条款，全面排除 Anthropic, PBC 及旗下/收购/吸收项目、合资与战略/云分发/咨询/研究合作活动、爬虫及经 Claude / Anthropic API 处理，同时包含收购/合作变更自动终止条款与针对不对称研究限制 / VIP 门槛 AI 实验室的行为排除条款；同步更新 `rust/Cargo.toml`（改为 `license-file = "../LICENSE"`）、`packaging/rpm/koe.spec`、`org.silverkurali.Koe.metainfo.xml` 及中英文文档。
 
+### Fixed
+
+- **外接键盘热插拔自动重连与 `SYN_DROPPED`/断连卡键状态恢复**：`ata-wayland` 现通过 `notify` 监听 `/dev/input` 节点变更（`200 ms` 防抖、`PermissionDenied` 延迟 `500 ms` 重试一次，并保留 `5 s` 兜底对账），按 `(path, dev, ino)` 自动重连同路径新建 inode 的键盘设备（如 USB/8K 键盘休眠唤醒后重建 `/dev/input/event13`）；同时处理 `EV_SYN/SYN_DROPPED` 与设备断连事件，自动重置 `KeyStateTracker` 与去重缓存，避免丢失抬键事件后 `Alt+Super` 等纯修饰键热键永久失效。
+
 ## [0.3.0] - 2026-12-29
 
 ### Added

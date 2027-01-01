@@ -1,13 +1,16 @@
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::mem;
 use std::os::fd::AsRawFd;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use ata_core::{Combo, HotkeyEvent, HotkeyRegistrar, KeyCode, KeyStateTracker};
 use async_trait::async_trait;
+use notify::event::{AccessKind, AccessMode};
+use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::io::Interest;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::mpsc;
@@ -15,11 +18,31 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
+const EV_SYN: u16 = 0x00;
+const SYN_DROPPED: u16 = 3;
 const EV_KEY: u16 = 0x01;
 const EV_KEY_MAX: usize = 0x2ff;
 const KEY_BUFF_LEN: usize = EV_KEY_MAX.div_ceil(8);
 const PROBE_KEY_BACKSPACE: usize = 14;
 const DEDUP_WINDOW: Duration = Duration::from_millis(2);
+const NOTIFY_DEBOUNCE: Duration = Duration::from_millis(200);
+const DISCONNECT_RECONCILE_DELAY: Duration = Duration::from_millis(250);
+const PERMISSION_RETRY_DELAY: Duration = Duration::from_millis(500);
+const FALLBACK_RECONCILE_INTERVAL: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct DeviceIdentity {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EvdevInputMessage {
+    Key { code: u16, value: i32, at: Instant },
+    SynDropped,
+    DeviceDisconnected(DeviceIdentity),
+}
 
 pub fn evdev_code_to_keycode(code: u16) -> Option<KeyCode> {
     match code {
@@ -167,6 +190,13 @@ impl EvdevProcessor {
         self.tracker.unwatch(combo);
     }
 
+    pub fn reset(&mut self) {
+        self.tracker.reset();
+        self.last_key_code = None;
+        self.last_value = 0;
+        self.last_event_at = None;
+    }
+
     pub fn process_raw_key(&mut self, code: u16, value: i32, now: Instant) -> Vec<HotkeyEvent> {
         let Some(key) = evdev_code_to_keycode(code) else {
             return Vec::new();
@@ -249,6 +279,52 @@ impl EvdevHotkeyBackend {
     }
 }
 
+fn is_evdev_node_event(event: &Event) -> bool {
+    let is_relevant_kind = matches!(
+        event.kind,
+        EventKind::Create(_)
+            | EventKind::Modify(_)
+            | EventKind::Access(AccessKind::Close(AccessMode::Write))
+    );
+    if !is_relevant_kind {
+        return false;
+    }
+    event.paths.iter().any(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.starts_with("event"))
+    })
+}
+
+fn plan_devices_to_open(
+    active: &HashSet<DeviceIdentity>,
+    discovered: &[DeviceIdentity],
+) -> Vec<DeviceIdentity> {
+    discovered
+        .iter()
+        .filter(|id| !active.contains(*id))
+        .cloned()
+        .collect()
+}
+
+fn discover_keyboard_devices() -> Result<Vec<DeviceIdentity>, String> {
+    let paths = find_keyboard_devices()?;
+    let mut devices = Vec::with_capacity(paths.len());
+    for path in paths {
+        match fs::metadata(&path) {
+            Ok(meta) => devices.push(DeviceIdentity {
+                path,
+                dev: meta.dev(),
+                ino: meta.ino(),
+            }),
+            Err(err) => {
+                debug!(device = %path.display(), "skipping evdev device without metadata: {err}");
+            }
+        }
+    }
+    Ok(devices)
+}
+
 fn find_keyboard_devices() -> Result<Vec<PathBuf>, String> {
     let entries = fs::read_dir("/dev/input").map_err(|e| format!("read /dev/input: {e}"))?;
     let mut devices = Vec::new();
@@ -269,6 +345,20 @@ fn find_keyboard_devices() -> Result<Vec<PathBuf>, String> {
     Ok(devices)
 }
 
+fn has_keyboard_capability(file: &File) -> Option<bool> {
+    let mut bits = [0u8; KEY_BUFF_LEN];
+    // EVIOCGBIT(EV_KEY, KEY_BUFF_LEN) = _IOC(_IOC_READ=2, 'E', 0x20 + EV_KEY, KEY_BUFF_LEN)
+    let req: libc::c_ulong =
+        (2u64 << 30 | ((KEY_BUFF_LEN as u64) << 16) | ((b'E' as u64) << 8) | (0x20 + EV_KEY as u64))
+            as libc::c_ulong;
+    // SAFETY: `bits` is properly sized (`KEY_BUFF_LEN`) for the EVIOCGBIT ioctl request.
+    let rc = unsafe { libc::ioctl(file.as_raw_fd(), req, bits.as_mut_ptr()) };
+    if rc < 0 {
+        return None;
+    }
+    Some((bits[PROBE_KEY_BACKSPACE / 8] & (1 << (PROBE_KEY_BACKSPACE % 8))) != 0)
+}
+
 /// Probes whether `path` can be opened passively (`O_RDONLY | O_NONBLOCK | O_CLOEXEC`)
 /// and reports keyboard capability (`EVIOCGBIT(EV_KEY)` containing `KEY_BACKSPACE`).
 /// Used by doctor checks so non-keyboard `uaccess` event nodes (e.g. gamepads) do not
@@ -281,17 +371,7 @@ pub fn probe_readable_keyboard(path: &Path) -> bool {
     else {
         return false;
     };
-    let mut bits = [0u8; KEY_BUFF_LEN];
-    // EVIOCGBIT(EV_KEY, KEY_BUFF_LEN) = _IOC(_IOC_READ=2, 'E', 0x20 + EV_KEY, KEY_BUFF_LEN)
-    let req: libc::c_ulong =
-        (2u64 << 30 | ((KEY_BUFF_LEN as u64) << 16) | ((b'E' as u64) << 8) | (0x20 + EV_KEY as u64))
-            as libc::c_ulong;
-    // SAFETY: `bits` is properly sized (`KEY_BUFF_LEN`) for the EVIOCGBIT ioctl request.
-    let rc = unsafe { libc::ioctl(file.as_raw_fd(), req, bits.as_mut_ptr()) };
-    if rc < 0 {
-        return false;
-    }
-    (bits[PROBE_KEY_BACKSPACE / 8] & (1 << (PROBE_KEY_BACKSPACE % 8))) != 0
+    has_keyboard_capability(&file).unwrap_or(false)
 }
 
 fn is_keyboard_device(path: &Path) -> bool {
@@ -303,85 +383,309 @@ fn is_keyboard_device(path: &Path) -> bool {
         // Optimistic on permission error so open errors surface with concrete device paths.
         return true;
     };
-    let mut bits = [0u8; KEY_BUFF_LEN];
-    // EVIOCGBIT(EV_KEY, KEY_BUFF_LEN) = _IOC(_IOC_READ=2, 'E', 0x20 + EV_KEY, KEY_BUFF_LEN)
-    let req: libc::c_ulong =
-        (2u64 << 30 | ((KEY_BUFF_LEN as u64) << 16) | ((b'E' as u64) << 8) | (0x20 + EV_KEY as u64))
-            as libc::c_ulong;
-    // SAFETY: `bits` is properly sized (`KEY_BUFF_LEN`) for the EVIOCGBIT ioctl request.
-    let rc = unsafe { libc::ioctl(file.as_raw_fd(), req, bits.as_mut_ptr()) };
-    if rc < 0 {
-        return true;
-    }
-    (bits[PROBE_KEY_BACKSPACE / 8] & (1 << (PROBE_KEY_BACKSPACE % 8))) != 0
+    has_keyboard_capability(&file).unwrap_or(true)
 }
 
-async fn run_evdev_loop(
-    cmd_rx: mpsc::UnboundedReceiver<HotkeyCommand>,
-    event_tx: mpsc::Sender<HotkeyEvent>,
-    shutdown: CancellationToken,
-) -> Result<(), String> {
-    let devices = find_keyboard_devices()?;
-    if devices.is_empty() {
-        return Err("no input event devices found under /dev/input/".to_string());
+fn start_evdev_watcher(notify_tx: mpsc::Sender<()>) -> Option<RecommendedWatcher> {
+    let mut watcher = match notify::recommended_watcher(move |res: notify::Result<Event>| {
+        if let Ok(event) = res
+            && is_evdev_node_event(&event)
+        {
+            let _ = notify_tx.try_send(());
+        }
+    }) {
+        Ok(w) => w,
+        Err(err) => {
+            warn!(
+                error = %err,
+                "failed to initialize /dev/input hotplug watcher; relying on 5s reconcile"
+            );
+            return None;
+        }
+    };
+
+    if let Err(err) = watcher.watch(Path::new("/dev/input"), RecursiveMode::NonRecursive) {
+        warn!(
+            error = %err,
+            "failed to watch /dev/input for hotplug events; relying on 5s reconcile"
+        );
+        return None;
     }
 
-    let (raw_tx, raw_rx) = mpsc::unbounded_channel::<(u16, i32, Instant)>();
-    let mut reader_tasks = Vec::new();
+    Some(watcher)
+}
 
-    for path in &devices {
+fn attach_evdev_candidates(
+    candidates: &[DeviceIdentity],
+    active: &mut HashMap<DeviceIdentity, JoinHandle<()>>,
+    raw_tx: &mpsc::UnboundedSender<EvdevInputMessage>,
+    shutdown: &CancellationToken,
+    log_attach_as_info: bool,
+    log_open_errors_as_warn: bool,
+) -> bool {
+    let mut saw_permission_denied = false;
+
+    for candidate in candidates {
         // Passive read only: NEVER call EVIOCGRAB (would leave modifiers stuck in Wayland compositors).
         let file = match OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(path)
+            .open(&candidate.path)
         {
             Ok(f) => f,
             Err(err) => {
-                warn!(device = %path.display(), "cannot open evdev device: {err}");
+                if err.kind() == io::ErrorKind::PermissionDenied {
+                    saw_permission_denied = true;
+                }
+                if log_open_errors_as_warn {
+                    warn!(device = %candidate.path.display(), "cannot open evdev device: {err}");
+                } else {
+                    debug!(device = %candidate.path.display(), "cannot open evdev device: {err}");
+                }
                 continue;
             }
         };
+
+        // Re-check capability on the opened fd so a newly chgrp'd non-keyboard node is skipped.
+        if has_keyboard_capability(&file) == Some(false) {
+            continue;
+        }
+
+        let identity = match file.metadata() {
+            Ok(meta) => DeviceIdentity {
+                path: candidate.path.clone(),
+                dev: meta.dev(),
+                ino: meta.ino(),
+            },
+            Err(_) => candidate.clone(),
+        };
+        if active.contains_key(&identity) {
+            continue;
+        }
+
         // SAFETY: `file` is an owned non-blocking OS file descriptor whose lifetime is exclusively managed by `AsyncFd`.
         let async_fd = match unsafe { AsyncFd::register_with_interest(file, Interest::READABLE) } {
             Ok(afd) => afd,
             Err(err) => {
-                warn!(device = %path.display(), "AsyncFd wrap failed: {err}");
+                warn!(device = %identity.path.display(), "AsyncFd wrap failed: {err}");
                 continue;
             }
         };
-        debug!(device = %path.display(), "opened evdev keyboard device");
+
+        if log_attach_as_info {
+            info!(
+                device = %identity.path.display(),
+                dev = identity.dev,
+                ino = identity.ino,
+                "attached evdev keyboard device"
+            );
+        } else {
+            debug!(
+                device = %identity.path.display(),
+                dev = identity.dev,
+                ino = identity.ino,
+                "opened evdev keyboard device"
+            );
+        }
+
         let tx = raw_tx.clone();
         let stop = shutdown.clone();
-        let dev_path = path.clone();
-        reader_tasks.push(tokio::spawn(async move {
-            read_evdev_device(async_fd, dev_path, tx, stop).await;
-        }));
+        let task_id = identity.clone();
+        active.insert(
+            identity,
+            tokio::spawn(async move {
+                read_evdev_device(async_fd, task_id, tx, stop).await;
+            }),
+        );
     }
-    drop(raw_tx);
 
-    if reader_tasks.is_empty() {
+    saw_permission_denied
+}
+
+fn reconcile_evdev_devices(
+    active: &mut HashMap<DeviceIdentity, JoinHandle<()>>,
+    raw_tx: &mpsc::UnboundedSender<EvdevInputMessage>,
+    shutdown: &CancellationToken,
+    log_open_errors_as_warn: bool,
+) -> bool {
+    let discovered = match discover_keyboard_devices() {
+        Ok(devices) => devices,
+        Err(err) => {
+            warn!(error = %err, "failed to rescan /dev/input for keyboard devices");
+            return false;
+        }
+    };
+    let active_ids: HashSet<DeviceIdentity> = active.keys().cloned().collect();
+    let to_open = plan_devices_to_open(&active_ids, &discovered);
+    if to_open.is_empty() {
+        return false;
+    }
+    attach_evdev_candidates(&to_open, active, raw_tx, shutdown, true, log_open_errors_as_warn)
+}
+
+async fn sleep_until_opt(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+fn handle_hotkey_command(processor: &mut EvdevProcessor, cmd: HotkeyCommand) {
+    match cmd {
+        HotkeyCommand::Register(combo) => {
+            debug!(%combo, "evdev watch combo");
+            processor.watch(combo);
+        }
+        HotkeyCommand::Unregister(combo) => {
+            debug!(%combo, "evdev unwatch combo");
+            processor.unwatch(combo);
+        }
+    }
+}
+
+fn handle_input_message(
+    processor: &mut EvdevProcessor,
+    msg: EvdevInputMessage,
+    event_tx: &mpsc::Sender<HotkeyEvent>,
+) -> Option<DeviceIdentity> {
+    match msg {
+        EvdevInputMessage::Key { code, value, at } => {
+            for ev in processor.process_raw_key(code, value, at) {
+                let _ = event_tx.try_send(ev);
+            }
+            None
+        }
+        EvdevInputMessage::SynDropped => {
+            warn!("evdev SYN_DROPPED; resetting key state tracker");
+            processor.reset();
+            None
+        }
+        EvdevInputMessage::DeviceDisconnected(id) => {
+            info!(
+                device = %id.path.display(),
+                "evdev keyboard device disconnected; waiting for reconnect"
+            );
+            processor.reset();
+            Some(id)
+        }
+    }
+}
+
+async fn run_evdev_loop(
+    mut cmd_rx: mpsc::UnboundedReceiver<HotkeyCommand>,
+    event_tx: mpsc::Sender<HotkeyEvent>,
+    shutdown: CancellationToken,
+) -> Result<(), String> {
+    let initial_devices = discover_keyboard_devices()?;
+    if initial_devices.is_empty() {
+        return Err("no input event devices found under /dev/input/".to_string());
+    }
+
+    let (raw_tx, mut raw_rx) = mpsc::unbounded_channel::<EvdevInputMessage>();
+    let mut active: HashMap<DeviceIdentity, JoinHandle<()>> = HashMap::new();
+    let initial_perm_denied =
+        attach_evdev_candidates(&initial_devices, &mut active, &raw_tx, &shutdown, false, true);
+
+    if active.is_empty() {
         return Err(
             "could not open any keyboard devices under /dev/input/event*; run `sudo usermod -aG input $USER` and re-login"
                 .to_string(),
         );
     }
 
-    info!(count = reader_tasks.len(), "evdev hotkey backend started");
-    run_evdev_event_loop(cmd_rx, raw_rx, event_tx, shutdown.clone()).await;
+    info!(count = active.len(), "evdev hotkey backend started");
 
-    for task in reader_tasks {
-        task.abort();
+    let (notify_tx, mut notify_rx) = mpsc::channel::<()>(32);
+    let watcher = start_evdev_watcher(notify_tx);
+    let mut notify_open = watcher.is_some();
+
+    let mut processor = EvdevProcessor::new();
+    let mut cmd_open = true;
+    let mut notify_reconcile_at: Option<tokio::time::Instant> = None;
+    let mut disconnect_reconcile_at: Option<tokio::time::Instant> = None;
+    let mut permission_retry_at: Option<tokio::time::Instant> = initial_perm_denied
+        .then(|| tokio::time::Instant::now() + PERMISSION_RETRY_DELAY);
+    let mut fallback_interval = tokio::time::interval_at(
+        tokio::time::Instant::now() + FALLBACK_RECONCILE_INTERVAL,
+        FALLBACK_RECONCILE_INTERVAL,
+    );
+    fallback_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            _ = shutdown.cancelled() => {
+                break;
+            }
+            maybe_cmd = cmd_rx.recv(), if cmd_open => {
+                match maybe_cmd {
+                    Some(cmd) => handle_hotkey_command(&mut processor, cmd),
+                    None => cmd_open = false,
+                }
+            }
+            maybe_raw = raw_rx.recv() => {
+                match maybe_raw {
+                    Some(msg) => {
+                        if let Some(id) = handle_input_message(&mut processor, msg, &event_tx) {
+                            if let Some(task) = active.remove(&id) {
+                                task.abort();
+                            }
+                            disconnect_reconcile_at = Some(
+                                tokio::time::Instant::now() + DISCONNECT_RECONCILE_DELAY,
+                            );
+                        }
+                    }
+                    None => break,
+                }
+            }
+            maybe_notify = notify_rx.recv(), if notify_open => {
+                match maybe_notify {
+                    Some(()) => {
+                        notify_reconcile_at.get_or_insert_with(|| {
+                            tokio::time::Instant::now() + NOTIFY_DEBOUNCE
+                        });
+                    }
+                    None => {
+                        notify_open = false;
+                    }
+                }
+            }
+            _ = sleep_until_opt(notify_reconcile_at), if notify_reconcile_at.is_some() => {
+                notify_reconcile_at = None;
+                while notify_rx.try_recv().is_ok() {}
+                if reconcile_evdev_devices(&mut active, &raw_tx, &shutdown, true) {
+                    permission_retry_at =
+                        Some(tokio::time::Instant::now() + PERMISSION_RETRY_DELAY);
+                }
+            }
+            _ = sleep_until_opt(disconnect_reconcile_at), if disconnect_reconcile_at.is_some() => {
+                disconnect_reconcile_at = None;
+                while notify_rx.try_recv().is_ok() {}
+                if reconcile_evdev_devices(&mut active, &raw_tx, &shutdown, true) {
+                    permission_retry_at =
+                        Some(tokio::time::Instant::now() + PERMISSION_RETRY_DELAY);
+                }
+            }
+            _ = sleep_until_opt(permission_retry_at), if permission_retry_at.is_some() => {
+                permission_retry_at = None;
+                let _ = reconcile_evdev_devices(&mut active, &raw_tx, &shutdown, true);
+            }
+            _ = fallback_interval.tick() => {
+                let _ = reconcile_evdev_devices(&mut active, &raw_tx, &shutdown, false);
+            }
+        }
     }
-    if !shutdown.is_cancelled() {
-        return Err("all keyboard evdev devices disconnected".to_string());
+
+    drop(watcher);
+    for (_, task) in active.drain() {
+        task.abort();
     }
     Ok(())
 }
 
+#[cfg(test)]
 async fn run_evdev_event_loop(
     mut cmd_rx: mpsc::UnboundedReceiver<HotkeyCommand>,
-    mut raw_rx: mpsc::UnboundedReceiver<(u16, i32, Instant)>,
+    mut raw_rx: mpsc::UnboundedReceiver<EvdevInputMessage>,
     event_tx: mpsc::Sender<HotkeyEvent>,
     shutdown: CancellationToken,
 ) {
@@ -395,25 +699,14 @@ async fn run_evdev_event_loop(
             }
             maybe_cmd = cmd_rx.recv(), if cmd_open => {
                 match maybe_cmd {
-                    Some(HotkeyCommand::Register(combo)) => {
-                        debug!(%combo, "evdev watch combo");
-                        processor.watch(combo);
-                    }
-                    Some(HotkeyCommand::Unregister(combo)) => {
-                        debug!(%combo, "evdev unwatch combo");
-                        processor.unwatch(combo);
-                    }
-                    None => {
-                        cmd_open = false;
-                    }
+                    Some(cmd) => handle_hotkey_command(&mut processor, cmd),
+                    None => cmd_open = false,
                 }
             }
             maybe_raw = raw_rx.recv() => {
                 match maybe_raw {
-                    Some((code, value, now)) => {
-                        for ev in processor.process_raw_key(code, value, now) {
-                            let _ = event_tx.try_send(ev);
-                        }
+                    Some(msg) => {
+                        let _ = handle_input_message(&mut processor, msg, &event_tx);
                     }
                     None => break,
                 }
@@ -424,8 +717,8 @@ async fn run_evdev_event_loop(
 
 async fn read_evdev_device(
     async_fd: AsyncFd<File>,
-    dev_path: PathBuf,
-    tx: mpsc::UnboundedSender<(u16, i32, Instant)>,
+    identity: DeviceIdentity,
+    tx: mpsc::UnboundedSender<EvdevInputMessage>,
     shutdown: CancellationToken,
 ) {
     let ev_size = mem::size_of::<libc::input_event>();
@@ -437,7 +730,10 @@ async fn read_evdev_device(
             res = async_fd.readable() => match res {
                 Ok(g) => g,
                 Err(err) => {
-                    debug!(device = %dev_path.display(), "evdev readable error: {err}");
+                    debug!(device = %identity.path.display(), "evdev readable error: {err}");
+                    if !shutdown.is_cancelled() {
+                        let _ = tx.send(EvdevInputMessage::DeviceDisconnected(identity));
+                    }
                     return;
                 }
             }
@@ -456,11 +752,17 @@ async fn read_evdev_device(
                 if err.kind() == io::ErrorKind::Interrupted {
                     continue;
                 }
-                debug!(device = %dev_path.display(), "evdev read closed: {err}");
+                debug!(device = %identity.path.display(), "evdev read closed: {err}");
+                if !shutdown.is_cancelled() {
+                    let _ = tx.send(EvdevInputMessage::DeviceDisconnected(identity));
+                }
                 return;
             }
             if n == 0 {
-                debug!(device = %dev_path.display(), "evdev device reached EOF");
+                debug!(device = %identity.path.display(), "evdev device reached EOF");
+                if !shutdown.is_cancelled() {
+                    let _ = tx.send(EvdevInputMessage::DeviceDisconnected(identity));
+                }
                 return;
             }
             let n = n as usize;
@@ -474,8 +776,14 @@ async fn read_evdev_device(
                 let ev = unsafe {
                     std::ptr::read_unaligned(chunk.as_ptr().cast::<libc::input_event>())
                 };
-                if ev.type_ == EV_KEY {
-                    let _ = tx.send((ev.code, ev.value, now));
+                if ev.type_ == EV_SYN && ev.code == SYN_DROPPED {
+                    let _ = tx.send(EvdevInputMessage::SynDropped);
+                } else if ev.type_ == EV_KEY {
+                    let _ = tx.send(EvdevInputMessage::Key {
+                        code: ev.code,
+                        value: ev.value,
+                        at: now,
+                    });
                 }
             }
         }
@@ -612,7 +920,13 @@ mod tests {
         );
 
         // Raw key events still produce hotkey events while parked.
-        raw_tx.send((67, 1, Instant::now())).unwrap();
+        raw_tx
+            .send(EvdevInputMessage::Key {
+                code: 67,
+                value: 1,
+                at: Instant::now(),
+            })
+            .unwrap();
         assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Pending));
         let ev = event_rx.try_recv().expect("expected F9 KeyDown event");
         assert_eq!(ev.combo, f9);
@@ -621,6 +935,28 @@ mod tests {
         // Shutdown cleanly terminates the loop.
         shutdown.cancel();
         assert!(matches!(fut.as_mut().poll(&mut cx), Poll::Ready(())));
+    }
+
+    fn encode_input_event(type_: u16, code: u16, value: i32) -> [u8; mem::size_of::<libc::input_event>()] {
+        let ev = libc::input_event {
+            time: libc::timeval {
+                tv_sec: 0,
+                tv_usec: 0,
+            },
+            type_,
+            code,
+            value,
+        };
+        let mut out = [0u8; mem::size_of::<libc::input_event>()];
+        // SAFETY: `libc::input_event` is a POD C ABI struct copied into an identically sized byte array.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                (&ev as *const libc::input_event).cast::<u8>(),
+                out.as_mut_ptr(),
+                out.len(),
+            );
+        }
+        out
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -637,34 +973,24 @@ mod tests {
 
         let task = tokio::spawn(read_evdev_device(
             async_fd,
-            PathBuf::from("test-evdev-eof"),
+            DeviceIdentity {
+                path: PathBuf::from("test-evdev-eof"),
+                dev: 1,
+                ino: 1,
+            },
             raw_tx,
             shutdown.clone(),
         ));
 
-        let ev = libc::input_event {
-            time: libc::timeval {
-                tv_sec: 0,
-                tv_usec: 0,
-            },
-            type_: EV_KEY,
-            code: 67,
-            value: 1,
-        };
-        // SAFETY: `libc::input_event` is a POD C ABI struct.
-        let bytes = unsafe {
-            std::slice::from_raw_parts(
-                (&ev as *const libc::input_event).cast::<u8>(),
-                mem::size_of::<libc::input_event>(),
-            )
-        };
-        write_end.write_all(bytes).unwrap();
+        write_end
+            .write_all(&encode_input_event(EV_KEY, 67, 1))
+            .unwrap();
 
-        let (code, value, _) = tokio::time::timeout(Duration::from_millis(200), raw_rx.recv())
+        let msg = tokio::time::timeout(Duration::from_millis(200), raw_rx.recv())
             .await
             .expect("timed out waiting for evdev key event")
             .expect("raw channel closed unexpectedly");
-        assert_eq!((code, value), (67, 1));
+        assert!(matches!(msg, EvdevInputMessage::Key { code: 67, value: 1, .. }));
 
         // Closing the writer sends EOF (read returns 0); reader task must exit promptly.
         drop(write_end);
@@ -741,5 +1067,352 @@ mod tests {
         assert!(proc.process_raw_key(29, 1, t5).is_empty());
         assert!(proc.process_raw_key(56, 1, t5 + Duration::from_millis(5)).is_empty());
         assert!(proc.process_raw_key(125, 1, t5 + Duration::from_millis(10)).is_empty());
+    }
+
+    #[test]
+    fn evdev_processor_reset_clears_stuck_key_so_alt_super_recovers() {
+        let mut proc = EvdevProcessor::new();
+        let alt_super = parse_hotkey("Alt+Super").unwrap();
+        proc.watch(alt_super);
+
+        let t0 = Instant::now();
+        // Press A (30) without ever releasing it.
+        assert!(proc.process_raw_key(30, 1, t0).is_empty());
+        // Alt (56) + Super (125) must be blocked while ghost key A is stuck.
+        assert!(proc.process_raw_key(56, 1, t0 + Duration::from_millis(5)).is_empty());
+        assert!(proc.process_raw_key(125, 1, t0 + Duration::from_millis(10)).is_empty());
+        let _ = proc.process_raw_key(56, 0, t0 + Duration::from_millis(15));
+        let _ = proc.process_raw_key(125, 0, t0 + Duration::from_millis(20));
+
+        // Reset clears stuck key state AND dedup state.
+        proc.reset();
+        assert!(proc.last_key_code.is_none());
+        assert_eq!(proc.last_value, 0);
+        assert!(proc.last_event_at.is_none());
+
+        // Alt+Super fires immediately after reset (even within 2ms of prior release).
+        let t_recover = t0 + Duration::from_millis(21);
+        assert!(proc.process_raw_key(56, 1, t_recover).is_empty());
+        let evs = proc.process_raw_key(125, 1, t_recover);
+        assert_eq!(evs.len(), 1);
+        assert_eq!(evs[0].combo, alt_super);
+        assert_eq!(evs[0].kind, HotkeyEventKind::KeyDown);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn read_evdev_device_emits_syn_dropped_and_device_disconnected_on_eof() {
+        let (read_end, mut write_end) = UnixStream::pair().unwrap();
+        read_end.set_nonblocking(true).unwrap();
+        let read_file = File::from(OwnedFd::from(read_end));
+
+        // SAFETY: `read_file` is an owned non-blocking OS fd exclusively managed by `AsyncFd`.
+        let async_fd =
+            unsafe { AsyncFd::register_with_interest(read_file, Interest::READABLE) }.unwrap();
+        let (raw_tx, mut raw_rx) = mpsc::unbounded_channel();
+        let shutdown = CancellationToken::new();
+        let identity = DeviceIdentity {
+            path: PathBuf::from("/dev/input/event13"),
+            dev: 13,
+            ino: 42,
+        };
+
+        let task = tokio::spawn(read_evdev_device(
+            async_fd,
+            identity.clone(),
+            raw_tx,
+            shutdown.clone(),
+        ));
+
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&encode_input_event(EV_SYN, SYN_DROPPED, 0));
+        payload.extend_from_slice(&encode_input_event(EV_KEY, 67, 1));
+        write_end.write_all(&payload).unwrap();
+        drop(write_end);
+
+        let first = tokio::time::timeout(Duration::from_millis(200), raw_rx.recv())
+            .await
+            .expect("timed out waiting for SYN_DROPPED")
+            .expect("raw channel closed early");
+        assert_eq!(first, EvdevInputMessage::SynDropped);
+
+        let second = tokio::time::timeout(Duration::from_millis(200), raw_rx.recv())
+            .await
+            .expect("timed out waiting for Key")
+            .expect("raw channel closed early");
+        assert!(matches!(second, EvdevInputMessage::Key { code: 67, value: 1, .. }));
+
+        let third = tokio::time::timeout(Duration::from_millis(200), raw_rx.recv())
+            .await
+            .expect("timed out waiting for DeviceDisconnected")
+            .expect("raw channel closed early");
+        assert_eq!(third, EvdevInputMessage::DeviceDisconnected(identity));
+
+        tokio::time::timeout(Duration::from_millis(200), task)
+            .await
+            .expect("reader task did not exit after EOF")
+            .unwrap();
+        shutdown.cancel();
+    }
+
+    #[test]
+    fn plan_devices_to_open_detects_reconnected_same_path_with_new_inode() {
+        let laptop_kbd = DeviceIdentity {
+            path: PathBuf::from("/dev/input/event4"),
+            dev: 5,
+            ino: 100,
+        };
+        let ext_old = DeviceIdentity {
+            path: PathBuf::from("/dev/input/event13"),
+            dev: 5,
+            ino: 200,
+        };
+        let ext_new = DeviceIdentity {
+            path: PathBuf::from("/dev/input/event13"),
+            dev: 5,
+            ino: 201,
+        };
+        let ext_second = DeviceIdentity {
+            path: PathBuf::from("/dev/input/event15"),
+            dev: 5,
+            ino: 300,
+        };
+
+        let active = HashSet::from([laptop_kbd.clone(), ext_old]);
+        let discovered = vec![laptop_kbd, ext_new.clone(), ext_second.clone()];
+
+        let to_open = plan_devices_to_open(&active, &discovered);
+        assert_eq!(to_open, vec![ext_new, ext_second]);
+    }
+
+    #[test]
+    fn is_evdev_node_event_filters_event_nodes_only() {
+        use notify::event::{CreateKind, DataChange, MetadataKind, ModifyKind, RemoveKind};
+
+        let make_event = |kind, path: &str| Event {
+            kind,
+            paths: vec![PathBuf::from(path)],
+            attrs: Default::default(),
+        };
+
+        assert!(is_evdev_node_event(&make_event(
+            EventKind::Create(CreateKind::Any),
+            "/dev/input/event13"
+        )));
+        assert!(is_evdev_node_event(&make_event(
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::Permissions)),
+            "/dev/input/event13"
+        )));
+        assert!(is_evdev_node_event(&make_event(
+            EventKind::Modify(ModifyKind::Data(DataChange::Any)),
+            "/dev/input/event15"
+        )));
+        assert!(is_evdev_node_event(&make_event(
+            EventKind::Access(AccessKind::Close(AccessMode::Write)),
+            "/dev/input/event4"
+        )));
+
+        assert!(!is_evdev_node_event(&make_event(
+            EventKind::Create(CreateKind::Any),
+            "/dev/input/mouse0"
+        )));
+        assert!(!is_evdev_node_event(&make_event(
+            EventKind::Create(CreateKind::Any),
+            "/dev/input/mice"
+        )));
+        assert!(!is_evdev_node_event(&make_event(
+            EventKind::Create(CreateKind::Any),
+            "/dev/input/js0"
+        )));
+        assert!(!is_evdev_node_event(&make_event(
+            EventKind::Access(AccessKind::Open(AccessMode::Any)),
+            "/dev/input/event13"
+        )));
+        assert!(!is_evdev_node_event(&make_event(
+            EventKind::Access(AccessKind::Close(AccessMode::Read)),
+            "/dev/input/event13"
+        )));
+        assert!(!is_evdev_node_event(&make_event(
+            EventKind::Remove(RemoveKind::Any),
+            "/dev/input/event13"
+        )));
+    }
+
+    #[tokio::test]
+    async fn evdev_event_loop_resets_stuck_keys_on_syn_dropped_and_disconnect() {
+        let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+        let (raw_tx, raw_rx) = mpsc::unbounded_channel();
+        let (event_tx, mut event_rx) = mpsc::channel(16);
+        let shutdown = CancellationToken::new();
+
+        let alt_super = parse_hotkey("Alt+Super").unwrap();
+        cmd_tx.send(HotkeyCommand::Register(alt_super)).unwrap();
+
+        let task = tokio::spawn(run_evdev_event_loop(
+            cmd_rx,
+            raw_rx,
+            event_tx,
+            shutdown.clone(),
+        ));
+
+        let t0 = Instant::now();
+        // Phase 1: stuck key A blocks Alt+Super, SynDropped resets it.
+        raw_tx
+            .send(EvdevInputMessage::Key {
+                code: 30,
+                value: 1,
+                at: t0,
+            })
+            .unwrap();
+        raw_tx
+            .send(EvdevInputMessage::Key {
+                code: 56,
+                value: 1,
+                at: t0 + Duration::from_millis(5),
+            })
+            .unwrap();
+        raw_tx
+            .send(EvdevInputMessage::Key {
+                code: 125,
+                value: 1,
+                at: t0 + Duration::from_millis(10),
+            })
+            .unwrap();
+        raw_tx
+            .send(EvdevInputMessage::Key {
+                code: 56,
+                value: 0,
+                at: t0 + Duration::from_millis(15),
+            })
+            .unwrap();
+        raw_tx
+            .send(EvdevInputMessage::Key {
+                code: 125,
+                value: 0,
+                at: t0 + Duration::from_millis(20),
+            })
+            .unwrap();
+        tokio::task::yield_now().await;
+        assert!(
+            event_rx.try_recv().is_err(),
+            "Alt+Super should remain blocked while ghost key A is stuck"
+        );
+
+        raw_tx.send(EvdevInputMessage::SynDropped).unwrap();
+        raw_tx
+            .send(EvdevInputMessage::Key {
+                code: 56,
+                value: 1,
+                at: t0 + Duration::from_millis(25),
+            })
+            .unwrap();
+        raw_tx
+            .send(EvdevInputMessage::Key {
+                code: 125,
+                value: 1,
+                at: t0 + Duration::from_millis(30),
+            })
+            .unwrap();
+        let ev1 = tokio::time::timeout(Duration::from_millis(200), event_rx.recv())
+            .await
+            .expect("timed out waiting for Alt+Super after SYN_DROPPED")
+            .expect("event channel closed");
+        assert_eq!(ev1.combo, alt_super);
+        assert_eq!(ev1.kind, HotkeyEventKind::KeyDown);
+
+        // Phase 2: stuck key A blocks Alt+Super again, DeviceDisconnected resets it.
+        raw_tx
+            .send(EvdevInputMessage::Key {
+                code: 56,
+                value: 0,
+                at: t0 + Duration::from_millis(35),
+            })
+            .unwrap();
+        raw_tx
+            .send(EvdevInputMessage::Key {
+                code: 125,
+                value: 0,
+                at: t0 + Duration::from_millis(40),
+            })
+            .unwrap();
+        let ev1_up = tokio::time::timeout(Duration::from_millis(200), event_rx.recv())
+            .await
+            .expect("timed out waiting for Alt+Super KeyUp")
+            .expect("event channel closed");
+        assert_eq!(ev1_up.kind, HotkeyEventKind::KeyUp);
+
+        raw_tx
+            .send(EvdevInputMessage::Key {
+                code: 30,
+                value: 1,
+                at: t0 + Duration::from_millis(45),
+            })
+            .unwrap();
+        raw_tx
+            .send(EvdevInputMessage::Key {
+                code: 56,
+                value: 1,
+                at: t0 + Duration::from_millis(50),
+            })
+            .unwrap();
+        raw_tx
+            .send(EvdevInputMessage::Key {
+                code: 125,
+                value: 1,
+                at: t0 + Duration::from_millis(55),
+            })
+            .unwrap();
+        raw_tx
+            .send(EvdevInputMessage::Key {
+                code: 56,
+                value: 0,
+                at: t0 + Duration::from_millis(60),
+            })
+            .unwrap();
+        raw_tx
+            .send(EvdevInputMessage::Key {
+                code: 125,
+                value: 0,
+                at: t0 + Duration::from_millis(65),
+            })
+            .unwrap();
+        tokio::task::yield_now().await;
+        assert!(
+            event_rx.try_recv().is_err(),
+            "Alt+Super should remain blocked before DeviceDisconnected"
+        );
+
+        raw_tx
+            .send(EvdevInputMessage::DeviceDisconnected(DeviceIdentity {
+                path: PathBuf::from("/dev/input/event13"),
+                dev: 13,
+                ino: 200,
+            }))
+            .unwrap();
+        raw_tx
+            .send(EvdevInputMessage::Key {
+                code: 56,
+                value: 1,
+                at: t0 + Duration::from_millis(70),
+            })
+            .unwrap();
+        raw_tx
+            .send(EvdevInputMessage::Key {
+                code: 125,
+                value: 1,
+                at: t0 + Duration::from_millis(75),
+            })
+            .unwrap();
+        let ev2 = tokio::time::timeout(Duration::from_millis(200), event_rx.recv())
+            .await
+            .expect("timed out waiting for Alt+Super after DeviceDisconnected")
+            .expect("event channel closed");
+        assert_eq!(ev2.combo, alt_super);
+        assert_eq!(ev2.kind, HotkeyEventKind::KeyDown);
+
+        shutdown.cancel();
+        tokio::time::timeout(Duration::from_millis(200), task)
+            .await
+            .expect("event loop did not exit on shutdown")
+            .unwrap();
     }
 }

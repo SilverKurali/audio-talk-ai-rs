@@ -119,6 +119,7 @@ update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 - Bundle clipboardBridge.js in koe@silverkurali.org for Super+V takeover, Wayland clipboard bridge, and paste routing
 - Suppress clipboard capture during voice auto-submit and restore cooldown to avoid polluting clipboard history
 - Add OpenClipboardPage Shell D-Bus method, top bar menu shortcut, and [clipboard] config section
+- Add dynamic /dev/input evdev keyboard hotplug re-attach and SYN_DROPPED/disconnect key-state recovery
 
 * Tue Dec 29 2026 SilverKurali <silverkurali@gmail.com> - 0.3.0-1
 - Add Doubao 2.0 native semantic smoothing (enable_ddc) and dialog_ctx domain prompt + recent transcription memory
