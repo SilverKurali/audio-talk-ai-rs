@@ -7,7 +7,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, error, info, warn};
 
-use crate::config::Config;
+use crate::config::{AsrProviderConfig, Config};
 use crate::hotkey::{
     Combo, HotkeyEvent, HotkeyEventKind, KeyCode, Modifier, parse_hotkey, validate_voice_hotkey,
 };
@@ -34,6 +34,7 @@ const ASR_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct VoiceTimeouts {
     pub send_final: Duration,
     pub wait_final: Duration,
+    pub wait_final_batch: Duration,
     pub close_client: Duration,
     pub error_hold: Duration,
 }
@@ -43,6 +44,7 @@ impl Default for VoiceTimeouts {
         Self {
             send_final: Duration::from_secs(3),
             wait_final: Duration::from_secs(15),
+            wait_final_batch: Duration::from_secs(35),
             close_client: Duration::from_secs(2),
             error_hold: Duration::from_secs(10),
         }
@@ -103,6 +105,7 @@ struct ActiveSession {
     session_gen: u64,
     started_at: Instant,
     provider_name: String,
+    is_streaming: bool,
     auto_submit: bool,
     user_stopped: bool,
     stopping: bool,
@@ -119,6 +122,7 @@ struct DetachedSession {
     session_id: u64,
     started_at: Instant,
     provider_name: String,
+    is_streaming: bool,
     auto_submit: bool,
     user_stopped: bool,
     asr_client: Option<Arc<dyn AsrClient>>,
@@ -549,18 +553,29 @@ impl VoiceCoordinator {
         }
     }
 
+    fn is_provider_streaming(&self, provider_cfg: &AsrProviderConfig) -> bool {
+        if provider_cfg.provider_type == "custom-command" {
+            return provider_cfg.mode.trim() == "pcm_stream";
+        }
+        self.asr_registry
+            .all_meta()
+            .get(&provider_cfg.provider_type)
+            .is_none_or(|meta| meta.is_streaming)
+    }
+
     async fn start_recording(&mut self, internal_tx: &mpsc::UnboundedSender<InternalEvent>) {
         if self.active.is_some() {
             return;
         }
-        let Some(provider_cfg) = self.cfg.resolve_doubao_provider() else {
+        let Some(provider_cfg) = self.cfg.resolve_active_asr_provider() else {
             self.next_session_id += 1;
             let sid = self.next_session_id;
-            self.state.push_log("❌ 未配置豆包流式 ASR".to_string());
-            self.publish_error("未配置豆包流式 ASR".to_string(), sid, internal_tx)
+            self.state.push_log("❌ 未配置语音引擎 (ASR)".to_string());
+            self.publish_error("未配置语音引擎 (ASR)".to_string(), sid, internal_tx)
                 .await;
             return;
         };
+        let is_streaming = self.is_provider_streaming(&provider_cfg);
 
         let device = if self.cfg.voice.device.is_empty() {
             None
@@ -603,6 +618,7 @@ impl VoiceCoordinator {
             session_gen,
             started_at: Instant::now(),
             provider_name: provider_cfg.name.clone(),
+            is_streaming,
             auto_submit: self.auto_submit,
             user_stopped: false,
             stopping: false,
@@ -835,6 +851,7 @@ impl VoiceCoordinator {
             session_id: active.session_id,
             started_at: active.started_at,
             provider_name: active.provider_name,
+            is_streaming: active.is_streaming,
             auto_submit: active.auto_submit,
             user_stopped: active.user_stopped,
             asr_client: active.asr_client,
@@ -892,28 +909,48 @@ impl VoiceCoordinator {
                     bytes = remaining.len(),
                     "finish: sending final audio"
                 );
-                match tokio::time::timeout(
-                    timeouts.send_final,
-                    client.send_audio(&remaining, true),
-                )
-                .await
-                {
-                    Ok(Ok(())) => {}
-                    Ok(Err(err)) => warn!("send final audio failed: {err}"),
-                    Err(_) => warn!("send final audio timed out"),
+                if !ledger.lock().unwrap().is_canceled(session.session_id) {
+                    tokio::select! {
+                        send_res = tokio::time::timeout(
+                            timeouts.send_final,
+                            client.send_audio(&remaining, true),
+                        ) => {
+                            match send_res {
+                                Ok(Ok(())) => {}
+                                Ok(Err(err)) => warn!("send final audio failed: {err}"),
+                                Err(_) => warn!("send final audio timed out"),
+                            }
+                        }
+                        _ = wait_until_canceled(&ledger, &cancel_notify, session.session_id) => {
+                            debug!(session_id = session.session_id, "finish: canceled while sending final audio");
+                        }
+                    }
                 }
 
-                debug!(session_id = session.session_id, "finish: waiting ASR final");
+                let wait_timeout = if session.is_streaming {
+                    timeouts.wait_final
+                } else {
+                    timeouts.wait_final_batch
+                };
+                debug!(
+                    session_id = session.session_id,
+                    is_streaming = session.is_streaming,
+                    wait_timeout_secs = wait_timeout.as_secs(),
+                    "finish: waiting ASR final"
+                );
                 let already_canceled = ledger.lock().unwrap().is_canceled(session.session_id);
                 if !already_canceled {
                     tokio::select! {
-                        wait_res = tokio::time::timeout(timeouts.wait_final, client.wait_final()) => {
+                        wait_res = tokio::time::timeout(wait_timeout, client.wait_final()) => {
                             match wait_res {
                                 Ok(Ok(())) => debug!(session_id = session.session_id, "finish: ASR final received"),
                                 Ok(Err(err)) => debug!(session_id = session.session_id, "finish: ASR ended with {err}"),
                                 Err(_) => {
                                     if !ledger.lock().unwrap().is_canceled(session.session_id) {
-                                        timeout_error = Some("识别超时: 等待 ASR final 超过 15s".to_string());
+                                        timeout_error = Some(format!(
+                                            "识别超时: 等待 ASR final 超过 {}s",
+                                            wait_timeout.as_secs()
+                                        ));
                                     }
                                 }
                             }
@@ -2628,18 +2665,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn non_doubao_only_config_fails_before_starting_recorder() {
+    async fn empty_asr_config_fails_before_starting_recorder() {
         let dir = tempdir().unwrap();
         let mut cfg = Config::default();
         cfg.voice.mode = "toggle".to_string();
         cfg.voice.push_to_talk = "F9".to_string();
-        cfg.asr_providers.push(AsrProviderConfig {
-            name: "legacy-whisper".to_string(),
-            provider_type: "openai-whisper".to_string(),
-            default: true,
-            api_key: "sk-legacy".to_string(),
-            ..Default::default()
-        });
 
         let state = AppState::new(cfg, dir.path().join("stats.json"));
         let registry = Arc::new(MockAsrRegistry::with_clients(Vec::new()));
@@ -2667,10 +2697,11 @@ mod tests {
         .unwrap();
 
         wait_for_state(&state, VoiceState::Error, Duration::from_secs(1)).await;
+        assert_eq!(state.current_status().detail, "未配置语音引擎 (ASR)");
         assert_eq!(
             rec_factory.starts.load(Ordering::SeqCst),
             0,
-            "recorder must not start when no Doubao provider is configured"
+            "recorder must not start when no ASR provider is configured"
         );
         assert_eq!(state.current_partial_text(), "");
 
@@ -2967,6 +2998,445 @@ mod tests {
             calls[1].recent_context,
             vec!["帮我修一下 PipeWire 的配置，谢谢".to_string()]
         );
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    struct MetaAwareAsrRegistry {
+        meta: BTreeMap<String, ProviderMeta>,
+        clients: Mutex<VecDeque<Arc<dyn AsrClient>>>,
+        selected_types: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl AsrRegistry for MetaAwareAsrRegistry {
+        fn provider_types(&self) -> Vec<String> {
+            self.meta.keys().cloned().collect()
+        }
+
+        fn all_meta(&self) -> BTreeMap<String, ProviderMeta> {
+            self.meta.clone()
+        }
+
+        fn create(
+            &self,
+            provider_type: &str,
+            _common: AsrCommon,
+            _cfg: BTreeMap<String, String>,
+        ) -> Result<Arc<dyn AsrClient>, AsrError> {
+            self.selected_types
+                .lock()
+                .unwrap()
+                .push(provider_type.to_string());
+            self.clients
+                .lock()
+                .unwrap()
+                .pop_front()
+                .ok_or_else(|| AsrError::Config("no mock client left".to_string()))
+        }
+    }
+
+    struct DeferredBatchAsrClient {
+        send_last_called: Arc<std::sync::atomic::AtomicBool>,
+        final_delay: Duration,
+        final_text: String,
+        text_store: Arc<Mutex<String>>,
+        final_notify: Arc<Notify>,
+        results_tx: broadcast::Sender<AsrResult>,
+        closed: Arc<std::sync::atomic::AtomicBool>,
+        close_notify: Arc<Notify>,
+    }
+
+    impl DeferredBatchAsrClient {
+        fn new(final_delay: Duration, text: &str) -> Arc<Self> {
+            let (results_tx, _) = broadcast::channel(16);
+            Arc::new(Self {
+                send_last_called: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                final_delay,
+                final_text: text.to_string(),
+                text_store: Arc::new(Mutex::new(String::new())),
+                final_notify: Arc::new(Notify::new()),
+                results_tx,
+                closed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                close_notify: Arc::new(Notify::new()),
+            })
+        }
+    }
+
+    #[async_trait]
+    impl AsrClient for DeferredBatchAsrClient {
+        async fn connect(&self) -> Result<(), AsrError> {
+            Ok(())
+        }
+
+        async fn send_audio(&self, _pcm: &[u8], is_last: bool) -> Result<(), AsrError> {
+            if is_last {
+                self.send_last_called.store(true, Ordering::SeqCst);
+                let text = self.final_text.clone();
+                let delay = self.final_delay;
+                let text_store = self.text_store.clone();
+                let final_notify = self.final_notify.clone();
+                let results_tx = self.results_tx.clone();
+                tokio::spawn(async move {
+                    if !delay.is_zero() {
+                        tokio::time::sleep(delay).await;
+                    }
+                    *text_store.lock().unwrap() = text.clone();
+                    let _ = results_tx.send(AsrResult {
+                        text,
+                        is_final: true,
+                        error: None,
+                    });
+                    final_notify.notify_waiters();
+                });
+            }
+            Ok(())
+        }
+
+        fn results(&self) -> broadcast::Receiver<AsrResult> {
+            self.results_tx.subscribe()
+        }
+
+        async fn wait_final(&self) -> Result<(), AsrError> {
+            assert!(
+                self.send_last_called.load(Ordering::SeqCst),
+                "batch ASR client must receive is_last=true before wait_final completes"
+            );
+            if !self.text_store.lock().unwrap().is_empty() {
+                return Ok(());
+            }
+            self.final_notify.notified().await;
+            Ok(())
+        }
+
+        fn last_text(&self) -> String {
+            self.text_store.lock().unwrap().clone()
+        }
+
+        async fn close(&self) -> Result<(), AsrError> {
+            self.closed.store(true, Ordering::SeqCst);
+            self.close_notify.notify_waiters();
+            Ok(())
+        }
+    }
+
+    fn mimo_and_doubao_config() -> Config {
+        let mut cfg = Config::default();
+        cfg.voice.mode = "toggle".to_string();
+        cfg.voice.push_to_talk = "F9".to_string();
+        cfg.voice.stop_delay_ms = 0;
+        cfg.voice.auto_submit = true;
+        cfg.asr_providers.push(AsrProviderConfig {
+            name: "doubao-backup".to_string(),
+            provider_type: "doubao".to_string(),
+            default: false,
+            app_key: "app".to_string(),
+            access_key: "acc".to_string(),
+            ..Default::default()
+        });
+        cfg.asr_providers.push(AsrProviderConfig {
+            name: "mimo-primary".to_string(),
+            provider_type: "xiaomi-mimo-asr".to_string(),
+            default: true,
+            api_key: "sk-mimo".to_string(),
+            ..Default::default()
+        });
+        cfg
+    }
+
+    fn batch_meta(provider_type: &str) -> BTreeMap<String, ProviderMeta> {
+        let mut meta = BTreeMap::new();
+        meta.insert(
+            provider_type.to_string(),
+            ProviderMeta {
+                display_name: provider_type.to_string(),
+                fields: Vec::new(),
+                is_streaming: false,
+                verification_badge: String::new(),
+            },
+        );
+        meta.insert(
+            "doubao".to_string(),
+            ProviderMeta {
+                display_name: "Doubao".to_string(),
+                fields: Vec::new(),
+                is_streaming: true,
+                verification_badge: String::new(),
+            },
+        );
+        meta
+    }
+
+    #[tokio::test]
+    async fn voice_coordinator_uses_active_non_doubao_provider_batch_flow() {
+        let dir = tempdir().unwrap();
+        let cfg = mimo_and_doubao_config();
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+        let mut tr_rx = state.transcription_rx();
+
+        let client = DeferredBatchAsrClient::new(Duration::from_millis(120), "小米语音识别结果");
+        let selected_types = Arc::new(Mutex::new(Vec::new()));
+        let registry = Arc::new(MetaAwareAsrRegistry {
+            meta: batch_meta("xiaomi-mimo-asr"),
+            clients: Mutex::new(VecDeque::from([client.clone() as Arc<dyn AsrClient>])),
+            selected_types: selected_types.clone(),
+        });
+        let rec_factory = Arc::new(MockRecorderFactory::new(0));
+        let registrar = Arc::new(MockHotkeyRegistrar::default());
+        let output = Arc::new(MockOutputDispatcher::default());
+
+        let (tx, rx) = mpsc::channel(32);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::with_timeouts(
+            state.clone(),
+            registry,
+            rec_factory,
+            registrar,
+            output.clone(),
+            VoiceTimeouts {
+                wait_final: Duration::from_millis(40),
+                wait_final_batch: Duration::from_secs(2),
+                ..VoiceTimeouts::default()
+            },
+        );
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+
+        let f9 = parse_hotkey("F9").unwrap();
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Stopping, Duration::from_secs(1)).await;
+
+        let ev = tokio::time::timeout(Duration::from_secs(2), tr_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev.text, "小米语音识别结果");
+        assert_eq!(ev.provider, "mimo-primary");
+
+        wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(
+            *selected_types.lock().unwrap(),
+            vec!["xiaomi-mimo-asr".to_string()]
+        );
+        assert!(client.send_last_called.load(Ordering::SeqCst));
+        assert_eq!(
+            *output.pasted.lock().unwrap(),
+            vec!["小米语音识别结果".to_string()]
+        );
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn voice_coordinator_cancels_inflight_batch_provider_on_escape() {
+        let dir = tempdir().unwrap();
+        let cfg = mimo_and_doubao_config();
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+        let mut tr_rx = state.transcription_rx();
+
+        let client = DeferredBatchAsrClient::new(Duration::from_millis(200), "不应提交的迟到结果");
+        let selected_types = Arc::new(Mutex::new(Vec::new()));
+        let registry = Arc::new(MetaAwareAsrRegistry {
+            meta: batch_meta("xiaomi-mimo-asr"),
+            clients: Mutex::new(VecDeque::from([client.clone() as Arc<dyn AsrClient>])),
+            selected_types: selected_types.clone(),
+        });
+        let rec_factory = Arc::new(MockRecorderFactory::new(0));
+        let registrar = Arc::new(MockHotkeyRegistrar::default());
+        let output = Arc::new(MockOutputDispatcher::default());
+
+        let (tx, rx) = mpsc::channel(32);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::with_timeouts(
+            state.clone(),
+            registry,
+            rec_factory,
+            registrar.clone(),
+            output.clone(),
+            VoiceTimeouts {
+                wait_final: Duration::from_millis(40),
+                wait_final_batch: Duration::from_secs(5),
+                ..VoiceTimeouts::default()
+            },
+        );
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+
+        let f9 = parse_hotkey("F9").unwrap();
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Stopping, Duration::from_secs(1)).await;
+
+        tx.send(HotkeyEvent {
+            combo: CANCEL_COMBO,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
+        let close_deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        loop {
+            let notified = client.close_notify.notified();
+            if client.closed.load(Ordering::SeqCst) {
+                break;
+            }
+            let rem = close_deadline.saturating_duration_since(tokio::time::Instant::now());
+            assert!(
+                !rem.is_zero(),
+                "client.close() must be called when Escape cancels Stopping"
+            );
+            tokio::time::timeout(rem, notified)
+                .await
+                .expect("client.close() must be called when Escape cancels Stopping");
+        }
+        assert!(client.closed.load(Ordering::SeqCst));
+
+        // Wait past the delayed batch final emission and ensure late text is suppressed.
+        tokio::time::sleep(Duration::from_millis(260)).await;
+        assert_eq!(
+            *selected_types.lock().unwrap(),
+            vec!["xiaomi-mimo-asr".to_string()]
+        );
+        assert!(output.pasted.lock().unwrap().is_empty());
+        assert!(output.copied.lock().unwrap().is_empty());
+        assert!(tr_rx.try_recv().is_err());
+        assert!(registrar.unregistered.lock().unwrap().contains(&CANCEL_COMBO));
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn custom_command_mode_selects_streaming_or_batch_timeout() {
+        let dir = tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.voice.mode = "toggle".to_string();
+        cfg.voice.push_to_talk = "F9".to_string();
+        cfg.voice.stop_delay_ms = 0;
+
+        let mut meta = BTreeMap::new();
+        meta.insert(
+            "custom-command".to_string(),
+            ProviderMeta {
+                display_name: "Custom Command".to_string(),
+                fields: Vec::new(),
+                is_streaming: false,
+                verification_badge: String::new(),
+            },
+        );
+
+        let stream_client = DeferredBatchAsrClient::new(Duration::from_millis(120), "流式超时");
+        let batch_client = DeferredBatchAsrClient::new(Duration::from_millis(120), "批处理成功");
+        let registry = Arc::new(MetaAwareAsrRegistry {
+            meta,
+            clients: Mutex::new(VecDeque::from([
+                stream_client as Arc<dyn AsrClient>,
+                batch_client as Arc<dyn AsrClient>,
+            ])),
+            selected_types: Arc::new(Mutex::new(Vec::new())),
+        });
+
+        cfg.asr_providers.push(AsrProviderConfig {
+            name: "cmd-stream".to_string(),
+            provider_type: "custom-command".to_string(),
+            mode: "pcm_stream".to_string(),
+            default: true,
+            ..Default::default()
+        });
+        let state = AppState::new(cfg.clone(), dir.path().join("stats.json"));
+        let coord = VoiceCoordinator::with_timeouts(
+            state.clone(),
+            registry,
+            Arc::new(MockRecorderFactory::new(0)),
+            Arc::new(MockHotkeyRegistrar::default()),
+            Arc::new(MockOutputDispatcher::default()),
+            VoiceTimeouts {
+                wait_final: Duration::from_millis(40),
+                wait_final_batch: Duration::from_secs(2),
+                ..VoiceTimeouts::default()
+            },
+        );
+        let (tx, rx) = mpsc::channel(32);
+        let shutdown = CancellationToken::new();
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+        let f9 = parse_hotkey("F9").unwrap();
+
+        // pcm_stream uses wait_final (40ms) -> times out against 120ms client.
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Error, Duration::from_secs(1)).await;
+        assert!(state.current_status().detail.contains("识别超时"));
+
+        // Switch to batch mode (wav_file) -> uses wait_final_batch (2s) -> succeeds.
+        cfg.asr_providers[0].mode = "wav_file".to_string();
+        state.publish_config(cfg);
+        let mut tr_rx = state.transcription_rx();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        let ev = tokio::time::timeout(Duration::from_secs(2), tr_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev.text, "批处理成功");
+        wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
 
         shutdown.cancel();
         let _ = handle.await;
