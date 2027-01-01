@@ -52,6 +52,11 @@
           OpenClipboardPage integration, [clipboard] configuration, and voice
           auto-submit anti-pollution suppression.
         </p>
+        <p>
+          Fixes external keyboard hotplug reconnection via /dev/input watching
+          and resets key-tracking state on SYN_DROPPED or device disconnects to
+          prevent stuck modifier hotkeys.
+        </p>
       </description>
     </release>
     <release version="0.3.0" date="2026-12-29">

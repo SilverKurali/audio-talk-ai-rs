@@ -24,6 +24,9 @@ const EV_KEY: u16 = 0x01;
 const EV_KEY_MAX: usize = 0x2ff;
 const KEY_BUFF_LEN: usize = EV_KEY_MAX.div_ceil(8);
 const PROBE_KEY_BACKSPACE: usize = 14;
+const DEVICE_NAME_BUF_LEN: usize = 256;
+// Matches the ephemeral virtual paste device created by `autotype.rs`.
+const IGNORED_VIRTUAL_KEYBOARD_NAME: &str = "koe virtual keyboard";
 const DEDUP_WINDOW: Duration = Duration::from_millis(2);
 const NOTIFY_DEBOUNCE: Duration = Duration::from_millis(200);
 const DISCONNECT_RECONCILE_DELAY: Duration = Duration::from_millis(250);
@@ -345,7 +348,33 @@ fn find_keyboard_devices() -> Result<Vec<PathBuf>, String> {
     Ok(devices)
 }
 
+fn is_ignored_virtual_keyboard_name(name: &str) -> bool {
+    name.trim_matches('\0').trim() == IGNORED_VIRTUAL_KEYBOARD_NAME
+}
+
+fn read_device_name(file: &File) -> Option<String> {
+    let mut buf = [0u8; DEVICE_NAME_BUF_LEN];
+    // EVIOCGNAME(len) = _IOC(_IOC_READ=2, 'E', 0x06, len)
+    let req: libc::c_ulong =
+        ((2u64 << 30) | ((DEVICE_NAME_BUF_LEN as u64) << 16) | ((b'E' as u64) << 8) | 0x06)
+            as libc::c_ulong;
+    // SAFETY: `buf` is properly sized (`DEVICE_NAME_BUF_LEN`) for the EVIOCGNAME ioctl request.
+    let rc = unsafe { libc::ioctl(file.as_raw_fd(), req, buf.as_mut_ptr()) };
+    if rc < 0 {
+        return None;
+    }
+    let len = (rc as usize).min(buf.len());
+    let nul_pos = buf[..len].iter().position(|&b| b == 0).unwrap_or(len);
+    Some(String::from_utf8_lossy(&buf[..nul_pos]).into_owned())
+}
+
 fn has_keyboard_capability(file: &File) -> Option<bool> {
+    if let Some(name) = read_device_name(file)
+        && is_ignored_virtual_keyboard_name(&name)
+    {
+        debug!(name, "skipping Koe virtual uinput keyboard");
+        return Some(false);
+    }
     let mut bits = [0u8; KEY_BUFF_LEN];
     // EVIOCGBIT(EV_KEY, KEY_BUFF_LEN) = _IOC(_IOC_READ=2, 'E', 0x20 + EV_KEY, KEY_BUFF_LEN)
     let req: libc::c_ulong =
@@ -1001,6 +1030,16 @@ mod tests {
             "read_evdev_device failed to exit on n == 0 EOF"
         );
         res.unwrap().unwrap();
+    }
+
+    #[test]
+    fn is_ignored_virtual_keyboard_name_matches_koe_uinput_device_only() {
+        assert!(is_ignored_virtual_keyboard_name("koe virtual keyboard"));
+        assert!(is_ignored_virtual_keyboard_name("koe virtual keyboard\0"));
+        assert!(is_ignored_virtual_keyboard_name("  koe virtual keyboard  "));
+        assert!(!is_ignored_virtual_keyboard_name("AT Translated Set 2 keyboard"));
+        assert!(!is_ignored_virtual_keyboard_name("koe virtual keyboard 2"));
+        assert!(!is_ignored_virtual_keyboard_name(""));
     }
 
     #[test]

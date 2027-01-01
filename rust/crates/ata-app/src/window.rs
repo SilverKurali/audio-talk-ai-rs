@@ -74,10 +74,12 @@ pub(crate) fn clipboard_sync_cmd_on_config_change(
     if prev.enabled == next.enabled && prev.takeover_super_v == next.takeover_super_v {
         return None;
     }
+    let was_active = prev.enabled && prev.takeover_super_v;
+    let is_active = next.enabled && next.takeover_super_v;
     Some(ClipboardBridgeCmd::SyncConfig {
         enabled: next.enabled,
         takeover_super_v: next.takeover_super_v,
-        restore_on_disable: false,
+        restore_on_disable: was_active && !is_active,
     })
 }
 
@@ -396,11 +398,9 @@ fn build_primary_ui(
             );
         });
 
-        let cmd_dismiss = clip_cmd_tx.clone();
         let gen_dismiss = Rc::clone(&popup_toggle_gen);
         let on_dismiss: Rc<dyn Fn()> = Rc::new(move || {
             gen_dismiss.set(gen_dismiss.get().wrapping_add(1));
-            let _ = cmd_dismiss.send(ClipboardBridgeCmd::DismissToPrevious);
         });
 
         ClipboardPopupWindow::new(
@@ -729,25 +729,53 @@ fn build_primary_ui(
                             } else {
                                 let my_gen = toggle_gen.get().wrapping_add(1);
                                 toggle_gen.set(my_gen);
-                                let _ = clip_cmd_tx_loop.send(ClipboardBridgeCmd::PositionPopup {
-                                    x: target_x,
-                                    y: target_y,
-                                });
+                                let (pos_tx, pos_rx) = tokio::sync::oneshot::channel();
+                                let pos_sent = clip_cmd_tx_loop
+                                    .send(ClipboardBridgeCmd::PositionPopup {
+                                        x: target_x,
+                                        y: target_y,
+                                        reply: pos_tx,
+                                    })
+                                    .is_ok();
                                 let store = Arc::clone(&clipboard_store);
                                 let (tx, rx) = async_channel::bounded(1);
                                 tokio_handle.spawn_blocking(move || {
                                     let res = store.list_grouped().map_err(|err| err.to_string());
                                     let _ = tx.send_blocking(res);
                                 });
+                                let (pos_done_tx, pos_done_rx) = async_channel::bounded(1);
+                                if pos_sent {
+                                    tokio_handle.spawn(async move {
+                                        let res = match tokio::time::timeout(
+                                            std::time::Duration::from_millis(1600),
+                                            pos_rx,
+                                        )
+                                        .await
+                                        {
+                                            Ok(Ok(inner)) => inner,
+                                            Ok(Err(_)) => Err("clipboard bridge closed".to_string()),
+                                            Err(_) => Err("PositionPopup timed out".to_string()),
+                                        };
+                                        let _ = pos_done_tx.send(res).await;
+                                    });
+                                } else {
+                                    let _ = pos_done_tx
+                                        .try_send(Err("clipboard bridge closed".to_string()));
+                                }
                                 let popup_show = Rc::clone(&popup_ref);
                                 let gen_check = Rc::clone(&toggle_gen);
                                 let toasts_show = toasts.clone();
                                 glib::MainContext::default().spawn_local(async move {
-                                    match rx.recv().await {
+                                    let grouped_res = rx.recv().await;
+                                    let pos_res = pos_done_rx.recv().await;
+                                    if gen_check.get() != my_gen {
+                                        return;
+                                    }
+                                    if let Ok(Err(err)) = pos_res {
+                                        debug!(%err, target_x, target_y, "PositionPopup failed before showing popup");
+                                    }
+                                    match grouped_res {
                                         Ok(Ok(grouped)) => {
-                                            if gen_check.get() != my_gen {
-                                                return;
-                                            }
                                             popup_show.set_items(&grouped);
                                             popup_show.show_popup();
                                         }
@@ -1202,34 +1230,60 @@ mod tests {
     #[test]
     fn clipboard_config_diff_emits_sync_only_when_bridge_fields_change() {
         let base = ClipboardConfig::default();
-        assert_eq!(clipboard_sync_cmd_on_config_change(&base, &base), None);
+        assert!(clipboard_sync_cmd_on_config_change(&base, &base).is_none());
 
         // Changing auto_paste or max_items does not require a D-Bus SetConfig call.
         let mut non_bridge = base.clone();
         non_bridge.auto_paste = !base.auto_paste;
         non_bridge.max_items = 120;
-        assert_eq!(clipboard_sync_cmd_on_config_change(&base, &non_bridge), None);
+        assert!(clipboard_sync_cmd_on_config_change(&base, &non_bridge).is_none());
 
+        // Disabling clipboard while Super+V takeover was active must restore system <Super>v.
         let mut disabled = base.clone();
         disabled.enabled = false;
-        assert_eq!(
+        assert!(matches!(
             clipboard_sync_cmd_on_config_change(&base, &disabled),
             Some(ClipboardBridgeCmd::SyncConfig {
                 enabled: false,
                 takeover_super_v: true,
-                restore_on_disable: false,
+                restore_on_disable: true,
             })
-        );
+        ));
 
+        // Disabling takeover while enabled must also restore system <Super>v.
         let mut no_takeover = base.clone();
         no_takeover.takeover_super_v = false;
-        assert_eq!(
+        assert!(matches!(
             clipboard_sync_cmd_on_config_change(&base, &no_takeover),
             Some(ClipboardBridgeCmd::SyncConfig {
                 enabled: true,
                 takeover_super_v: false,
+                restore_on_disable: true,
+            })
+        ));
+
+        // Transitioning when takeover was NOT previously active must NOT set restore_on_disable.
+        let mut inactive = base.clone();
+        inactive.enabled = false;
+        let mut inactive_no_takeover = inactive.clone();
+        inactive_no_takeover.takeover_super_v = false;
+        assert!(matches!(
+            clipboard_sync_cmd_on_config_change(&inactive, &inactive_no_takeover),
+            Some(ClipboardBridgeCmd::SyncConfig {
+                enabled: false,
+                takeover_super_v: false,
                 restore_on_disable: false,
             })
-        );
+        ));
+
+        // Re-enabling from inactive must NOT set restore_on_disable.
+        assert!(matches!(
+            clipboard_sync_cmd_on_config_change(&inactive, &base),
+            Some(ClipboardBridgeCmd::SyncConfig {
+                enabled: true,
+                takeover_super_v: true,
+                restore_on_disable: false,
+            })
+        ));
     }
 }

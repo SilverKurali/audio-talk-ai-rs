@@ -10,7 +10,7 @@ use koe_copylite_core::{
 };
 #[cfg(test)]
 use koe_copylite_core::PopupCoords;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
@@ -114,7 +114,7 @@ pub enum ClipboardBridgeEvent {
     SuperVStatus { grabbed: bool, taken_over: bool },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum ClipboardBridgeCmd {
     SyncConfig {
         enabled: bool,
@@ -126,9 +126,11 @@ pub enum ClipboardBridgeCmd {
     PositionPopup {
         x: i32,
         y: i32,
+        reply: oneshot::Sender<Result<(), String>>,
     },
     CopyItem {
         id: i64,
+        reply: oneshot::Sender<Result<(), String>>,
     },
     ActivateItem {
         id: i64,
@@ -262,7 +264,19 @@ async fn run_bridge_loop(
             Ok(conn) => conn,
             Err(err) => {
                 warn!(error = %err, "failed to connect to session D-Bus for clipboard bridge; retrying");
-                if wait_or_handle_offline(&mut cmd_rx, &mut state, &event_tx, &shutdown, RECONNECT_BACKOFF).await {
+                if wait_or_handle_offline(
+                    &mut cmd_rx,
+                    &mut state,
+                    &store,
+                    &suppressor,
+                    &event_tx,
+                    &capture_gen,
+                    &mut active_capture_cancel,
+                    &shutdown,
+                    RECONNECT_BACKOFF,
+                )
+                .await
+                {
                     return;
                 }
                 continue;
@@ -273,7 +287,19 @@ async fn run_bridge_loop(
             Ok(proxy) => proxy,
             Err(err) => {
                 warn!(error = %err, "failed to build DBusProxy for clipboard bridge; retrying");
-                if wait_or_handle_offline(&mut cmd_rx, &mut state, &event_tx, &shutdown, RECONNECT_BACKOFF).await {
+                if wait_or_handle_offline(
+                    &mut cmd_rx,
+                    &mut state,
+                    &store,
+                    &suppressor,
+                    &event_tx,
+                    &capture_gen,
+                    &mut active_capture_cancel,
+                    &shutdown,
+                    RECONNECT_BACKOFF,
+                )
+                .await
+                {
                     return;
                 }
                 continue;
@@ -286,7 +312,19 @@ async fn run_bridge_loop(
             Ok(stream) => stream,
             Err(err) => {
                 warn!(error = %err, "failed to subscribe to NameOwnerChanged for clipboard bridge; retrying");
-                if wait_or_handle_offline(&mut cmd_rx, &mut state, &event_tx, &shutdown, RECONNECT_BACKOFF).await {
+                if wait_or_handle_offline(
+                    &mut cmd_rx,
+                    &mut state,
+                    &store,
+                    &suppressor,
+                    &event_tx,
+                    &capture_gen,
+                    &mut active_capture_cancel,
+                    &shutdown,
+                    RECONNECT_BACKOFF,
+                )
+                .await
+                {
                     return;
                 }
                 continue;
@@ -412,13 +450,7 @@ async fn run_bridge_loop(
                 tog = next_optional_signal(&mut toggle_stream) => {
                     match tog {
                         Some(msg) => {
-                            handle_toggle_requested(
-                                proxy.as_ref(),
-                                &msg,
-                                state.enabled,
-                                &event_tx,
-                            )
-                            .await;
+                            handle_toggle_requested(&msg, state.enabled, &event_tx);
                         }
                         None => {
                             toggle_stream = None;
@@ -479,10 +511,15 @@ async fn attach_and_sync_proxy(
     true
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn wait_or_handle_offline(
     cmd_rx: &mut mpsc::UnboundedReceiver<ClipboardBridgeCmd>,
     state: &mut BridgeRuntimeState,
+    store: &Arc<ClipboardStore>,
+    suppressor: &Arc<ClipboardSuppressor>,
     event_tx: &mpsc::UnboundedSender<ClipboardBridgeEvent>,
+    capture_gen: &Arc<AtomicU64>,
+    active_capture_cancel: &mut Option<CancellationToken>,
     shutdown: &CancellationToken,
     delay: Duration,
 ) -> bool {
@@ -516,9 +553,22 @@ async fn wait_or_handle_offline(
                             taken_over: false,
                         });
                     }
-                    Some(ClipboardBridgeCmd::PositionPopup { .. })
-                    | Some(ClipboardBridgeCmd::CopyItem { .. })
-                    | Some(ClipboardBridgeCmd::ActivateItem { .. })
+                    Some(ClipboardBridgeCmd::PositionPopup { reply, .. }) => {
+                        let _ = reply.send(Err("clipboard bridge unavailable while session D-Bus reconnects".to_string()));
+                    }
+                    Some(ClipboardBridgeCmd::CopyItem { id, reply }) => {
+                        handle_copy_item(
+                            id,
+                            reply,
+                            None,
+                            store,
+                            suppressor,
+                            capture_gen,
+                            active_capture_cancel,
+                        )
+                        .await;
+                    }
+                    Some(ClipboardBridgeCmd::ActivateItem { .. })
                     | Some(ClipboardBridgeCmd::DismissToPrevious) => {
                         debug!("clipboard bridge unavailable while session D-Bus reconnects");
                     }
@@ -587,33 +637,28 @@ async fn handle_command(
         ClipboardBridgeCmd::QuerySuperVStatus => {
             emit_super_v_status(proxy, event_tx).await;
         }
-        ClipboardBridgeCmd::PositionPopup { x, y } => {
-            if let Some(proxy) = proxy
-                && let Err(err) =
-                    call_with_timeout::<_, ()>(proxy, "PositionPopup", &(x, y)).await
-            {
-                debug!(error = %err, x, y, "clipboard bridge PositionPopup failed");
-            }
+        ClipboardBridgeCmd::PositionPopup { x, y, reply } => {
+            let res = match proxy {
+                Some(proxy) => call_with_timeout::<_, ()>(proxy, "PositionPopup", &(x, y))
+                    .await
+                    .inspect_err(|err| {
+                        debug!(error = %err, x, y, "clipboard bridge PositionPopup failed");
+                    }),
+                None => Err("clipboard bridge unavailable".to_string()),
+            };
+            let _ = reply.send(res);
         }
-        ClipboardBridgeCmd::CopyItem { id } => {
-            invalidate_captures(capture_gen, active_capture_cancel);
-            let Some(proxy) = proxy else {
-                warn!(id, "clipboard bridge unavailable; cannot copy item");
-                return;
-            };
-            let Some(payload) = load_raw_payload(store, id).await else {
-                return;
-            };
-            let _guard = suppressor.begin_suppression(DEFAULT_SUPPRESSION_COOLDOWN);
-            if let Err(err) = call_with_timeout::<_, ()>(
+        ClipboardBridgeCmd::CopyItem { id, reply } => {
+            handle_copy_item(
+                id,
+                reply,
                 proxy,
-                "SetClipboard",
-                &(payload.mime_type, payload.bytes),
+                store,
+                suppressor,
+                capture_gen,
+                active_capture_cancel,
             )
-            .await
-            {
-                warn!(id, error = %err, "clipboard bridge SetClipboard failed");
-            }
+            .await;
         }
         ClipboardBridgeCmd::ActivateItem { id, auto_paste } => {
             invalidate_captures(capture_gen, active_capture_cancel);
@@ -695,24 +740,93 @@ async fn emit_super_v_status(
     });
 }
 
+fn is_text_mime(mime: &str) -> bool {
+    mime.to_ascii_lowercase().starts_with("text/")
+}
+
+async fn copy_payload_with<SetFut, FbFut>(
+    has_proxy: bool,
+    payload: koe_copylite_core::RawClipboardPayload,
+    suppressor: &ClipboardSuppressor,
+    set_remote: impl FnOnce(String, Vec<u8>) -> SetFut,
+    fallback_write_text: impl FnOnce(String) -> FbFut,
+) -> Result<(), String>
+where
+    SetFut: std::future::Future<Output = Result<(), String>>,
+    FbFut: std::future::Future<Output = Result<(), String>>,
+{
+    let _guard = suppressor.begin_suppression(DEFAULT_SUPPRESSION_COOLDOWN);
+    if has_proxy {
+        return set_remote(payload.mime_type, payload.bytes).await;
+    }
+    if is_text_mime(&payload.mime_type) {
+        let text = std::str::from_utf8(&payload.bytes)
+            .map_err(|err| format!("剪贴板文本编码无效：{err}"))?;
+        return fallback_write_text(text.to_string()).await;
+    }
+    Err("GNOME 扩展剪贴板桥接未连接，无法复制图片".to_string())
+}
+
+async fn handle_copy_item(
+    id: i64,
+    reply: oneshot::Sender<Result<(), String>>,
+    proxy: Option<&zbus::Proxy<'static>>,
+    store: &Arc<ClipboardStore>,
+    suppressor: &Arc<ClipboardSuppressor>,
+    capture_gen: &Arc<AtomicU64>,
+    active_capture_cancel: &mut Option<CancellationToken>,
+) {
+    invalidate_captures(capture_gen, active_capture_cancel);
+    let payload = match load_raw_payload_result(store, id).await {
+        Ok(payload) => payload,
+        Err(err) => {
+            let _ = reply.send(Err(err));
+            return;
+        }
+    };
+    let res = copy_payload_with(
+        proxy.is_some(),
+        payload,
+        suppressor,
+        |mime_type, bytes| async move {
+            let active = proxy.expect("checked proxy.is_some()");
+            call_with_timeout::<_, ()>(active, "SetClipboard", &(mime_type, bytes))
+                .await
+                .inspect_err(|err| {
+                    warn!(id, error = %err, "clipboard bridge SetClipboard failed");
+                })
+        },
+        |text| async move { ata_wayland::clipboard_write(&text).await },
+    )
+    .await;
+    let _ = reply.send(res);
+}
+
 async fn load_raw_payload(
     store: &Arc<ClipboardStore>,
     id: i64,
 ) -> Option<koe_copylite_core::RawClipboardPayload> {
+    load_raw_payload_result(store, id).await.ok()
+}
+
+async fn load_raw_payload_result(
+    store: &Arc<ClipboardStore>,
+    id: i64,
+) -> Result<koe_copylite_core::RawClipboardPayload, String> {
     let store = Arc::clone(store);
     match tokio::task::spawn_blocking(move || store.get_raw_payload(id)).await {
-        Ok(Ok(Some(payload))) => Some(payload),
+        Ok(Ok(Some(payload))) => Ok(payload),
         Ok(Ok(None)) => {
             debug!(id, "clipboard item no longer exists");
-            None
+            Err("剪贴板条目已不存在".to_string())
         }
         Ok(Err(err)) => {
             warn!(id, error = %err, "failed to read clipboard item payload");
-            None
+            Err(format!("读取剪贴板条目失败：{err}"))
         }
         Err(err) => {
             warn!(id, error = %err, "clipboard payload read task panicked");
-            None
+            Err(format!("读取剪贴板条目任务异常：{err}"))
         }
     }
 }
@@ -895,8 +1009,7 @@ fn spawn_clipboard_capture(
     });
 }
 
-async fn handle_toggle_requested(
-    proxy: Option<&zbus::Proxy<'_>>,
+fn handle_toggle_requested(
     msg: &zbus::Message,
     enabled: bool,
     event_tx: &mpsc::UnboundedSender<ClipboardBridgeEvent>,
@@ -937,13 +1050,6 @@ async fn handle_toggle_requested(
         wa_w,
         wa_h,
     }));
-
-    if let Some(active) = proxy
-        && let Err(err) =
-            call_with_timeout::<_, ()>(active, "PositionPopup", &(coords.x, coords.y)).await
-    {
-        debug!(error = %err, x = coords.x, y = coords.y, "PositionPopup failed on ToggleRequested");
-    }
 
     let _ = event_tx.send(ClipboardBridgeEvent::TogglePopup {
         target_x: coords.x,
@@ -1239,5 +1345,170 @@ mod tests {
             ..focused
         };
         assert_eq!(placement_from_toggle(unfocused).focused_window, None);
+    }
+
+    #[test]
+    fn handle_toggle_requested_emits_coords_without_proxy_when_enabled() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let msg = zbus::Message::signal(
+            KOE_CLIPBOARD_BRIDGE_OBJECT_PATH,
+            KOE_CLIPBOARD_BRIDGE_INTERFACE,
+            "ToggleRequested",
+        )
+        .unwrap()
+        .build(&(100i32, 80i32, 800i32, 600i32, true, 420i32, 300i32, 0i32, 32i32, 1920i32, 1048i32))
+        .unwrap();
+
+        handle_toggle_requested(&msg, false, &tx);
+        assert!(rx.try_recv().is_err(), "disabled bridge must ignore ToggleRequested");
+
+        handle_toggle_requested(&msg, true, &tx);
+        let expected = popup_coords_from_toggle(ToggleSnapshot {
+            focused_x: 100,
+            focused_y: 80,
+            focused_w: 800,
+            focused_h: 600,
+            has_focused: true,
+            ptr_x: 420,
+            ptr_y: 300,
+            wa_x: 0,
+            wa_y: 32,
+            wa_w: 1920,
+            wa_h: 1048,
+        });
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            ClipboardBridgeEvent::TogglePopup {
+                target_x: expected.x,
+                target_y: expected.y,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn copy_payload_with_handles_proxy_text_fallback_and_errors() {
+        let suppressor = ClipboardSuppressor::new();
+        let text_payload = || koe_copylite_core::RawClipboardPayload {
+            mime_type: "text/plain;charset=utf-8".to_string(),
+            bytes: b"copied text".to_vec(),
+        };
+        let img_payload = || koe_copylite_core::RawClipboardPayload {
+            mime_type: "image/png".to_string(),
+            bytes: vec![137, 80, 78, 71],
+        };
+
+        // Proxy present & succeeds -> Ok(()) without calling fallback.
+        let mut fallback_called = false;
+        let res = copy_payload_with(
+            true,
+            text_payload(),
+            &suppressor,
+            |mime, bytes| async move {
+                assert_eq!(mime, "text/plain;charset=utf-8");
+                assert_eq!(bytes, b"copied text");
+                Ok(())
+            },
+            |_| async {
+                fallback_called = true;
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(res, Ok(()));
+        assert!(!fallback_called);
+        assert!(suppressor.is_suppressed());
+
+        // Proxy present & fails -> propagates Err without false Ok.
+        let res = copy_payload_with(
+            true,
+            text_payload(),
+            &suppressor,
+            |_, _| async { Err("SetClipboard timed out".to_string()) },
+            |_| async { Ok(()) },
+        )
+        .await;
+        assert_eq!(res, Err("SetClipboard timed out".to_string()));
+
+        // Proxy offline + UTF-8 text -> falls back cleanly while holding suppression.
+        let suppressor_fb = ClipboardSuppressor::new();
+        let mut observed_text = None;
+        let mut suppressed_during_fb = false;
+        let res = copy_payload_with(
+            false,
+            text_payload(),
+            &suppressor_fb,
+            |_, _| async { panic!("remote must not be called when offline") },
+            |text| {
+                observed_text = Some(text);
+                suppressed_during_fb = suppressor_fb.is_suppressed();
+                async { Ok(()) }
+            },
+        )
+        .await;
+        assert_eq!(res, Ok(()));
+        assert_eq!(observed_text.as_deref(), Some("copied text"));
+        assert!(suppressed_during_fb);
+
+        // Proxy offline + fallback failure -> propagates Err.
+        let res = copy_payload_with(
+            false,
+            text_payload(),
+            &suppressor_fb,
+            |_, _| async { Ok(()) },
+            |_| async { Err("wl-copy missing".to_string()) },
+        )
+        .await;
+        assert_eq!(res, Err("wl-copy missing".to_string()));
+
+        // Proxy offline + image -> returns Err instead of false Ok.
+        let res = copy_payload_with(
+            false,
+            img_payload(),
+            &suppressor_fb,
+            |_, _| async { Ok(()) },
+            |_| async { Ok(()) },
+        )
+        .await;
+        assert!(res.is_err());
+
+        // Proxy offline + invalid UTF-8 text -> returns Err.
+        let bad_utf8 = koe_copylite_core::RawClipboardPayload {
+            mime_type: "text/plain".to_string(),
+            bytes: vec![0xff, 0xfe],
+        };
+        let res = copy_payload_with(
+            false,
+            bad_utf8,
+            &suppressor_fb,
+            |_, _| async { Ok(()) },
+            |_| async { Ok(()) },
+        )
+        .await;
+        assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn handle_copy_item_replies_error_when_item_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(ClipboardStore::open(&dir.path().join("clip"), 10).unwrap());
+        let suppressor = Arc::new(ClipboardSuppressor::new());
+        let capture_gen = Arc::new(AtomicU64::new(0));
+        let mut cancel = None;
+        let (reply_tx, reply_rx) = oneshot::channel();
+
+        handle_copy_item(
+            999,
+            reply_tx,
+            None,
+            &store,
+            &suppressor,
+            &capture_gen,
+            &mut cancel,
+        )
+        .await;
+
+        let reply = reply_rx.await.unwrap();
+        assert!(reply.is_err());
+        assert_eq!(capture_gen.load(Ordering::Acquire), 1);
     }
 }

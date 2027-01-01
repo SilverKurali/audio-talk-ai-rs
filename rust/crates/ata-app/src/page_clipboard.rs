@@ -47,6 +47,13 @@ pub fn super_v_action_label(takeover_super_v: bool) -> &'static str {
     }
 }
 
+pub fn format_copy_result_toast(res: &Result<(), String>) -> String {
+    match res {
+        Ok(()) => "已复制到剪贴板".to_string(),
+        Err(err) => format!("复制失败：{err}"),
+    }
+}
+
 pub(crate) enum ClipboardItemOp {
     TogglePin(i64),
     Delete(i64),
@@ -181,9 +188,41 @@ impl ClipboardPage {
         let history_callbacks = {
             let cmd_tx = bridge_cmd_tx.clone();
             let toasts_activate = toast_overlay.clone();
+            let handle_activate = tokio_handle.clone();
             let on_activate: Rc<dyn Fn(i64)> = Rc::new(move |id| {
-                let _ = cmd_tx.send(ClipboardBridgeCmd::CopyItem { id });
-                toasts_activate.add_toast(adw::Toast::new("已复制到剪贴板"));
+                let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+                if cmd_tx
+                    .send(ClipboardBridgeCmd::CopyItem {
+                        id,
+                        reply: reply_tx,
+                    })
+                    .is_err()
+                {
+                    toasts_activate.add_toast(adw::Toast::new(&format_copy_result_toast(&Err(
+                        "剪贴板服务未运行".to_string(),
+                    ))));
+                    return;
+                }
+                let (done_tx, done_rx) = async_channel::bounded(1);
+                handle_activate.spawn(async move {
+                    let res =
+                        match tokio::time::timeout(std::time::Duration::from_secs(3), reply_rx)
+                            .await
+                        {
+                            Ok(Ok(inner)) => inner,
+                            Ok(Err(_)) => Err("剪贴板服务已关闭".to_string()),
+                            Err(_) => Err("写入剪贴板超时".to_string()),
+                        };
+                    let _ = done_tx.send(res).await;
+                });
+                let toasts_done = toasts_activate.clone();
+                glib::MainContext::default().spawn_local(async move {
+                    let msg = match done_rx.recv().await {
+                        Ok(res) => format_copy_result_toast(&res),
+                        Err(_) => format_copy_result_toast(&Err("剪贴板服务未响应".to_string())),
+                    };
+                    toasts_done.add_toast(adw::Toast::new(&msg));
+                });
             });
 
             let store_pin = Arc::clone(&clipboard_store);
@@ -384,14 +423,16 @@ impl ClipboardPage {
     }
 
     fn refresh_super_v_row(&self) {
+        let enabled = self.enabled.get();
         let subtitle = format_super_v_status(
-            self.enabled.get(),
+            enabled,
             self.takeover_super_v.get(),
             self.super_v_status.get(),
         );
         self.super_v_row.set_subtitle(subtitle);
         self.super_v_toggle_btn
             .set_label(super_v_action_label(self.takeover_super_v.get()));
+        self.super_v_toggle_btn.set_sensitive(enabled);
     }
 
     fn persist_clipboard_change<F>(self: &Rc<Self>, mutate: F, resync_bridge_on_error: bool)
@@ -515,6 +556,15 @@ mod tests {
     fn super_v_action_label_toggles_with_takeover_flag() {
         assert_eq!(super_v_action_label(true), "恢复通知栏默认");
         assert_eq!(super_v_action_label(false), "接管 Super + V");
+    }
+
+    #[test]
+    fn copy_result_toast_reports_success_and_error_explicitly() {
+        assert_eq!(format_copy_result_toast(&Ok(())), "已复制到剪贴板");
+        assert_eq!(
+            format_copy_result_toast(&Err("wl-copy missing".to_string())),
+            "复制失败：wl-copy missing"
+        );
     }
 
     #[test]
