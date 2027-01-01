@@ -578,6 +578,13 @@ impl AsrProviderConfig {
         }
     }
 
+    /// Sets a provider configuration field by key.
+    ///
+    /// For `"auth_prefix"`, an empty string clears `self.auth_prefix` to `None`
+    /// (preserving lossless `get("auth_prefix") -> set("auth_prefix", "")` round-trips
+    /// for adapters that default to `"Bearer "`). To explicitly override the prefix to
+    /// an empty string (raw key with no prefix), assign `self.auth_prefix = Some(String::new())`
+    /// directly; `to_cfg_map()` preserves `Some("")` verbatim.
     pub fn set(&mut self, key: &str, value: String) {
         match key {
             "app_key" => self.app_key = value,
@@ -602,7 +609,9 @@ impl AsrProviderConfig {
                 };
             }
             "auth_header" => self.auth_header = value,
-            "auth_prefix" => self.auth_prefix = Some(value),
+            "auth_prefix" => {
+                self.auth_prefix = if value.is_empty() { None } else { Some(value) };
+            }
             "allow_empty_key" => {
                 self.allow_empty_key = matches!(
                     value.trim().to_ascii_lowercase().as_str(),
@@ -1749,5 +1758,46 @@ custom_extra = "extra-secret-123"
         assert_eq!(cfg.asr_providers[0].get("allow_empty_key"), "");
         let map2 = cfg.asr_providers[0].to_cfg_map();
         assert!(!map2.contains_key("allow_empty_key"));
+    }
+
+    #[test]
+    fn auth_prefix_get_set_roundtrip_preserves_none_and_direct_empty_override() {
+        let mut p = AsrProviderConfig {
+            name: "test".to_string(),
+            provider_type: "moss".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(p.auth_prefix, None);
+
+        // Default get("") -> set("") round-trip keeps None and omits auth_prefix from TOML/cfg map.
+        let initial = p.get("auth_prefix");
+        assert_eq!(initial, "");
+        p.set("auth_prefix", initial);
+        assert_eq!(p.auth_prefix, None);
+        assert!(!p.to_cfg_map().contains_key("auth_prefix"));
+        assert!(!toml::to_string_pretty(&p).unwrap().contains("auth_prefix"));
+
+        // Non-empty set stores Some(...).
+        p.set("auth_prefix", "Token ".to_string());
+        assert_eq!(p.auth_prefix.as_deref(), Some("Token "));
+        assert_eq!(p.get("auth_prefix"), "Token ");
+        assert_eq!(
+            p.to_cfg_map().get("auth_prefix").map(String::as_str),
+            Some("Token ")
+        );
+
+        // Empty set clears back to None.
+        p.set("auth_prefix", String::new());
+        assert_eq!(p.auth_prefix, None);
+        assert!(!p.to_cfg_map().contains_key("auth_prefix"));
+
+        // Direct Some("") override serializes `auth_prefix = ""` and emits `auth_prefix -> ""`.
+        p.auth_prefix = Some(String::new());
+        let encoded = toml::to_string_pretty(&p).unwrap();
+        assert!(encoded.contains("auth_prefix = \"\""));
+        assert_eq!(
+            p.to_cfg_map().get("auth_prefix").map(String::as_str),
+            Some("")
+        );
     }
 }
