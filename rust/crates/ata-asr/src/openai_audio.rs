@@ -599,8 +599,17 @@ impl AsrClient for OpenAiAudioClient {
         let latch = self.latch.clone();
         let cancel = self.cancel.clone();
 
+        struct LatchGuard(CompletionLatch);
+        impl Drop for LatchGuard {
+            fn drop(&mut self) {
+                self.0.mark_done();
+            }
+        }
+
         let handle = tokio::spawn(async move {
+            let _latch_guard = LatchGuard(latch);
             let outcome = tokio::select! {
+                biased;
                 _ = cancel.cancelled() => {
                     debug!(provider = %cfg.provider_label, "openai_audio upload canceled");
                     None
@@ -612,8 +621,7 @@ impl AsrClient for OpenAiAudioClient {
             };
 
             match outcome {
-                None => {}
-                Some(Ok(raw_text)) => {
+                Some(Ok(raw_text)) if !cancel.is_cancelled() => {
                     let cleaned = if cfg.strip_diarization_tags {
                         strip_diarization_and_timestamps(&raw_text)
                     } else {
@@ -637,9 +645,8 @@ impl AsrClient for OpenAiAudioClient {
                         error: Some(err.to_string()),
                     });
                 }
-                Some(Err(_)) => {}
+                None | Some(Ok(_)) | Some(Err(_)) => {}
             }
-            latch.mark_done();
         });
         self.bg_task.set(handle);
         Ok(())

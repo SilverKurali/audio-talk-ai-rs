@@ -183,14 +183,16 @@ fn is_timestamp_tag(inner: &str) -> bool {
         r
     } else if let Some(r) = rest.strip_prefix(['-', '–', '—', '~']) {
         r
-    } else if rest.len() >= 2
-        && rest[..2].eq_ignore_ascii_case("to")
+    } else if rest
+        .as_bytes()
+        .get(..2)
+        .is_some_and(|b| b.eq_ignore_ascii_case(b"to"))
         && rest
             .as_bytes()
             .get(2)
             .is_some_and(|b| b.is_ascii_whitespace())
     {
-        &rest[2..]
+        rest.get(2..).unwrap_or_default()
     } else {
         return false;
     };
@@ -405,6 +407,15 @@ mod tests {
         assert_eq!(
             strip_diarization_and_timestamps("纯文本 [0] [TODO]"),
             "纯文本 [0] [TODO]"
+        );
+        // Multi-byte UTF-8 immediately after numeric/time tokens must not panic on char boundaries.
+        assert_eq!(
+            strip_diarization_and_timestamps("[1.5秒] [1.5到2.0] [2.0版] [12:30开始]"),
+            "[1.5秒] [1.5到2.0] [2.0版] [12:30开始]"
+        );
+        assert_eq!(
+            strip_diarization_and_timestamps("[0.5 to 1.5] 英文时间范围"),
+            "英文时间范围"
         );
     }
 
