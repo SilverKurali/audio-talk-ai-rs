@@ -45,6 +45,7 @@ jobs:
             packaging/gnome-extension/koe@silverkurali.org/metadata.json
           ! rg -q 'async\s+disable\b' packaging/gnome-extension/koe@silverkurali.org/
           ! rg -q 'vertical:\s*true' packaging/gnome-extension/koe@silverkurali.org/
+          ! rg -q 'global\.stage\.connect\(' packaging/gnome-extension/koe@silverkurali.org/
 
       - name: Validate RPM script, XML metadata, and version parity
         run: |

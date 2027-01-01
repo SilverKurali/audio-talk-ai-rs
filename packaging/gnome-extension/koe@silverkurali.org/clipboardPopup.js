@@ -27,6 +27,13 @@ const PIN_FILLED_SVG =
     '</svg>';
 
 const FADE_DURATION_MS = 120;
+const BASE_POPUP_WIDTH = 356;
+const BASE_POPUP_HEIGHT = 420;
+const BASE_WORK_AREA_MARGIN = 12;
+const BASE_WINDOW_GAP = 10;
+const BASE_POINTER_GAP = 14;
+const BASE_POINTER_EDGE_INSET = 40;
+const MAX_PREVIEW_CHARS = 280;
 const TEXT_ENCODER = new TextEncoder();
 
 function createSvgIcon(svg, colorHex) {
@@ -38,11 +45,23 @@ function encodeFileUri(path) {
     try {
         return GLib.filename_to_uri(path, null)
             .replace(/"/g, '%22')
+            .replace(/'/g, '%27')
+            .replace(/;/g, '%3B')
             .replace(/\(/g, '%28')
             .replace(/\)/g, '%29');
     } catch {
         return null;
     }
+}
+
+function clampPreviewText(preview) {
+    const raw = String(preview ?? '');
+    if (raw.length <= MAX_PREVIEW_CHARS)
+        return raw;
+    const chars = Array.from(raw.slice(0, (MAX_PREVIEW_CHARS + 1) * 2));
+    if (chars.length <= MAX_PREVIEW_CHARS)
+        return raw;
+    return `${chars.slice(0, MAX_PREVIEW_CHARS).join('').trimEnd()}…`;
 }
 
 function normalizePayload(payload) {
@@ -61,7 +80,13 @@ export class ClipboardOverlayPopup {
         this._destroyed = false;
         this._visible = false;
         this._grab = null;
+        this._clickGesture = null;
+        this._clickGestureAttached = false;
+        this._keyController = null;
+        this._keyControllerAttached = false;
         this._capturedEventId = 0;
+        this._anchorX = 0;
+        this._anchorY = 0;
         this._payload = {pinned: [], recent: []};
         this._cards = [];
         this._focusedIndex = -1;
@@ -75,6 +100,10 @@ export class ClipboardOverlayPopup {
                 this._rebuildContent(true);
         });
         this._monitorsChangedId = Main.layoutManager.connect('monitors-changed', () => {
+            if (this._visible)
+                this.hide(true);
+        });
+        this._overviewShowingId = Main.overview.connect('showing', () => {
             if (this._visible)
                 this.hide(true);
         });
@@ -159,9 +188,19 @@ export class ClipboardOverlayPopup {
         this._rebuildContent(false);
 
         this._container.remove_all_transitions();
-        this._container.set_position(Math.trunc(x), Math.trunc(y));
 
         const wasVisible = this._visible;
+        const reducedMotion = Boolean(
+            St.ReducedMotion && this._settings.reduced_motion === St.ReducedMotion.REDUCE
+        );
+        const shouldAnimate = !wasVisible &&
+            Boolean(this._settings.enable_animations) &&
+            !reducedMotion;
+
+        // Show and position before pushModal so the actor is mapped and receives key focus cleanly.
+        this._container.opacity = shouldAnimate ? 0 : 255;
+        this._container.visible = true;
+        this._repositionClamped(x, y, true);
 
         if (!this._grab) {
             try {
@@ -169,40 +208,33 @@ export class ClipboardOverlayPopup {
                     actionMode: Shell.ActionMode.POPUP,
                 });
             } catch (err) {
+                this._container.visible = false;
                 console.error(`[KOE-CopyLite] Failed to push modal for native popup: ${err?.message ?? err}`);
                 return;
             }
             if (!this._grab) {
+                this._container.visible = false;
                 console.error('[KOE-CopyLite] Main.pushModal returned null grab for native popup');
                 return;
             }
         }
 
         this._visible = true;
-        if (this._capturedEventId === 0) {
-            this._capturedEventId = global.stage.connect(
-                'captured-event',
-                (_actor, event) => this._onCapturedEvent(event)
-            );
+        try {
+            this._attachModalActions();
+            this._container.grab_key_focus();
+        } catch (err) {
+            console.error(`[KOE-CopyLite] Failed to attach modal input handlers: ${err?.message ?? err}`);
+            this.hide(true);
+            return;
         }
 
-        const reducedMotion = Boolean(
-            St.ReducedMotion && this._settings.reduced_motion === St.ReducedMotion.REDUCE
-        );
-        const shouldAnimate = !wasVisible &&
-            Boolean(this._settings.enable_animations) &&
-            !reducedMotion;
         if (shouldAnimate) {
-            this._container.opacity = 0;
-            this._container.visible = true;
             this._container.ease({
                 opacity: 255,
                 duration: FADE_DURATION_MS,
                 mode: Clutter.AnimationMode.EASE_OUT_QUAD,
             });
-        } else {
-            this._container.opacity = 255;
-            this._container.visible = true;
         }
     }
 
@@ -210,21 +242,25 @@ export class ClipboardOverlayPopup {
         if (this._destroyed)
             return;
         this._payload = normalizePayload(payload);
-        if (this._visible)
+        if (this._visible) {
             this._rebuildContent(true);
+            this._repositionClamped(this._anchorX, this._anchorY, false);
+        }
     }
 
     hide(emitDismissed = false) {
-        if (this._destroyed || !this._visible)
+        if (this._destroyed || (!this._visible && !this._grab))
             return;
 
         this._visible = false;
-        this._container.remove_all_transitions();
-        this._container.visible = false;
-        this._container.opacity = 255;
-
-        this._disconnectCapturedEvent();
+        this._detachModalActions();
         this._popModal();
+
+        if (this._container) {
+            this._container.remove_all_transitions();
+            this._container.visible = false;
+            this._container.opacity = 255;
+        }
 
         if (emitDismissed)
             this._emitAction('dismissed', 0);
@@ -243,9 +279,15 @@ export class ClipboardOverlayPopup {
         this._destroyed = true;
         this._visible = false;
 
-        this._disconnectCapturedEvent();
+        this._detachModalActions();
         this._popModal();
+        this._clickGesture = null;
+        this._keyController = null;
 
+        if (this._overviewShowingId !== 0) {
+            Main.overview.disconnect(this._overviewShowingId);
+            this._overviewShowingId = 0;
+        }
         if (this._monitorsChangedId !== 0) {
             Main.layoutManager.disconnect(this._monitorsChangedId);
             this._monitorsChangedId = 0;
@@ -275,8 +317,155 @@ export class ClipboardOverlayPopup {
         this._onAction = null;
     }
 
+    _getScaleFactor() {
+        try {
+            return St.ThemeContext.get_for_stage(global.stage)?.scale_factor || 1;
+        } catch {
+            return 1;
+        }
+    }
+
+    _findMonitorIndexForPoint(x, y) {
+        const monitors = Main.layoutManager.monitors ?? [];
+        for (let i = 0; i < monitors.length; i++) {
+            const m = monitors[i];
+            if (x >= m.x && x < m.x + m.width && y >= m.y && y < m.y + m.height)
+                return i;
+        }
+        const cur = global.display.get_current_monitor();
+        if (cur >= 0)
+            return cur;
+        return global.display.get_primary_monitor();
+    }
+
+    _computeHiDpiPosition(popupW, popupH, scaleFactor) {
+        const focused = global.display.get_focus_window();
+        const focusedRect = focused ? focused.get_frame_rect() : null;
+        const [px, py] = global.get_pointer();
+
+        let monitorIdx;
+        if (focusedRect && focusedRect.width > 0 && focusedRect.height > 0)
+            monitorIdx = global.display.get_monitor_index_for_rect(focusedRect);
+        else
+            monitorIdx = global.display.get_current_monitor();
+        if (monitorIdx < 0)
+            monitorIdx = global.display.get_primary_monitor();
+
+        const workspace = global.workspace_manager.get_active_workspace();
+        const ma = workspace?.get_work_area_for_monitor(monitorIdx);
+        if (!ma || ma.width <= 0 || ma.height <= 0)
+            return null;
+
+        const margin = Math.round(BASE_WORK_AREA_MARGIN * scaleFactor);
+        const winGap = Math.round(BASE_WINDOW_GAP * scaleFactor);
+        const ptrGap = Math.round(BASE_POINTER_GAP * scaleFactor);
+        const edgeInset = Math.round(BASE_POINTER_EDGE_INSET * scaleFactor);
+
+        const minX = ma.x + margin;
+        const maxX = Math.max(minX, ma.x + ma.width - popupW - margin);
+        const minY = ma.y + margin;
+        const maxY = Math.max(minY, ma.y + ma.height - popupH - margin);
+        const maBottom = ma.y + ma.height - margin;
+
+        let rawX;
+        let rawY;
+
+        if (focusedRect && focusedRect.width > 0 && focusedRect.height > 0) {
+            const win = focusedRect;
+            if (win.width >= popupW && px >= win.x && px <= win.x + win.width) {
+                const winMinX = win.x + margin;
+                const winMaxX = win.x + win.width - popupW - margin;
+                rawX = winMinX <= winMaxX
+                    ? Math.min(Math.max(Math.round(px - popupW / 2), winMinX), winMaxX)
+                    : Math.round(win.x + (win.width - popupW) / 2);
+            } else {
+                rawX = Math.round(win.x + (win.width - popupW) / 2);
+            }
+
+            const isCompact = win.height <= Math.trunc((ma.height * 6) / 10);
+            const pointerInWin =
+                px >= win.x && px <= win.x + win.width &&
+                py >= win.y && py <= win.y + win.height;
+
+            if (isCompact && !pointerInWin) {
+                const below = win.y + win.height + winGap;
+                const above = win.y - popupH - winGap;
+                rawY = below + popupH <= maBottom ? below : (above >= minY ? above : below);
+            } else {
+                const ayMin = win.y + edgeInset;
+                const ayMax = win.y + win.height - edgeInset;
+                const ay = ayMin <= ayMax
+                    ? Math.min(Math.max(py, ayMin), ayMax)
+                    : Math.round(win.y + win.height / 2);
+                const below = ay + ptrGap;
+                const above = ay - popupH - ptrGap;
+                rawY = below + popupH <= maBottom ? below : (above >= minY ? above : below);
+            }
+        } else {
+            rawX = Math.round(px - popupW / 2);
+            const below = py + ptrGap;
+            const above = py - popupH - ptrGap;
+            rawY = below + popupH <= maBottom ? below : (above >= minY ? above : below);
+        }
+
+        return {
+            x: Math.min(Math.max(rawX, minX), maxX),
+            y: Math.min(Math.max(rawY, minY), maxY),
+        };
+    }
+
+    _repositionClamped(x, y, allowHiDpiRecompute = false) {
+        const scaleFactor = this._getScaleFactor();
+        const margin = Math.round(BASE_WORK_AREA_MARGIN * scaleFactor);
+        let popupW = Math.round(BASE_POPUP_WIDTH * scaleFactor);
+        let popupH = Math.round(BASE_POPUP_HEIGHT * scaleFactor);
+
+        try {
+            this._container.ensure_style();
+            const [, natW] = this._container.get_preferred_width(-1);
+            if (Number.isFinite(natW) && natW > 0)
+                popupW = Math.ceil(natW);
+            const [, natH] = this._container.get_preferred_height(popupW);
+            if (Number.isFinite(natH) && natH > 0)
+                popupH = Math.min(Math.ceil(natH), Math.round(BASE_POPUP_HEIGHT * scaleFactor));
+        } catch {
+            // Fall back to scaled nominal dimensions if theme node is unavailable.
+        }
+
+        let rawX = Math.trunc(Number(x) || 0);
+        let rawY = Math.trunc(Number(y) || 0);
+
+        if (allowHiDpiRecompute && scaleFactor > 1) {
+            const hiDpiCoords = this._computeHiDpiPosition(popupW, popupH, scaleFactor);
+            if (hiDpiCoords) {
+                rawX = hiDpiCoords.x;
+                rawY = hiDpiCoords.y;
+            }
+        }
+
+        this._anchorX = rawX;
+        this._anchorY = rawY;
+
+        const monitorIdx = this._findMonitorIndexForPoint(rawX, rawY);
+        const workspace = global.workspace_manager.get_active_workspace();
+        const workArea = workspace?.get_work_area_for_monitor(monitorIdx);
+        if (!workArea || workArea.width <= 0 || workArea.height <= 0) {
+            this._container.set_position(rawX, rawY);
+            return;
+        }
+
+        const minX = workArea.x + margin;
+        const maxX = Math.max(minX, workArea.x + workArea.width - popupW - margin);
+        const minY = workArea.y + margin;
+        const maxY = Math.max(minY, workArea.y + workArea.height - popupH - margin);
+
+        const clampedX = Math.min(Math.max(rawX, minX), maxX);
+        const clampedY = Math.min(Math.max(rawY, minY), maxY);
+        this._container.set_position(clampedX, clampedY);
+    }
+
     _isLight() {
-        return this._settings.color_scheme === St.SystemColorScheme.PREFER_LIGHT;
+        return this._settings.color_scheme !== St.SystemColorScheme.PREFER_DARK;
     }
 
     _applyTheme() {
@@ -315,16 +504,24 @@ export class ClipboardOverlayPopup {
         }
 
         if (pinned.length === 0 && recent.length === 0) {
-            const empty = new St.Label({
-                text: '剪贴板为空',
-                style_class: 'koe-clip-empty',
+            this._contentBox.y_expand = true;
+            const emptyWrap = new St.Bin({
                 x_expand: true,
+                y_expand: true,
                 x_align: Clutter.ActorAlign.CENTER,
                 y_align: Clutter.ActorAlign.CENTER,
+                child: new St.Label({
+                    text: '剪贴板为空',
+                    style_class: 'koe-clip-empty',
+                }),
             });
-            this._contentBox.add_child(empty);
+            this._contentBox.add_child(emptyWrap);
+            if (!preserveFocus && this._scrollView?.vadjustment)
+                this._scrollView.vadjustment.value = 0;
             return;
         }
+
+        this._contentBox.y_expand = false;
 
         if (pinned.length > 0) {
             this._contentBox.add_child(new St.Label({
@@ -345,6 +542,9 @@ export class ClipboardOverlayPopup {
             for (const item of recent)
                 this._appendCard(item);
         }
+
+        if (!preserveFocus && this._scrollView?.vadjustment)
+            this._scrollView.vadjustment.value = 0;
 
         if (this._cards.length > 0) {
             let nextIndex = 0;
@@ -450,7 +650,7 @@ export class ClipboardOverlayPopup {
 
     _buildTextPreview(preview) {
         const label = new St.Label({
-            text: preview,
+            text: clampPreviewText(preview),
             style_class: 'koe-clip-card-text',
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
@@ -538,61 +738,149 @@ export class ClipboardOverlayPopup {
             adj.value = Math.min(maxVal, bottom - adj.page_size);
     }
 
-    _onCapturedEvent(event) {
+    _handleKeyPress(symbol, mods = 0) {
         if (this._destroyed || !this._visible)
             return Clutter.EVENT_PROPAGATE;
 
-        const type = event.type();
-        if (type === Clutter.EventType.BUTTON_PRESS) {
-            const [evX, evY] = event.get_coords();
-            const [posX, posY] = this._container.get_transformed_position();
-            const [width, height] = this._container.get_transformed_size();
-            const inside =
-                evX >= posX && evX <= posX + width &&
-                evY >= posY && evY <= posY + height;
-            if (!inside) {
-                this.hide(true);
-                return Clutter.EVENT_STOP;
-            }
-            return Clutter.EVENT_PROPAGATE;
+        const superMask = Clutter.ModifierType.SUPER_MASK | Clutter.ModifierType.MOD4_MASK;
+        const superHeld = (mods & superMask) !== 0;
+        if (symbol === Clutter.KEY_Escape ||
+            (superHeld && (symbol === Clutter.KEY_v || symbol === Clutter.KEY_V))) {
+            this.hide(true);
+            return Clutter.EVENT_STOP;
         }
-
-        if (type === Clutter.EventType.KEY_PRESS) {
-            const symbol = event.get_key_symbol();
-            if (symbol === Clutter.KEY_Escape) {
-                this.hide(true);
-                return Clutter.EVENT_STOP;
+        if (symbol === Clutter.KEY_Up) {
+            if (this._cards.length > 0)
+                this._setFocusedIndex(this._focusedIndex <= 0 ? 0 : this._focusedIndex - 1);
+            return Clutter.EVENT_STOP;
+        }
+        if (symbol === Clutter.KEY_Down) {
+            if (this._cards.length > 0) {
+                const next = this._focusedIndex < 0 ? 0 : this._focusedIndex + 1;
+                this._setFocusedIndex(next);
             }
-            if (symbol === Clutter.KEY_Up) {
-                if (this._cards.length > 0)
-                    this._setFocusedIndex(this._focusedIndex <= 0 ? 0 : this._focusedIndex - 1);
-                return Clutter.EVENT_STOP;
+            return Clutter.EVENT_STOP;
+        }
+        if (symbol === Clutter.KEY_Return || symbol === Clutter.KEY_KP_Enter) {
+            if (this._focusedIndex >= 0 && this._focusedIndex < this._cards.length) {
+                const itemId = this._cards[this._focusedIndex].itemId;
+                this.hide(false);
+                this._emitAction('activate', itemId);
             }
-            if (symbol === Clutter.KEY_Down) {
-                if (this._cards.length > 0) {
-                    const next = this._focusedIndex < 0 ? 0 : this._focusedIndex + 1;
-                    this._setFocusedIndex(next);
-                }
-                return Clutter.EVENT_STOP;
+            return Clutter.EVENT_STOP;
+        }
+        if (symbol === Clutter.KEY_Delete) {
+            if (this._focusedIndex >= 0 && this._focusedIndex < this._cards.length) {
+                const itemId = this._cards[this._focusedIndex].itemId;
+                this._emitAction('delete', itemId);
             }
-            if (symbol === Clutter.KEY_Return || symbol === Clutter.KEY_KP_Enter) {
-                if (this._focusedIndex >= 0 && this._focusedIndex < this._cards.length) {
-                    const itemId = this._cards[this._focusedIndex].itemId;
-                    this.hide(false);
-                    this._emitAction('activate', itemId);
-                }
-                return Clutter.EVENT_STOP;
-            }
-            if (symbol === Clutter.KEY_Delete) {
-                if (this._focusedIndex >= 0 && this._focusedIndex < this._cards.length) {
-                    const itemId = this._cards[this._focusedIndex].itemId;
-                    this._emitAction('delete', itemId);
-                }
-                return Clutter.EVENT_STOP;
-            }
+            return Clutter.EVENT_STOP;
         }
 
         return Clutter.EVENT_PROPAGATE;
+    }
+
+    _onContainerCapturedEvent(event) {
+        try {
+            if (this._destroyed || !this._visible)
+                return Clutter.EVENT_PROPAGATE;
+
+            const type = event.type();
+            if (type === Clutter.EventType.KEY_PRESS)
+                return this._handleKeyPress(event.get_key_symbol(), event.get_state());
+            return Clutter.EVENT_PROPAGATE;
+        } catch (err) {
+            console.error(`[KOE-CopyLite] Popup captured-event error: ${err?.message ?? err}`);
+            this.hide(true);
+            return Clutter.EVENT_STOP;
+        }
+    }
+
+    _attachModalActions() {
+        // Attach to this._container (the grabbed actor), NOT global.stage:
+        // Mutter routes grab events starting at the grab root and never emits them to global.stage.
+        if (!this._clickGesture) {
+            this._clickGesture = new Clutter.ClickGesture({
+                recognize_on_press: true,
+            });
+            this._clickGesture.connect('may-recognize', () => {
+                try {
+                    if (this._destroyed || !this._visible)
+                        return false;
+                    const event = this._clickGesture.get_point_event(0);
+                    const targetActor = event ? global.stage.get_event_actor(event) : null;
+                    return !targetActor || !this._container.contains(targetActor);
+                } catch (err) {
+                    console.error(`[KOE-CopyLite] ClickGesture may-recognize error: ${err?.message ?? err}`);
+                    return true;
+                }
+            });
+            this._clickGesture.connect('recognize', () => {
+                this.hide(true);
+            });
+        }
+        if (!this._clickGestureAttached) {
+            this._container.add_action_full(
+                'koe-clip-outside-click',
+                Clutter.EventPhase.CAPTURE,
+                this._clickGesture
+            );
+            this._clickGestureAttached = true;
+        }
+
+        if (typeof Clutter.KeyController === 'function') {
+            if (!this._keyController) {
+                this._keyController = new Clutter.KeyController();
+                this._keyController.connect('key-press', () => {
+                    try {
+                        if (this._destroyed || !this._visible)
+                            return Clutter.EVENT_PROPAGATE;
+                        const [ok, symbol] = this._keyController.get_key();
+                        if (!ok)
+                            return Clutter.EVENT_PROPAGATE;
+                        let mods = 0;
+                        if (typeof this._keyController.get_state === 'function') {
+                            const [stateOk, pressed] = this._keyController.get_state();
+                            if (stateOk)
+                                mods = pressed;
+                        }
+                        return this._handleKeyPress(symbol, mods);
+                    } catch (err) {
+                        console.error(`[KOE-CopyLite] KeyController error: ${err?.message ?? err}`);
+                        this.hide(true);
+                        return Clutter.EVENT_STOP;
+                    }
+                });
+            }
+            if (!this._keyControllerAttached) {
+                this._container.add_action_full(
+                    'koe-clip-key-controller',
+                    Clutter.EventPhase.CAPTURE,
+                    this._keyController
+                );
+                this._keyControllerAttached = true;
+            }
+        } else if (this._capturedEventId === 0) {
+            this._capturedEventId = this._container.connect(
+                'captured-event',
+                (_actor, event) => this._onContainerCapturedEvent(event)
+            );
+        }
+    }
+
+    _detachModalActions() {
+        if (this._clickGestureAttached && this._container && this._clickGesture) {
+            this._container.remove_action(this._clickGesture);
+            this._clickGestureAttached = false;
+        }
+        if (this._keyControllerAttached && this._container && this._keyController) {
+            this._container.remove_action(this._keyController);
+            this._keyControllerAttached = false;
+        }
+        if (this._capturedEventId !== 0 && this._container) {
+            this._container.disconnect(this._capturedEventId);
+            this._capturedEventId = 0;
+        }
     }
 
     _emitAction(action, itemId) {
@@ -601,18 +889,15 @@ export class ClipboardOverlayPopup {
         this._onAction(action, itemId);
     }
 
-    _disconnectCapturedEvent() {
-        if (this._capturedEventId !== 0) {
-            global.stage.disconnect(this._capturedEventId);
-            this._capturedEventId = 0;
-        }
-    }
-
     _popModal() {
         if (!this._grab)
             return;
         const grab = this._grab;
         this._grab = null;
-        Main.popModal(grab);
+        try {
+            Main.popModal(grab);
+        } catch (err) {
+            console.error(`[KOE-CopyLite] Main.popModal failed: ${err?.message ?? err}`);
+        }
     }
 }

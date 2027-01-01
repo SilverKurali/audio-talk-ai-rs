@@ -13,7 +13,8 @@ export const DEFAULT_POPUP_TITLE = 'KOE-CopyLite';
 
 const MAX_CLIPBOARD_BYTES = 10 * 1024 * 1024;
 const MAX_READ_BYTES = MAX_CLIPBOARD_BYTES + 1;
-const PASTE_DELAY_MS = 70;
+const PASTE_DELAY_FOCUSED_MS = 20;
+const PASTE_DELAY_ACTIVATE_MS = 70;
 
 const TERMINAL_WM_CLASSES = new Set([
     'org.gnome.ptyxis',
@@ -172,6 +173,10 @@ export class ClipboardBridge {
     }
 
     enable({enabled = true} = {}) {
+        if (!this._destroyed && this._dbusImpl) {
+            this._enabled = Boolean(enabled);
+            return;
+        }
         this._destroyed = false;
         this._enabled = Boolean(enabled);
 
@@ -182,6 +187,8 @@ export class ClipboardBridge {
         const currentFocus = global.display.get_focus_window();
         if (currentFocus && !matchesPopupWindow(currentFocus, this._popupWmClass, this._popupTitle))
             this._setPrevWindow(currentFocus);
+
+        this._ensureVirtualKeyboard();
     }
 
     setConfig({enabled} = {}) {
@@ -214,6 +221,8 @@ export class ClipboardBridge {
     }
 
     getClipboardFormats() {
+        if (this._destroyed)
+            return [];
         if (!this._selection)
             this._selection = global.display.get_selection();
         return this._selection.get_mimetypes(Meta.SelectionType.SELECTION_CLIPBOARD) ?? [];
@@ -232,9 +241,11 @@ export class ClipboardBridge {
     }
 
     setClipboard(mime, bytes) {
+        if (this._destroyed || typeof mime !== 'string' || mime.length === 0)
+            return;
         if (!this._selection)
             this._selection = global.display.get_selection();
-        const u8 = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes);
+        const u8 = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes ?? []);
         const gbytes = GLib.Bytes.new(u8);
         const source = Meta.SelectionSourceMemory.new(mime, gbytes);
         this._ownSources.add(source);
@@ -242,6 +253,8 @@ export class ClipboardBridge {
     }
 
     getPlacementSnapshot() {
+        if (this._destroyed)
+            return [0, 0, 0, 0, false, 0, 0, 0, 0, 1920, 1080];
         const focused = global.display.get_focus_window();
         const hasFocused = Boolean(
             focused && !matchesPopupWindow(focused, this._popupWmClass, this._popupTitle)
@@ -281,6 +294,8 @@ export class ClipboardBridge {
     }
 
     positionPopupWindow(x, y) {
+        if (this._destroyed)
+            return;
         const target = {x: Math.trunc(x), y: Math.trunc(y)};
         this._pendingPosition = target;
 
@@ -298,12 +313,15 @@ export class ClipboardBridge {
     }
 
     activatePreviousWindow() {
+        if (this._destroyed)
+            return {activated: false, isTerminal: false};
         const win = this._prevWindow;
         if (!win || !isWindowAlive(win)) {
             this._clearPrevWindow();
             return {activated: false, isTerminal: false};
         }
-        win.activate(global.get_current_time());
+        if (global.display.get_focus_window() !== win)
+            win.activate(global.get_current_time());
         return {
             activated: true,
             isTerminal: isTerminalWmClass(win.get_wm_class?.() ?? ''),
@@ -314,14 +332,17 @@ export class ClipboardBridge {
         if (this._destroyed)
             return false;
 
-        const win = this._prevWindow;
-        if (!win || !isWindowAlive(win)) {
+        const targetWin = this._prevWindow;
+        if (!targetWin || !isWindowAlive(targetWin)) {
             this._clearPrevWindow();
             return false;
         }
 
-        if (global.display.get_focus_window() !== win)
-            win.activate(global.get_current_time());
+        this._ensureVirtualKeyboard();
+
+        const alreadyFocused = global.display.get_focus_window() === targetWin;
+        if (!alreadyFocused)
+            targetWin.activate(global.get_current_time());
 
         if (this._pasteTimeoutId !== 0) {
             GLib.Source.remove(this._pasteTimeoutId);
@@ -329,9 +350,10 @@ export class ClipboardBridge {
         }
 
         const useShift = Boolean(isTerminal);
-        this._pasteTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, PASTE_DELAY_MS, () => {
+        const delayMs = alreadyFocused ? PASTE_DELAY_FOCUSED_MS : PASTE_DELAY_ACTIVATE_MS;
+        this._pasteTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, delayMs, () => {
             this._pasteTimeoutId = 0;
-            if (this._destroyed)
+            if (this._destroyed || !isWindowAlive(targetWin))
                 return GLib.SOURCE_REMOVE;
             this._emitPasteChord(useShift);
             return GLib.SOURCE_REMOVE;
@@ -412,6 +434,8 @@ export class ClipboardBridge {
                 const mimes = this._selection.get_mimetypes(
                     Meta.SelectionType.SELECTION_CLIPBOARD
                 ) ?? [];
+                if (mimes.length === 0)
+                    return;
                 this._onClipboardChanged?.(mimes);
                 this._emitSignal('ClipboardChanged', new GLib.Variant('(as)', [mimes]));
             }
@@ -601,20 +625,25 @@ export class ClipboardBridge {
         );
     }
 
-    _emitPasteChord(useShift) {
+    _ensureVirtualKeyboard() {
+        if (this._virtualKeyboard || this._destroyed)
+            return this._virtualKeyboard;
         try {
-            if (!this._virtualKeyboard) {
-                const seat = global.stage.context.get_backend().get_default_seat();
-                this._virtualKeyboard = seat.create_virtual_device(
-                    Clutter.InputDeviceType.KEYBOARD_DEVICE
-                );
-            }
+            const seat = global.stage.context.get_backend().get_default_seat();
+            this._virtualKeyboard = seat.create_virtual_device(
+                Clutter.InputDeviceType.KEYBOARD_DEVICE
+            );
         } catch (err) {
-            console.error(`[KOE-CopyLite] Failed to create virtual keyboard: ${err.message}`);
-            return;
+            console.error(`[KOE-CopyLite] Failed to create virtual keyboard: ${err?.message ?? err}`);
+            this._virtualKeyboard = null;
         }
+        return this._virtualKeyboard;
+    }
 
-        const kb = this._virtualKeyboard;
+    _emitPasteChord(useShift) {
+        const kb = this._ensureVirtualKeyboard();
+        if (!kb)
+            return;
         const press = keyval => kb.notify_keyval(GLib.get_monotonic_time(), keyval, Clutter.KeyState.PRESSED);
         const release = keyval => kb.notify_keyval(GLib.get_monotonic_time(), keyval, Clutter.KeyState.RELEASED);
 

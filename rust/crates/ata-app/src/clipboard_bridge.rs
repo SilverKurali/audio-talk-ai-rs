@@ -26,6 +26,7 @@ pub const KOE_CLIPBOARD_POPUP_TITLE: &str = "KOE-CopyLite";
 const IMAGE_MIME_PRIORITY: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/bmp"];
 const TEXT_MIME_PRIORITY: &[&str] = &["text/plain;charset=utf-8", "text/plain"];
 const BRIDGE_CALL_TIMEOUT: Duration = Duration::from_millis(1500);
+const READ_CLIPBOARD_TIMEOUT: Duration = Duration::from_millis(4000);
 const NATIVE_POPUP_TOGGLE_TIMEOUT: Duration = Duration::from_millis(1200);
 const RECONNECT_BACKOFF: Duration = Duration::from_secs(2);
 const PASTE_FOCUS_DELAY: Duration = Duration::from_millis(70);
@@ -797,20 +798,18 @@ async fn handle_command(
                 return;
             }
 
-            tokio::time::sleep(PASTE_FOCUS_DELAY).await;
-            if let Err(err) = ata_wayland::simulate_paste_shortcut_uinput(is_terminal).await {
-                warn!(
-                    id,
-                    is_terminal,
-                    error = %err,
-                    "uinput paste shortcut failed; falling back to GNOME Shell PasteToPrevious"
-                );
-                if let Err(fb_err) =
+            trigger_auto_paste_with(
+                || async move {
                     call_with_timeout::<_, bool>(proxy, "PasteToPrevious", &(is_terminal,)).await
-                {
-                    warn!(id, error = %fb_err, "clipboard bridge PasteToPrevious fallback failed");
-                }
-            }
+                },
+                || async move {
+                    tokio::time::sleep(PASTE_FOCUS_DELAY).await;
+                    ata_wayland::simulate_paste_shortcut_uinput(is_terminal).await
+                },
+                id,
+                is_terminal,
+            )
+            .await;
         }
         ClipboardBridgeCmd::DismissToPrevious => {
             if let Some(proxy) = proxy
@@ -819,6 +818,46 @@ async fn handle_command(
             {
                 debug!(error = %err, "clipboard bridge DismissToPrevious failed");
             }
+        }
+    }
+}
+
+async fn trigger_auto_paste_with<NativeFut, UinputFut>(
+    native_paste: impl FnOnce() -> NativeFut,
+    uinput_fallback: impl FnOnce() -> UinputFut,
+    id: i64,
+    is_terminal: bool,
+) -> bool
+where
+    NativeFut: std::future::Future<Output = Result<bool, String>>,
+    UinputFut: std::future::Future<Output = Result<(), String>>,
+{
+    match native_paste().await {
+        Ok(true) => true,
+        Ok(false) => {
+            debug!(
+                id,
+                is_terminal,
+                "GNOME Shell PasteToPrevious returned false; falling back to uinput paste"
+            );
+            if let Err(err) = uinput_fallback().await {
+                warn!(id, is_terminal, error = %err, "uinput paste fallback failed");
+                return false;
+            }
+            true
+        }
+        Err(err) => {
+            warn!(
+                id,
+                is_terminal,
+                error = %err,
+                "GNOME Shell PasteToPrevious failed; falling back to uinput paste"
+            );
+            if let Err(fb_err) = uinput_fallback().await {
+                warn!(id, is_terminal, error = %fb_err, "uinput paste fallback failed");
+                return false;
+            }
+            true
         }
     }
 }
@@ -923,7 +962,20 @@ where
     B: serde::Serialize + zbus::zvariant::DynamicType,
     R: for<'de> serde::Deserialize<'de> + zbus::zvariant::Type,
 {
-    tokio::time::timeout(BRIDGE_CALL_TIMEOUT, proxy.call::<_, _, R>(method, body))
+    call_with_custom_timeout(proxy, method, body, BRIDGE_CALL_TIMEOUT).await
+}
+
+async fn call_with_custom_timeout<B, R>(
+    proxy: &zbus::Proxy<'_>,
+    method: &str,
+    body: &B,
+    timeout: Duration,
+) -> Result<R, String>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+    R: for<'de> serde::Deserialize<'de> + zbus::zvariant::Type,
+{
+    tokio::time::timeout(timeout, proxy.call::<_, _, R>(method, body))
         .await
         .map_err(|_| format!("{method} timed out"))?
         .map_err(|err| err.to_string())
@@ -939,9 +991,23 @@ where
     B: serde::Serialize + zbus::zvariant::DynamicType,
     R: for<'de> serde::Deserialize<'de> + zbus::zvariant::Type,
 {
+    call_with_custom_timeout_cancellable(proxy, method, body, BRIDGE_CALL_TIMEOUT, cancel).await
+}
+
+async fn call_with_custom_timeout_cancellable<B, R>(
+    proxy: &zbus::Proxy<'_>,
+    method: &str,
+    body: &B,
+    timeout: Duration,
+    cancel: &CancellationToken,
+) -> Result<Option<R>, String>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+    R: for<'de> serde::Deserialize<'de> + zbus::zvariant::Type,
+{
     tokio::select! {
         _ = cancel.cancelled() => Ok(None),
-        res = call_with_timeout(proxy, method, body) => res.map(Some),
+        res = call_with_custom_timeout(proxy, method, body, timeout) => res.map(Some),
     }
 }
 
@@ -1039,10 +1105,11 @@ fn spawn_clipboard_capture(
             return;
         }
 
-        let bytes = match call_with_timeout_cancellable::<_, Vec<u8>>(
+        let bytes = match call_with_custom_timeout_cancellable::<_, Vec<u8>>(
             &proxy,
             "ReadClipboard",
             &(mime.as_str(),),
+            READ_CLIPBOARD_TIMEOUT,
             &cancel,
         )
         .await
@@ -1124,11 +1191,16 @@ mod tests {
 
     use super::*;
 
-    fn extension_bridge_source() -> String {
+    fn extension_file_source(file_name: &str) -> String {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../packaging/gnome-extension/koe@silverkurali.org/clipboardBridge.js");
+            .join("../../../packaging/gnome-extension/koe@silverkurali.org")
+            .join(file_name);
         std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()))
+    }
+
+    fn extension_bridge_source() -> String {
+        extension_file_source("clipboardBridge.js")
     }
 
     #[test]
@@ -1731,5 +1803,109 @@ mod tests {
         )
         .await;
         assert_eq!(timed_out, Err("ToggleNativePopup timed out".to_string()));
+    }
+
+    #[tokio::test]
+    async fn trigger_auto_paste_prefers_native_paste_and_falls_back_to_uinput() {
+        let mut fallback_called = false;
+        let ok = trigger_auto_paste_with(
+            || async { Ok(true) },
+            || async {
+                fallback_called = true;
+                Ok(())
+            },
+            1,
+            false,
+        )
+        .await;
+        assert!(ok);
+        assert!(
+            !fallback_called,
+            "uinput fallback must not run when native PasteToPrevious succeeds"
+        );
+
+        let mut fallback_on_false = false;
+        let ok_false = trigger_auto_paste_with(
+            || async { Ok(false) },
+            || async {
+                fallback_on_false = true;
+                Ok(())
+            },
+            2,
+            true,
+        )
+        .await;
+        assert!(ok_false);
+        assert!(fallback_on_false);
+
+        let mut fallback_on_err = false;
+        let failed = trigger_auto_paste_with(
+            || async { Err("bridge unavailable".to_string()) },
+            || async {
+                fallback_on_err = true;
+                Err("uinput missing".to_string())
+            },
+            3,
+            false,
+        )
+        .await;
+        assert!(!failed);
+        assert!(fallback_on_err);
+    }
+
+    #[test]
+    fn gnome_shell_51_extension_invariants_hold() {
+        let popup_js = extension_file_source("clipboardPopup.js");
+        let bridge_js = extension_bridge_source();
+        let ext_js = extension_file_source("extension.js");
+        let css = extension_file_source("stylesheet.css");
+
+        for (name, src) in [
+            ("clipboardPopup.js", &popup_js),
+            ("clipboardBridge.js", &bridge_js),
+            ("extension.js", &ext_js),
+        ] {
+            assert!(
+                !src.contains("vertical: true"),
+                "{name} must use orientation: Clutter.Orientation.VERTICAL instead of vertical: true"
+            );
+            assert!(
+                !src.contains("async disable(") && !src.contains("async destroy("),
+                "{name} must keep disable()/destroy() strictly synchronous"
+            );
+        }
+
+        assert!(
+            popup_js.contains("Shell.ActionMode.POPUP"),
+            "clipboardPopup.js must use Shell.ActionMode.POPUP modal grab"
+        );
+        assert!(
+            !popup_js.contains("global.stage.connect("),
+            "clipboardPopup.js must NOT attach modal events to global.stage"
+        );
+        assert!(
+            popup_js.contains("Clutter.ClickGesture"),
+            "clipboardPopup.js must attach Clutter.ClickGesture to the grabbed container"
+        );
+        assert!(
+            popup_js.contains("Clutter.KeyController"),
+            "clipboardPopup.js must attach Clutter.KeyController to the grabbed container on GNOME Shell 51"
+        );
+        assert!(
+            popup_js.contains("St.SystemColorScheme.PREFER_DARK"),
+            "clipboardPopup.js must detect default light theme via !== PREFER_DARK"
+        );
+        assert!(
+            popup_js.contains("scale_factor"),
+            "clipboardPopup.js must account for HiDPI scale_factor when clamping work area"
+        );
+        assert!(
+            popup_js.contains("Main.overview.connect('showing'"),
+            "clipboardPopup.js must dismiss when GNOME Overview opens"
+        );
+        assert!(
+            css.contains("width: 356px;") && css.contains("height: 420px;"),
+            "stylesheet.css must keep fixed Style B 356x420 popup dimensions across empty and non-empty states"
+        );
     }
 }

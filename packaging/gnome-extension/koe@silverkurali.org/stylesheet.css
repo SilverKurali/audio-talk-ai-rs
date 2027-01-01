@@ -97,7 +97,7 @@
 
 .koe-clip-popup {
     width: 356px;
-    max-height: 420px;
+    height: 420px;
     border-radius: 22px;
     padding: 14px;
     spacing: 10px;
@@ -161,15 +161,23 @@
     background-color: rgba(0, 0, 0, 0.10);
 }
 
-.koe-clip-clear-btn:insensitive,
-.koe-clip-clear-btn.disabled,
-.koe-clip-clear-btn.disabled:hover {
-    color: rgba(128, 128, 136, 0.55);
-    background-color: rgba(128, 128, 136, 0.08);
+.koe-clip-dark .koe-clip-clear-btn:insensitive,
+.koe-clip-dark .koe-clip-clear-btn.disabled,
+.koe-clip-dark .koe-clip-clear-btn.disabled:hover {
+    color: rgba(255, 255, 255, 0.34);
+    background-color: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.koe-clip-light .koe-clip-clear-btn:insensitive,
+.koe-clip-light .koe-clip-clear-btn.disabled,
+.koe-clip-light .koe-clip-clear-btn.disabled:hover {
+    color: rgba(24, 24, 28, 0.34);
+    background-color: rgba(0, 0, 0, 0.03);
+    border: 1px solid rgba(0, 0, 0, 0.05);
 }
 
 .koe-clip-scroll {
-    max-height: 352px;
     background-color: transparent;
     border: none;
 }
@@ -240,7 +248,7 @@
 
 .koe-clip-card-text {
     font-size: 13px;
-    max-height: 36px;
+    max-height: 42px;
 }
 
 .koe-clip-dark .koe-clip-card-text {

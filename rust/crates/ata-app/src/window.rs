@@ -377,7 +377,9 @@ fn build_primary_ui(
                         if let Some(page) = page_slot.borrow().as_ref().and_then(Weak::upgrade) {
                             page.set_items(&grouped);
                         }
-                        if let Some(popup) = popup_slot.borrow().as_ref().and_then(Weak::upgrade) {
+                        if let Some(popup) = popup_slot.borrow().as_ref().and_then(Weak::upgrade)
+                            && popup.is_visible()
+                        {
                             popup.set_items(&grouped);
                         }
                         if let Some(items_json) = serialize_native_popup_payload(&grouped) {
