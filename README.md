@@ -45,16 +45,16 @@
 - **原生 GTK4 + Libadwaita 桌面应用（`org.silverkurali.Koe`）**：自动跟随 GNOME 浅色/深色主题、强调色与 HiDPI 缩放，包含 4 个清晰页面：
   - **语音与豆包 ASR**：实时状态与流式预览、用量统计（总次数、总字数、平均/最近语速）、按键捕获与常用预设、录音模式与 PipeWire 设备切换、软件增益、停止延迟，以及 **豆包 2.0 / Vibe Coding 识别准确率优化**（云端语义顺滑 `enable_ddc`、本地零延迟口水词/标点/术语大小写整洁、2.0 `dialog_ctx` 领域背景提示与最近上文记忆、多行热词词库 + 一键 Vibe Coding 词包 + `.txt` 导入导出）、2.0 / 1.0 版本预设、`APP ID + Access Token` / 新版 `X-Api-Key` 双鉴权与实时「测试连接」。
   - **转写历史**：实时搜索、一键复制、多选删除或按日期清理，以及通过原生文件对话框导出 `.txt` / `.json`。
-  - **历史剪贴板**：集成独立开源引擎 [SilverKurali/KOE-CopyLite](https://github.com/SilverKurali/KOE-CopyLite)，后台记录纯文本与图片，支持置顶/删除/清空非置顶、预览浮窗、选中自动粘贴开关，以及通过 **GNOME 官方 XDG Desktop Portal `GlobalShortcuts` v2** 绑定自定义全局快捷键（与“系统设置 → 键盘”原生联动，不改动 GNOME 默认 `Super + V` 通知栏绑定）；按所绑快捷键呼出极简 Style B 历史浮窗，选中后通过 `/dev/uinput` 自动粘贴到上一个输入窗口。
+  - **历史剪贴板**：集成独立开源引擎 [SilverKurali/KOE-CopyLite](https://github.com/SilverKurali/KOE-CopyLite)，后台记录纯文本与图片，支持置顶/删除/清空非置顶、预览浮窗、选中自动粘贴开关，以及通过 **GNOME 官方 XDG Desktop Portal `GlobalShortcuts` v2** 绑定自定义全局快捷键（与“系统设置 → 键盘”原生联动，不改动 GNOME 默认 `Super + V` 通知栏绑定）；按所绑快捷键呼出原生 GNOME Shell `St / uiGroup` **Style B** 浮窗（`clipboardPopup.js`，不创建 `Meta.Window`、不触发 Dash-to-Dock `intellihide`、0 ms 定位在当前窗口上下；扩展离线时自动回退 GTK4 浮窗），选中后通过 `/dev/uinput` 自动粘贴到上一个输入窗口。
   - **环境诊断与日志**：异步检查 Fedora 44–45 GNOME Wayland 环境、一键复制修复命令、内联**一键启用 GNOME 原生扩展**、动态复检恢复后端以及实时日志查看。
   - 侧边栏左下角内置 **「退出 Koe」** 按钮（也可从左上角主菜单或顶栏图标菜单触发），点击即可完全停止后台语音、剪贴板与 Portal 服务。
 - **原生 GNOME Shell 50 / 51 伴生扩展（`koe@silverkurali.org`）**：
   - **原生 OSD 语音胶囊**：复用 GNOME Shell 原生 `.osd-window` 磨砂深色胶囊风格，支持 `bottom-center`（默认）与 `top-center` 位置；录音时显示呼吸红点与**豆包流式实时预览文字**，完全穿透点击（`reactive: false`）、**零焦点抢占**，全屏应用之上亦稳定可见。
   - **原生顶栏状态图标**：直接集成在 GNOME 右上角状态栏（显示待机 / 录音 / 识别 / 异常色点与快捷菜单，含「历史剪贴板」入口），并通过 Session D-Bus（`org.silverkurali.Koe.Shell`）自动隐藏纯 Rust `ksni` 回退托盘图标，绝不出现重复图标。
-  - **剪贴板桥接（`clipboardBridge.js`）**：通过 `org.silverkurali.Koe.ClipboardBridge` 提供 Wayland 剪贴板读取/写入、位置快照、浮窗坐标定位与粘贴路由（不包含任何非官方快捷键抢占或 GSettings 修改逻辑）。
+  - **剪贴板桥接与原生浮窗（`clipboardBridge.js` / `clipboardPopup.js`）**：通过 `org.silverkurali.Koe.ClipboardBridge` 提供 Wayland 剪贴板读取/写入、位置快照、原生 `St / uiGroup` 浮窗显示/更新/隐藏（零 `Meta.Window`、零 Dash-to-Dock 冲突）与粘贴路由（不包含任何非官方快捷键抢占或 GSettings 修改逻辑）。
 - **开机静默驻留**：开启“开机静默启动”后自动管理 `~/.config/autostart/koe.desktop`（`Exec=koe --background`），登录时静默进入顶栏不弹主窗口；点击顶栏图标随时打开或隐藏主窗口，点击窗口关闭按钮仅隐藏到后台而不中断语音输入。
 - **全局 evdev 热键**：支持 `toggle`（按一下开始、再按一下停止）与 `hold`（按住说话、松开结束）模式，支持 `Esc` 取消当前录音、`R` 重试上次识别错误；2ms 多设备去重，采用只读非阻塞监听（不独占设备，从不调用 `EVIOCGRAB`）。
-- **PipeWire 音频 + Wayland 剪贴板 + `/dev/uinput` 自动上屏与防污染抑制**：使用 PipeWire（`pw-record`、`wpctl` / `pactl` 枚举输入设备）采集 16kHz 音频，通过 `wl-clipboard` 读写 Wayland 剪贴板，并直接经 `/dev/uinput` 发送 `Shift+Insert` 将识别文本自动上屏到当前焦点输入框（上屏前后自动备份并恢复原剪贴板内容，并在整个写入/粘贴/恢复及恢复后 `350 ms` 冷却期内通过 `ClipboardSuppressor` 抑制剪贴板历史捕获，避免污染历史记录）。
+- **PipeWire 音频 + Wayland 剪贴板 + `/dev/uinput` 自动上屏与双层防污染抑制**：使用 PipeWire（`pw-record`、`wpctl` / `pactl` 枚举输入设备）采集 16kHz 音频，通过 `wl-clipboard` 读写 Wayland 剪贴板，并直接经 `/dev/uinput` 发送 `Shift+Insert` 将识别文本自动上屏到当前焦点输入框（上屏前后自动备份并恢复原剪贴板内容，并在 `paste_autotype` 与 `copy_clipboard` 两条输出路径上同时启用 `750 ms` 冷却守卫 + `3 s` SHA-256 文本哈希双层抑制，确保语音转写结果绝不污染剪贴板历史）。
 - **本地加密凭据与历史存储**：API 凭据以 **AES-256-GCM** 加密存储为 `enc:<base64>` 写入 `~/.config/koe/config.toml`，密钥文件位于 `~/.config/koe/key`（权限 `0600`）；转写历史与统计保存在 `~/.local/state/koe/`（`history.json`、`stats.json`），剪贴板历史数据库保存在 `~/.local/state/koe/clipboard/`。
 
 ## 安装（官方 Fedora RPM）

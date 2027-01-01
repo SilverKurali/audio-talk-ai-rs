@@ -31,16 +31,16 @@ koe/
 │       │       ├── hotkey.rs                      # 只读非阻塞 /dev/input/event* evdev 全局热键（2ms 去重）
 │       │       ├── recorder.rs                    # PipeWire (pw-record) 16kHz 录音与设备枚举
 │       │       ├── clipboard.rs                   # wl-copy / wl-paste Wayland 剪贴板读写
-│       │       └── autotype.rs                    # /dev/uinput Shift+Insert 自动上屏、防污染抑制与 Ctrl+V 粘贴辅助
+│       │       └── autotype.rs                    # /dev/uinput Shift+Insert 自动上屏、双层防污染抑制（750ms+3s 哈希）与 Ctrl+V 粘贴辅助
 │       │
 │       ├── ata-app/                               # GTK4 + Libadwaita 桌面 UI 与托盘/D-Bus 桥接
 │       │   └── src/
-│       │       ├── window.rs                      # AdwApplication 单实例 4 页面主窗口与 Super+V 浮窗（关闭隐藏至后台）
+│       │       ├── window.rs                      # AdwApplication 单实例 4 页面主窗口与原生/GTK4 回退剪贴板浮窗（关闭隐藏至后台）
 │       │       ├── page_voice.rs                  # 语音设置、豆包凭据、热键捕获与实时状态页
 │       │       ├── page_history.rs                # 转写历史搜索、复制、日期清理与导出页
-│       │       ├── page_clipboard.rs              # 历史剪贴板管理、预览浮窗与 Super+V 接管设置页
+│       │       ├── page_clipboard.rs              # 历史剪贴板管理、预览浮窗与 GNOME GlobalShortcuts v2 快捷键页
 │       │       ├── page_doctor.rs                 # 环境诊断、一键启用 GNOME 扩展与日志页
-│       │       ├── clipboard_bridge.rs            # KOE-CopyLite D-Bus 剪贴板桥接任务与浮窗定位
+│       │       ├── clipboard_bridge.rs            # KOE-CopyLite D-Bus 剪贴板桥接、原生浮窗控制与哈希抑制校验
 │       │       ├── dbus_shell.rs                  # Session D-Bus (org.silverkurali.Koe.Shell) 扩展桥接（含 OpenClipboardPage）
 │       │       ├── tray.rs                        # 纯 Rust ksni 托盘（扩展接入后自动隐藏）
 │       │       ├── tray_icon.rs                   # 状态 ARGB32 托盘图标渲染
@@ -56,8 +56,9 @@ koe/
 │   ├── gnome-extension/koe@silverkurali.org/      # GNOME Shell 50/51 ESM 伴生扩展
 │   │   ├── metadata.json                          # 扩展元数据（shell-version: 50, 51）
 │   │   ├── extension.js                           # 原生 .osd-window 磨砂语音胶囊与顶栏状态菜单
-│   │   ├── clipboardBridge.js                     # org.silverkurali.Koe.ClipboardBridge 剪贴板读写与 Super+V 接管桥接
-│   │   └── stylesheet.css                         # 胶囊与顶栏状态点样式
+│   │   ├── clipboardBridge.js                     # org.silverkurali.Koe.ClipboardBridge 剪贴板读写、原生浮窗与粘贴路由桥接
+│   │   ├── clipboardPopup.js                      # 原生 GNOME Shell St / uiGroup 剪贴板浮窗（零 Meta.Window、零 Dock 冲突）
+│   │   └── stylesheet.css                         # 胶囊、顶栏状态点与 .koe-clip-* 浮窗样式
 │   └── rpm/                                       # Fedora RPM 构建文件
 │       ├── koe.spec                               # RPM spec（含 udev、modules-load 与扩展部署）
 │       ├── build-rpm.sh                           # 本地/容器一键打包 RPM 脚本

@@ -6,7 +6,10 @@ use std::sync::Arc;
 use ata_core::{AppState, ClipboardConfig, Config, VoiceState, VoiceStats, VoiceStatus, save_config};
 use ata_wayland::DoctorReport;
 use gtk4::{gio, glib, prelude::*};
-use koe_copylite_core::{PortalShortcutCmd, PortalShortcutEvent, spawn_portal_shortcuts_task};
+use koe_copylite_core::{
+    GroupedItems, NativePopupPayload, PortalShortcutCmd, PortalShortcutEvent,
+    spawn_portal_shortcuts_task,
+};
 use koe_copylite_ui::{ClipboardPopupWindow, PopupCallbacks};
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -41,6 +44,22 @@ enum UiEvent {
     PortalShortcut(PortalShortcutEvent),
     Shell(ShellCommand),
     Shutdown,
+}
+
+enum NativeToggleOutcome {
+    Handled,
+    Fallback { try_position: bool },
+}
+
+fn serialize_native_popup_payload(grouped: &GroupedItems) -> Option<String> {
+    let payload = NativePopupPayload::from_grouped(grouped);
+    match serde_json::to_string(&payload) {
+        Ok(json) => Some(json),
+        Err(err) => {
+            warn!(%err, "failed to serialize native clipboard popup payload");
+            None
+        }
+    }
 }
 
 struct AppUi {
@@ -341,6 +360,7 @@ fn build_primary_ui(
         let handle = hooks.tokio_handle.clone();
         let page_slot = Rc::clone(&clipboard_page_weak_slot);
         let popup_slot = Rc::clone(&popup_weak_slot);
+        let clip_tx = clip_cmd_tx.clone();
         Rc::new(move || {
             let store = Arc::clone(&store);
             let (tx, rx) = async_channel::bounded(1);
@@ -350,6 +370,7 @@ fn build_primary_ui(
             });
             let page_slot = Rc::clone(&page_slot);
             let popup_slot = Rc::clone(&popup_slot);
+            let clip_tx = clip_tx.clone();
             glib::MainContext::default().spawn_local(async move {
                 match rx.recv().await {
                     Ok(Ok(grouped)) => {
@@ -358,6 +379,10 @@ fn build_primary_ui(
                         }
                         if let Some(popup) = popup_slot.borrow().as_ref().and_then(Weak::upgrade) {
                             popup.set_items(&grouped);
+                        }
+                        if let Some(items_json) = serialize_native_popup_payload(&grouped) {
+                            let _ = clip_tx
+                                .send(ClipboardBridgeCmd::UpdateNativePopup { items_json });
                         }
                     }
                     Ok(Err(err)) => {
@@ -453,6 +478,7 @@ fn build_primary_ui(
     {
         let app_ref = app.clone();
         let backend_tx = hooks.backend_cmd_tx.clone();
+        let clip_tx = clip_cmd_tx.clone();
         let portal_tx = portal_cmd_tx.clone();
         let shutdown = hooks.shutdown.clone();
         let hold_ref = hold_guard.clone();
@@ -461,6 +487,7 @@ fn build_primary_ui(
             trigger_clean_quit(
                 &app_ref,
                 &popup_ref,
+                &clip_tx,
                 &backend_tx,
                 &portal_tx,
                 &shutdown,
@@ -540,6 +567,7 @@ fn build_primary_ui(
     {
         let app_ref = app.clone();
         let backend_tx = hooks.backend_cmd_tx.clone();
+        let clip_tx = clip_cmd_tx.clone();
         let portal_tx = portal_cmd_tx.clone();
         let shutdown = hooks.shutdown.clone();
         let hold_ref = hold_guard.clone();
@@ -548,6 +576,7 @@ fn build_primary_ui(
             trigger_clean_quit(
                 &app_ref,
                 &popup_ref,
+                &clip_tx,
                 &backend_tx,
                 &portal_tx,
                 &shutdown,
@@ -632,13 +661,25 @@ fn build_primary_ui(
         hooks.tokio_handle.clone(),
     );
 
-    let on_preview_popup: Rc<dyn Fn()> = {
+    let toggle_clipboard_popup: Rc<dyn Fn(bool)> = {
         let store = Arc::clone(&hooks.clipboard_store);
         let handle = hooks.tokio_handle.clone();
+        let clip_tx = clip_cmd_tx.clone();
         let popup_slot = Rc::clone(&popup_weak_slot);
         let gen_ref = Rc::clone(&popup_toggle_gen);
         let toasts = toast_overlay.clone();
-        Rc::new(move || {
+        Rc::new(move |dismiss_on_hide: bool| {
+            if let Some(popup) = popup_slot.borrow().as_ref().and_then(Weak::upgrade)
+                && popup.is_visible()
+            {
+                gen_ref.set(gen_ref.get().wrapping_add(1));
+                popup.hide_popup();
+                if dismiss_on_hide {
+                    let _ = clip_tx.send(ClipboardBridgeCmd::DismissToPrevious);
+                }
+                return;
+            }
+
             let my_gen = gen_ref.get().wrapping_add(1);
             gen_ref.set(my_gen);
             let store = Arc::clone(&store);
@@ -647,28 +688,122 @@ fn build_primary_ui(
                 let res = store.list_grouped().map_err(|err| err.to_string());
                 let _ = tx.send_blocking(res);
             });
+
+            let clip_tx = clip_tx.clone();
+            let handle = handle.clone();
             let popup_slot = Rc::clone(&popup_slot);
             let gen_ref = Rc::clone(&gen_ref);
             let toasts = toasts.clone();
             glib::MainContext::default().spawn_local(async move {
-                match rx.recv().await {
-                    Ok(Ok(grouped)) => {
-                        if gen_ref.get() != my_gen {
-                            return;
+                let grouped = match rx.recv().await {
+                    Ok(Ok(grouped)) => grouped,
+                    Ok(Err(err)) => {
+                        if gen_ref.get() == my_gen {
+                            warn!(%err, "failed to load clipboard items for popup");
+                            toasts.add_toast(adw::Toast::new(&format!(
+                                "读取剪贴板历史失败：{err}"
+                            )));
+                        }
+                        return;
+                    }
+                    Err(_) => return,
+                };
+                if gen_ref.get() != my_gen {
+                    return;
+                }
+
+                let items_json = serialize_native_popup_payload(&grouped)
+                    .unwrap_or_else(|| "{\"pinned\":[],\"recent\":[]}".to_string());
+                let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
+                let sent = clip_tx
+                    .send(ClipboardBridgeCmd::ToggleNativePopup {
+                        items_json,
+                        reply: reply_tx,
+                    })
+                    .is_ok();
+                let outcome = if sent {
+                    let (done_tx, done_rx) = async_channel::bounded(1);
+                    handle.spawn(async move {
+                        let res = match tokio::time::timeout(
+                            std::time::Duration::from_millis(1600),
+                            reply_rx,
+                        )
+                        .await
+                        {
+                            Ok(Ok(Ok(true))) => NativeToggleOutcome::Handled,
+                            Ok(Ok(Ok(false))) => NativeToggleOutcome::Fallback {
+                                try_position: false,
+                            },
+                            Ok(Ok(Err(err))) => {
+                                debug!(%err, "ToggleNativePopup failed; falling back to GTK4 popup");
+                                NativeToggleOutcome::Fallback { try_position: true }
+                            }
+                            Ok(Err(_)) | Err(_) => {
+                                debug!("ToggleNativePopup timed out or closed; falling back to GTK4 popup");
+                                NativeToggleOutcome::Fallback {
+                                    try_position: false,
+                                }
+                            }
+                        };
+                        let _ = done_tx.send(res).await;
+                    });
+                    done_rx.recv().await.unwrap_or(NativeToggleOutcome::Fallback {
+                        try_position: false,
+                    })
+                } else {
+                    NativeToggleOutcome::Fallback {
+                        try_position: false,
+                    }
+                };
+
+                if gen_ref.get() != my_gen {
+                    return;
+                }
+
+                match outcome {
+                    NativeToggleOutcome::Handled => {
+                        if let Some(popup) = popup_slot.borrow().as_ref().and_then(Weak::upgrade) {
+                            popup.hide_popup();
+                        }
+                    }
+                    NativeToggleOutcome::Fallback { try_position } => {
+                        if try_position {
+                            let (pos_tx, pos_rx) = tokio::sync::oneshot::channel();
+                            if clip_tx
+                                .send(ClipboardBridgeCmd::PreparePopupToggle { reply: pos_tx })
+                                .is_ok()
+                            {
+                                let (pos_done_tx, pos_done_rx) = async_channel::bounded(1);
+                                handle.spawn(async move {
+                                    let coords = tokio::time::timeout(
+                                        std::time::Duration::from_millis(1600),
+                                        pos_rx,
+                                    )
+                                    .await
+                                    .ok()
+                                    .and_then(Result::ok)
+                                    .flatten();
+                                    let _ = pos_done_tx.send(coords).await;
+                                });
+                                let _ = pos_done_rx.recv().await;
+                                if gen_ref.get() != my_gen {
+                                    return;
+                                }
+                            }
                         }
                         if let Some(popup) = popup_slot.borrow().as_ref().and_then(Weak::upgrade) {
                             popup.set_items(&grouped);
                             popup.show_popup();
                         }
                     }
-                    Ok(Err(err)) => {
-                        warn!(%err, "failed to load clipboard items for preview");
-                        toasts.add_toast(adw::Toast::new(&format!("读取剪贴板历史失败：{err}")));
-                    }
-                    Err(_) => {}
                 }
             });
         })
+    };
+
+    let on_preview_popup: Rc<dyn Fn()> = {
+        let toggle = Rc::clone(&toggle_clipboard_popup);
+        Rc::new(move || toggle(false))
     };
 
     let clipboard_page = ClipboardPage::new(
@@ -755,7 +890,7 @@ fn build_primary_ui(
         let clip_cmd_tx_loop = clip_cmd_tx.clone();
         let portal_cmd_tx_loop = portal_cmd_tx.clone();
         let refresh_views = Rc::clone(&refresh_clipboard_views);
-        let toggle_gen = Rc::clone(&popup_toggle_gen);
+        let toggle_popup = Rc::clone(&toggle_clipboard_popup);
         let mut last_clipboard_cfg = initial_cfg.clipboard.clone();
 
         glib::MainContext::default().spawn_local(async move {
@@ -818,73 +953,59 @@ fn build_primary_ui(
                         ClipboardBridgeEvent::ItemsUpdated => {
                             refresh_views();
                         }
+                        ClipboardBridgeEvent::NativePopupAction { action, item_id } => {
+                            match action.as_str() {
+                                "activate" => {
+                                    let auto_paste = state.current_config().clipboard.auto_paste;
+                                    let _ = clip_cmd_tx_loop.send(ClipboardBridgeCmd::ActivateItem {
+                                        id: item_id,
+                                        auto_paste,
+                                    });
+                                }
+                                "toggle_pin" => {
+                                    spawn_clipboard_item_op(
+                                        ClipboardItemOp::TogglePin(item_id),
+                                        &clipboard_store,
+                                        &tokio_handle,
+                                        &toasts,
+                                        &refresh_views,
+                                    );
+                                }
+                                "delete" => {
+                                    spawn_clipboard_item_op(
+                                        ClipboardItemOp::Delete(item_id),
+                                        &clipboard_store,
+                                        &tokio_handle,
+                                        &toasts,
+                                        &refresh_views,
+                                    );
+                                }
+                                "clear_unpinned" => {
+                                    spawn_clipboard_item_op(
+                                        ClipboardItemOp::ClearUnpinned,
+                                        &clipboard_store,
+                                        &tokio_handle,
+                                        &toasts,
+                                        &refresh_views,
+                                    );
+                                }
+                                "dismissed" => {}
+                                other => {
+                                    debug!(
+                                        action = other,
+                                        item_id,
+                                        "ignoring unknown NativePopupAction"
+                                    );
+                                }
+                            }
+                        }
                     },
                     UiEvent::PortalShortcut(portal_evt) => match portal_evt {
                         PortalShortcutEvent::Activated => {
                             if !state.current_config().clipboard.enabled {
                                 continue;
                             }
-                            if popup_ref.is_visible() {
-                                toggle_gen.set(toggle_gen.get().wrapping_add(1));
-                                popup_ref.hide_popup();
-                                let _ = clip_cmd_tx_loop.send(ClipboardBridgeCmd::DismissToPrevious);
-                            } else {
-                                let my_gen = toggle_gen.get().wrapping_add(1);
-                                toggle_gen.set(my_gen);
-                                let (pos_tx, pos_rx) = tokio::sync::oneshot::channel();
-                                let pos_sent = clip_cmd_tx_loop
-                                    .send(ClipboardBridgeCmd::PreparePopupToggle { reply: pos_tx })
-                                    .is_ok();
-                                let store = Arc::clone(&clipboard_store);
-                                let (tx, rx) = async_channel::bounded(1);
-                                tokio_handle.spawn_blocking(move || {
-                                    let res = store.list_grouped().map_err(|err| err.to_string());
-                                    let _ = tx.send_blocking(res);
-                                });
-                                let (pos_done_tx, pos_done_rx) = async_channel::bounded(1);
-                                if pos_sent {
-                                    tokio_handle.spawn(async move {
-                                        let coords = match tokio::time::timeout(
-                                            std::time::Duration::from_millis(1600),
-                                            pos_rx,
-                                        )
-                                        .await
-                                        {
-                                            Ok(Ok(coords)) => coords,
-                                            Ok(Err(_)) | Err(_) => None,
-                                        };
-                                        let _ = pos_done_tx.send(coords).await;
-                                    });
-                                } else {
-                                    let _ = pos_done_tx.try_send(None);
-                                }
-                                let popup_show = Rc::clone(&popup_ref);
-                                let gen_check = Rc::clone(&toggle_gen);
-                                let toasts_show = toasts.clone();
-                                glib::MainContext::default().spawn_local(async move {
-                                    let grouped_res = rx.recv().await;
-                                    let pos_res = pos_done_rx.recv().await;
-                                    if gen_check.get() != my_gen {
-                                        return;
-                                    }
-                                    if matches!(pos_res, Ok(None)) {
-                                        debug!("PreparePopupToggle returned None; showing popup with current position");
-                                    }
-                                    match grouped_res {
-                                        Ok(Ok(grouped)) => {
-                                            popup_show.set_items(&grouped);
-                                            popup_show.show_popup();
-                                        }
-                                        Ok(Err(err)) => {
-                                            warn!(%err, "failed to load clipboard items for popup");
-                                            toasts_show.add_toast(adw::Toast::new(&format!(
-                                                "读取剪贴板历史失败：{err}"
-                                            )));
-                                        }
-                                        Err(_) => {}
-                                    }
-                                });
-                            }
+                            toggle_popup(true);
                         }
                         PortalShortcutEvent::StateChanged(portal_state) => {
                             clipboard_page.update_portal_state(&portal_state);
@@ -957,6 +1078,7 @@ fn build_primary_ui(
                             trigger_clean_quit(
                                 &app_ref,
                                 &popup_ref,
+                                &clip_cmd_tx_loop,
                                 &backend_tx,
                                 &portal_cmd_tx_loop,
                                 &shutdown,
@@ -966,6 +1088,7 @@ fn build_primary_ui(
                         }
                     },
                     UiEvent::Shutdown => {
+                        let _ = clip_cmd_tx_loop.send(ClipboardBridgeCmd::HideNativePopup);
                         let _ = portal_cmd_tx_loop.send(PortalShortcutCmd::Shutdown);
                         popup_ref.hide_popup();
                         let _ = ui_ref.hold_guard.borrow_mut().take();
@@ -1074,12 +1197,14 @@ fn mutate_and_persist_config<F>(
 fn trigger_clean_quit(
     app: &adw::Application,
     popup: &Rc<ClipboardPopupWindow>,
+    clip_cmd_tx: &mpsc::UnboundedSender<ClipboardBridgeCmd>,
     backend_tx: &mpsc::UnboundedSender<BackendCommand>,
     portal_cmd_tx: &mpsc::UnboundedSender<PortalShortcutCmd>,
     shutdown: &CancellationToken,
     hold_guard: &Rc<RefCell<Option<gio::ApplicationHoldGuard>>>,
 ) {
     debug!("triggering clean Koe shutdown");
+    let _ = clip_cmd_tx.send(ClipboardBridgeCmd::HideNativePopup);
     popup.hide_popup();
     let _ = portal_cmd_tx.send(PortalShortcutCmd::Shutdown);
     let _ = backend_tx.send(BackendCommand::Quit);

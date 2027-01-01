@@ -30,8 +30,9 @@ It captures speech over PipeWire, streams audio to ByteDance Volcengine Doubao
 Streaming ASR, displays live partial transcripts in a bundled GNOME Shell OSD
 capsule extension (koe@silverkurali.org), submits recognized text into the
 focused window via /dev/uinput, and provides integrated clipboard history
-powered by KOE-CopyLite (with clipboardBridge.js and GNOME GlobalShortcuts v2
-portal support) suppressed during voice auto-submit.
+powered by KOE-CopyLite (with native GNOME Shell St overlay popup
+clipboardPopup.js, clipboardBridge.js, and GNOME GlobalShortcuts v2 portal
+support) with double-layer suppression during voice-to-text output.
 
 %prep
 %autosetup -n %{name}-%{version}
@@ -63,6 +64,9 @@ install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/extension.js \
 
 install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/clipboardBridge.js \
     %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/clipboardBridge.js
+
+install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/clipboardPopup.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/clipboardPopup.js
 
 install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/stylesheet.css \
     %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/stylesheet.css
@@ -109,16 +113,17 @@ update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/metadata.json
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/extension.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/clipboardBridge.js
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/clipboardPopup.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/stylesheet.css
 /usr/lib/udev/rules.d/70-koe-uinput.rules
 /usr/lib/modules-load.d/koe-uinput.conf
 
 %changelog
 * Fri Jan 01 2027 SilverKurali <silverkurali@gmail.com> - 0.4.0-1
-- Integrate KOE-CopyLite clipboard history sidebar page ("历史剪贴板") and Style B floating popup
+- Integrate KOE-CopyLite clipboard history sidebar page ("历史剪贴板") and native GNOME Shell St overlay popup (clipboardPopup.js, zero Dash-to-Dock conflict, GTK4 fallback when offline)
 - Switch clipboard global shortcuts to GNOME's official XDG Desktop Portal GlobalShortcuts v2 (removing key-grab/toggle-message-tray hacks from clipboardBridge.js)
 - Add a bottom-left "退出 Koe" full-exit button in the sidebar sharing the clean quit path
-- Suppress clipboard capture during voice auto-submit and restore cooldown to avoid polluting clipboard history
+- Add double-layer voice-to-text clipboard anti-pollution suppression (750 ms post-restore cooldown + 3 s SHA-256 content hash suppression across paste_autotype and copy_clipboard)
 - Add OpenClipboardPage Shell D-Bus method, top bar menu shortcut, and [clipboard] config section
 - Add dynamic /dev/input evdev keyboard hotplug re-attach and SYN_DROPPED/disconnect key-state recovery
 

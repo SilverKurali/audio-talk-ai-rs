@@ -22,7 +22,7 @@
       <li>Bundled GNOME Shell 50/51 extension with OSD capsule and top bar indicator</li>
       <li>Real-time Doubao Streaming ASR with hotwords support and encrypted local credentials</li>
       <li>Searchable, exportable transcription history and built-in environment diagnostics</li>
-      <li>Integrated clipboard history popup and sidebar page powered by KOE-CopyLite with GNOME GlobalShortcuts v2 portal support and voice auto-submit anti-pollution suppression</li>
+      <li>Integrated clipboard history sidebar page and native GNOME Shell St overlay popup powered by KOE-CopyLite (zero Dash-to-Dock conflict, GTK4 fallback when offline), GNOME GlobalShortcuts v2 portal support, and double-layer voice-to-text clipboard anti-pollution suppression</li>
     </ul>
   </description>
   <launchable type="desktop-id">org.silverkurali.Koe.desktop</launchable>
@@ -47,11 +47,15 @@
       <description>
         <p>
           Integrates KOE-CopyLite clipboard history directly into Koe with a new
-          "历史剪贴板" sidebar page, a Style B floating popup bound via GNOME's
-          official XDG Desktop Portal GlobalShortcuts v2, a streamlined
+          "历史剪贴板" sidebar page, a native GNOME Shell St / uiGroup overlay
+          popup (clipboardPopup.js, zero Meta.Window and zero Dash-to-Dock
+          conflict, with GTK4 fallback when offline) bound via GNOME's official
+          XDG Desktop Portal GlobalShortcuts v2, a streamlined
           koe@silverkurali.org clipboardBridge.js, a bottom-left "退出 Koe" sidebar
           quit button, Shell D-Bus OpenClipboardPage integration, [clipboard]
-          configuration, and voice auto-submit anti-pollution suppression.
+          configuration, and double-layer voice-to-text clipboard anti-pollution
+          suppression (750 ms post-restore cooldown + 3 s SHA-256 content-hash
+          suppression across paste_autotype and copy_clipboard).
         </p>
         <p>
           Fixes external keyboard hotplug reconnection via /dev/input watching

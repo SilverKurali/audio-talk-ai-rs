@@ -24,6 +24,8 @@ const KEY_V: u16 = 47;
 const KEY_INSERT: u16 = 110;
 const BUS_VIRTUAL: u16 = 0x06;
 const UINPUT_MAX_NAME_SIZE: usize = 80;
+const VOICE_TEXT_SUPPRESSION_TTL: Duration = Duration::from_secs(3);
+const RESTORED_CLIPBOARD_SUPPRESSION_TTL: Duration = Duration::from_secs(2);
 const SHIFT_INSERT_KEY_EVENTS: &[(u16, i32)] = &[
     (KEY_LEFTSHIFT, 1),
     (KEY_INSERT, 1),
@@ -88,7 +90,8 @@ impl WaylandOutputDispatcher {
     {
         // Hold suppression across read, dictated write, paste, and delayed restore so
         // clipboard history never records voice dictation or the restored prior entry.
-        // Dropping the guard starts the 350 ms post-restore cooldown.
+        // Dropping the guard starts the 750 ms post-restore cooldown; SHA-256 content-hash
+        // suppression covers dictated text (3 s) and restored prior clipboard (2 s).
         let _suppress_guard = self
             .clipboard_suppressor
             .as_ref()
@@ -103,6 +106,10 @@ impl WaylandOutputDispatcher {
             }
         };
 
+        if let Some(s) = self.clipboard_suppressor.as_ref() {
+            s.suppress_text(text, VOICE_TEXT_SUPPRESSION_TTL);
+        }
+
         // Write both CLIPBOARD and PRIMARY on GNOME Wayland so GTK apps, browsers,
         // and terminals reliably paste the recognized text on Shift+Insert.
         write(text.to_string()).await?;
@@ -110,16 +117,22 @@ impl WaylandOutputDispatcher {
         tokio::time::sleep(pre_paste_delay).await;
 
         if let Err(err) = simulate_paste().await {
-            if let Some(prev) = orig
-                && let Err(rerr) = write(prev).await
-            {
-                debug!("failed to restore clipboard after paste failure: {rerr}");
+            if let Some(prev) = orig {
+                if let Some(s) = self.clipboard_suppressor.as_ref() {
+                    s.suppress_text(&prev, RESTORED_CLIPBOARD_SUPPRESSION_TTL);
+                }
+                if let Err(rerr) = write(prev).await {
+                    debug!("failed to restore clipboard after paste failure: {rerr}");
+                }
             }
             return Err(format!("simulate paste: {err}"));
         }
 
         if let Some(prev) = orig {
             tokio::time::sleep(restore_delay).await;
+            if let Some(s) = self.clipboard_suppressor.as_ref() {
+                s.suppress_text(&prev, RESTORED_CLIPBOARD_SUPPRESSION_TTL);
+            }
             if let Err(rerr) = write(prev).await {
                 debug!("failed to restore Wayland clipboard: {rerr}");
             }
@@ -128,12 +141,28 @@ impl WaylandOutputDispatcher {
         debug!(text_len = text.len(), "wayland uinput autotype done");
         Ok(())
     }
+
+    async fn copy_clipboard_with<WFut>(
+        &self,
+        text: &str,
+        write: impl FnOnce(String) -> WFut,
+    ) -> Result<(), String>
+    where
+        WFut: Future<Output = Result<(), String>>,
+    {
+        let _suppress_guard = self.clipboard_suppressor.as_ref().map(|s| {
+            s.suppress_text(text, VOICE_TEXT_SUPPRESSION_TTL);
+            s.begin_suppression(DEFAULT_SUPPRESSION_COOLDOWN)
+        });
+        write(text.to_string()).await
+    }
 }
 
 #[async_trait]
 impl OutputDispatcher for WaylandOutputDispatcher {
     async fn copy_clipboard(&self, text: &str) -> Result<(), String> {
-        clipboard_write(text).await
+        self.copy_clipboard_with(text, |s| async move { clipboard_write(&s).await })
+            .await
     }
 
     async fn paste_autotype(&self, text: &str) -> Result<(), String> {
@@ -333,13 +362,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn paste_autotype_suppresses_write_restore_and_350ms_cooldown() {
+    async fn paste_autotype_suppresses_write_restore_and_750ms_cooldown() {
         use std::sync::{Arc, Mutex};
         use std::time::Instant;
 
         use koe_copylite_core::{ClipboardSuppressor, DEFAULT_SUPPRESSION_COOLDOWN};
 
-        assert_eq!(DEFAULT_SUPPRESSION_COOLDOWN, Duration::from_millis(350));
+        assert_eq!(DEFAULT_SUPPRESSION_COOLDOWN, Duration::from_millis(750));
 
         let base = Instant::now();
         let elapsed = Arc::new(Mutex::new(Duration::ZERO));
@@ -417,7 +446,7 @@ mod tests {
         assert_eq!(recorded[2].0, "paste");
         assert!(
             recorded[2].1,
-            "suppressor must remain active during paste at 400ms (>350ms)"
+            "suppressor must remain active during paste at 400ms"
         );
         assert_eq!(recorded[3].0, "write:previous clipboard");
         assert!(
@@ -434,18 +463,45 @@ mod tests {
             suppressor.is_suppressed(),
             "suppressor must remain active immediately after restore (450ms)"
         );
-        *elapsed.lock().unwrap() += Duration::from_millis(349);
-        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(799));
+        *elapsed.lock().unwrap() += Duration::from_millis(749);
+        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(1199));
         assert!(
             suppressor.is_suppressed(),
-            "suppressor must remain active at 349ms after restore (799ms)"
+            "suppressor must remain active at 749ms after restore (1199ms)"
         );
         *elapsed.lock().unwrap() += Duration::from_millis(1);
-        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(800));
+        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(1200));
         assert!(
             !suppressor.is_suppressed(),
-            "suppressor must expire at 350ms after restore (800ms)"
+            "suppressor must expire at 750ms after restore (1200ms)"
         );
+        assert!(
+            !suppressor.is_text_suppressed("unrelated text"),
+            "unrelated text must not stay suppressed after 750ms cooldown"
+        );
+        // Content-hash layer stays active past the 750ms guard:
+        // prev was registered at t=400ms with 2s TTL (expires t=2400ms),
+        // dictated text was registered at t=0ms with 3s TTL (expires t=3000ms).
+        assert!(suppressor.is_text_suppressed("previous clipboard"));
+        assert!(suppressor.is_text_suppressed("dictated text"));
+
+        *elapsed.lock().unwrap() += Duration::from_millis(1199);
+        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(2399));
+        assert!(suppressor.is_text_suppressed("previous clipboard"));
+        assert!(suppressor.is_text_suppressed("dictated text"));
+
+        *elapsed.lock().unwrap() += Duration::from_millis(1);
+        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(2400));
+        assert!(!suppressor.is_text_suppressed("previous clipboard"));
+        assert!(suppressor.is_text_suppressed("dictated text"));
+
+        *elapsed.lock().unwrap() += Duration::from_millis(599);
+        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(2999));
+        assert!(suppressor.is_text_suppressed("dictated text"));
+
+        *elapsed.lock().unwrap() += Duration::from_millis(1);
+        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(3000));
+        assert!(!suppressor.is_text_suppressed("dictated text"));
     }
 
     #[tokio::test]
@@ -504,7 +560,7 @@ mod tests {
         assert!(err.contains("simulate paste: uinput unavailable"));
         assert!(
             *paste_suppressed.lock().unwrap(),
-            "suppressor must remain active during failing paste at 400ms (>350ms)"
+            "suppressor must remain active during failing paste at 400ms"
         );
         assert_eq!(
             *restored_while_suppressed.lock().unwrap(),
@@ -515,11 +571,70 @@ mod tests {
         );
         assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(450));
         assert!(suppressor.is_suppressed());
-        *elapsed.lock().unwrap() += Duration::from_millis(349);
-        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(799));
+        *elapsed.lock().unwrap() += Duration::from_millis(749);
+        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(1199));
         assert!(suppressor.is_suppressed());
+        *elapsed.lock().unwrap() += Duration::from_millis(1);
+        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(1200));
+        assert!(!suppressor.is_suppressed());
+        assert!(!suppressor.is_text_suppressed("unrelated text"));
+        assert!(suppressor.is_text_suppressed("previous clipboard"));
+        assert!(suppressor.is_text_suppressed("dictated text"));
+    }
+
+    #[tokio::test]
+    async fn copy_clipboard_suppresses_dictated_text_with_cooldown_and_3s_hash() {
+        use std::sync::{Arc, Mutex};
+        use std::time::Instant;
+
+        use koe_copylite_core::ClipboardSuppressor;
+
+        let base = Instant::now();
+        let elapsed = Arc::new(Mutex::new(Duration::ZERO));
+        let elapsed_for_clock = Arc::clone(&elapsed);
+        let clock = Arc::new(move || base + *elapsed_for_clock.lock().unwrap());
+        let suppressor = Arc::new(ClipboardSuppressor::with_clock(clock));
+        let dispatcher = WaylandOutputDispatcher::with_clipboard_suppressor(Arc::clone(&suppressor));
+
+        let observed = Arc::new(Mutex::new(None));
+        let observed_ref = Arc::clone(&observed);
+        let sup_ref = Arc::clone(&suppressor);
+        let elapsed_ref = Arc::clone(&elapsed);
+
+        dispatcher
+            .copy_clipboard_with("voice copy output", |text| async move {
+                *elapsed_ref.lock().unwrap() += Duration::from_millis(50);
+                *observed_ref.lock().unwrap() = Some((text, sup_ref.is_suppressed()));
+                Ok(())
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            *observed.lock().unwrap(),
+            Some(("voice copy output".to_string(), true))
+        );
+        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(50));
+        assert!(suppressor.is_suppressed());
+
+        *elapsed.lock().unwrap() += Duration::from_millis(749);
+        assert!(suppressor.is_suppressed());
+
         *elapsed.lock().unwrap() += Duration::from_millis(1);
         assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(800));
         assert!(!suppressor.is_suppressed());
+        assert!(!suppressor.is_text_suppressed("other text"));
+        assert!(
+            suppressor.is_text_suppressed("voice copy output"),
+            "dictated copy output must remain suppressed past 750ms cooldown"
+        );
+
+        *elapsed.lock().unwrap() += Duration::from_millis(2199);
+        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(2999));
+        assert!(suppressor.is_text_suppressed("voice copy output"));
+
+        *elapsed.lock().unwrap() += Duration::from_millis(1);
+        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(3000));
+        assert!(!suppressor.is_text_suppressed("voice copy output"));
     }
 }

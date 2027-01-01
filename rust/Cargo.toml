@@ -28,8 +28,8 @@ clap = { version = "4", features = ["derive"] }
 flate2 = "1"
 futures-util = "0.3"
 gtk4 = { version = "0.9", features = ["v4_12"] }
-koe-copylite-core = { git = "https://github.com/SilverKurali/KOE-CopyLite.git", rev = "d9b8b3edbac54fede95fb2e1432586b52d66e3de" }
-koe-copylite-ui = { git = "https://github.com/SilverKurali/KOE-CopyLite.git", rev = "d9b8b3edbac54fede95fb2e1432586b52d66e3de" }
+koe-copylite-core = { git = "https://github.com/SilverKurali/KOE-CopyLite.git", rev = "9edd0fb2f28b6061fed8616f95616a93ba0e7f01" }
+koe-copylite-ui = { git = "https://github.com/SilverKurali/KOE-CopyLite.git", rev = "9edd0fb2f28b6061fed8616f95616a93ba0e7f01" }
 ksni = "0.3"
 libadwaita = { version = "0.7", features = ["v1_4"] }
 libc = "0.2"

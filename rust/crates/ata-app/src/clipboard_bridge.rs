@@ -74,8 +74,25 @@ pub const BRIDGE_INTROSPECT_XML: &str = r#"
       <arg type="b" direction="in" name="is_terminal"/>
       <arg type="b" direction="out" name="scheduled"/>
     </method>
+    <method name="ShowNativePopup">
+      <arg type="i" direction="in" name="x"/>
+      <arg type="i" direction="in" name="y"/>
+      <arg type="s" direction="in" name="items_json"/>
+    </method>
+    <method name="HideNativePopup">
+    </method>
+    <method name="UpdateNativePopup">
+      <arg type="s" direction="in" name="items_json"/>
+    </method>
+    <method name="IsNativePopupVisible">
+      <arg type="b" direction="out" name="visible"/>
+    </method>
     <signal name="ClipboardChanged">
       <arg type="as" name="mime_types"/>
+    </signal>
+    <signal name="PopupAction">
+      <arg type="s" name="action"/>
+      <arg type="x" name="item_id"/>
     </signal>
   </interface>
 </node>"#;
@@ -122,6 +139,7 @@ impl ToggleSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardBridgeEvent {
     ItemsUpdated,
+    NativePopupAction { action: String, item_id: i64 },
 }
 
 #[derive(Debug)]
@@ -129,6 +147,14 @@ pub enum ClipboardBridgeCmd {
     SyncConfig {
         enabled: bool,
     },
+    ToggleNativePopup {
+        items_json: String,
+        reply: oneshot::Sender<Result<bool, String>>,
+    },
+    UpdateNativePopup {
+        items_json: String,
+    },
+    HideNativePopup,
     PreparePopupToggle {
         reply: oneshot::Sender<Option<(i32, i32)>>,
     },
@@ -330,6 +356,7 @@ async fn run_bridge_loop(
 
         let mut proxy: Option<zbus::Proxy<'static>> = None;
         let mut clipboard_stream: Option<zbus::proxy::SignalStream<'static>> = None;
+        let mut popup_action_stream: Option<zbus::proxy::SignalStream<'static>> = None;
 
         let initially_owned = match BusName::try_from(KOE_CLIPBOARD_BRIDGE_BUS_NAME) {
             Ok(name) => dbus.name_has_owner(name).await.unwrap_or(false),
@@ -337,7 +364,14 @@ async fn run_bridge_loop(
         };
 
         if initially_owned
-            && attach_and_sync_proxy(&conn, &state, &mut proxy, &mut clipboard_stream).await
+            && attach_and_sync_proxy(
+                &conn,
+                &state,
+                &mut proxy,
+                &mut clipboard_stream,
+                &mut popup_action_stream,
+            )
+            .await
         {
             info!(bus = KOE_CLIPBOARD_BRIDGE_BUS_NAME, "connected to Koe GNOME Shell clipboard bridge");
         } else {
@@ -388,13 +422,20 @@ async fn run_bridge_loop(
                     if !vanished {
                         info!(bus = KOE_CLIPBOARD_BRIDGE_BUS_NAME, "clipboard bridge owner appeared; attaching");
                         invalidate_captures(&capture_gen, &mut active_capture_cancel);
-                        attach_and_sync_proxy(&conn, &state, &mut proxy, &mut clipboard_stream)
-                            .await;
+                        attach_and_sync_proxy(
+                            &conn,
+                            &state,
+                            &mut proxy,
+                            &mut clipboard_stream,
+                            &mut popup_action_stream,
+                        )
+                        .await;
                     } else {
                         info!(bus = KOE_CLIPBOARD_BRIDGE_BUS_NAME, "clipboard bridge owner vanished");
                         invalidate_captures(&capture_gen, &mut active_capture_cancel);
                         proxy = None;
                         clipboard_stream = None;
+                        popup_action_stream = None;
                     }
                 }
                 clip = next_optional_signal(&mut clipboard_stream) => {
@@ -422,6 +463,16 @@ async fn run_bridge_loop(
                         }
                     }
                 }
+                popup_act = next_optional_signal(&mut popup_action_stream) => {
+                    match popup_act {
+                        Some(msg) => {
+                            handle_popup_action_signal(&msg, &event_tx);
+                        }
+                        None => {
+                            popup_action_stream = None;
+                        }
+                    }
+                }
             }
         }
     }
@@ -432,6 +483,7 @@ async fn attach_and_sync_proxy(
     state: &BridgeRuntimeState,
     proxy_slot: &mut Option<zbus::Proxy<'static>>,
     clipboard_stream: &mut Option<zbus::proxy::SignalStream<'static>>,
+    popup_action_stream: &mut Option<zbus::proxy::SignalStream<'static>>,
 ) -> bool {
     let built = zbus::proxy::Builder::<'static, zbus::Proxy<'static>>::new(conn)
         .destination(KOE_CLIPBOARD_BRIDGE_BUS_NAME)
@@ -451,6 +503,7 @@ async fn attach_and_sync_proxy(
     let Ok(clip_sig) = proxy.receive_signal("ClipboardChanged").await else {
         return false;
     };
+    let action_sig = proxy.receive_signal("PopupAction").await.ok();
 
     if let Err(err) = call_with_timeout::<_, ()>(&proxy, "SetConfig", &(state.enabled,)).await {
         debug!(error = %err, "initial SetConfig on clipboard bridge failed");
@@ -458,7 +511,19 @@ async fn attach_and_sync_proxy(
 
     *proxy_slot = Some(proxy);
     *clipboard_stream = Some(clip_sig);
+    *popup_action_stream = action_sig;
     true
+}
+
+fn handle_popup_action_signal(
+    msg: &zbus::Message,
+    event_tx: &mpsc::UnboundedSender<ClipboardBridgeEvent>,
+) {
+    let Ok((action, item_id)) = msg.body().deserialize::<(String, i64)>() else {
+        debug!("ignoring malformed PopupAction signal");
+        return;
+    };
+    let _ = event_tx.send(ClipboardBridgeEvent::NativePopupAction { action, item_id });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -487,6 +552,11 @@ async fn wait_or_handle_offline(
                             invalidate_captures(capture_gen, active_capture_cancel);
                         }
                     }
+                    Some(ClipboardBridgeCmd::ToggleNativePopup { reply, .. }) => {
+                        let _ = reply.send(Ok(false));
+                    }
+                    Some(ClipboardBridgeCmd::UpdateNativePopup { .. })
+                    | Some(ClipboardBridgeCmd::HideNativePopup) => {}
                     Some(ClipboardBridgeCmd::PreparePopupToggle { reply }) => {
                         let _ = reply.send(None);
                     }
@@ -541,6 +611,35 @@ where
     Some((coords.x, coords.y))
 }
 
+async fn toggle_native_popup_with<VisFut, HideFut, SnapFut, ShowFut>(
+    has_proxy: bool,
+    items_json: String,
+    is_visible: impl FnOnce() -> VisFut,
+    hide_popup: impl FnOnce() -> HideFut,
+    fetch_snapshot: impl FnOnce() -> SnapFut,
+    show_popup: impl FnOnce(i32, i32, String) -> ShowFut,
+) -> Result<bool, String>
+where
+    VisFut: std::future::Future<Output = Result<bool, String>>,
+    HideFut: std::future::Future<Output = Result<(), String>>,
+    SnapFut: std::future::Future<Output = Result<PlacementSnapshotTuple, String>>,
+    ShowFut: std::future::Future<Output = Result<(), String>>,
+{
+    if !has_proxy {
+        return Ok(false);
+    }
+    if is_visible().await? {
+        hide_popup().await?;
+        return Ok(true);
+    }
+    let snapshot_tuple = fetch_snapshot().await?;
+    let coords = compute_popup_position(placement_from_toggle(ToggleSnapshot::from_tuple(
+        snapshot_tuple,
+    )));
+    show_popup(coords.x, coords.y, items_json).await?;
+    Ok(true)
+}
+
 async fn handle_command(
     cmd: ClipboardBridgeCmd,
     state: &mut BridgeRuntimeState,
@@ -560,6 +659,54 @@ async fn handle_command(
                 && let Err(err) = call_with_timeout::<_, ()>(proxy, "SetConfig", &(enabled,)).await
             {
                 warn!(error = %err, "clipboard bridge SetConfig failed");
+            }
+        }
+        ClipboardBridgeCmd::ToggleNativePopup { items_json, reply } => {
+            let res = toggle_native_popup_with(
+                proxy.is_some(),
+                items_json,
+                || async move {
+                    let active = proxy.expect("checked proxy.is_some()");
+                    call_with_timeout::<_, bool>(active, "IsNativePopupVisible", &()).await
+                },
+                || async move {
+                    let active = proxy.expect("checked proxy.is_some()");
+                    call_with_timeout::<_, ()>(active, "HideNativePopup", &()).await
+                },
+                || async move {
+                    let active = proxy.expect("checked proxy.is_some()");
+                    call_with_timeout::<_, PlacementSnapshotTuple>(
+                        active,
+                        "GetPlacementSnapshot",
+                        &(),
+                    )
+                    .await
+                },
+                |x, y, json| async move {
+                    let active = proxy.expect("checked proxy.is_some()");
+                    call_with_timeout::<_, ()>(active, "ShowNativePopup", &(x, y, json)).await
+                },
+            )
+            .await;
+            if let Err(ref err) = res {
+                debug!(error = %err, "clipboard bridge ToggleNativePopup failed");
+            }
+            let _ = reply.send(res);
+        }
+        ClipboardBridgeCmd::UpdateNativePopup { items_json } => {
+            if let Some(proxy) = proxy
+                && let Err(err) =
+                    call_with_timeout::<_, ()>(proxy, "UpdateNativePopup", &(items_json,)).await
+            {
+                debug!(error = %err, "clipboard bridge UpdateNativePopup failed");
+            }
+        }
+        ClipboardBridgeCmd::HideNativePopup => {
+            if let Some(proxy) = proxy
+                && let Err(err) =
+                    call_with_timeout::<_, ()>(proxy, "HideNativePopup", &()).await
+            {
+                debug!(error = %err, "clipboard bridge HideNativePopup failed");
             }
         }
         ClipboardBridgeCmd::PreparePopupToggle { reply } => {
@@ -776,6 +923,30 @@ where
     }
 }
 
+fn persist_captured_payload(
+    store: &ClipboardStore,
+    suppressor: &ClipboardSuppressor,
+    kind: PayloadKind,
+    bytes: &[u8],
+) -> Result<Option<koe_copylite_core::ClipboardItem>, String> {
+    match kind {
+        PayloadKind::Image => store.insert_image(bytes).map_err(|e| e.to_string()),
+        PayloadKind::Text => match std::str::from_utf8(bytes) {
+            Ok(text) => {
+                if suppressor.is_text_suppressed(text) {
+                    debug!("ignoring text clipboard payload suppressed by content hash");
+                    return Ok(None);
+                }
+                store.insert_text(text).map_err(|e| e.to_string())
+            }
+            Err(err) => {
+                debug!(error = %err, "ignoring non-UTF-8 text clipboard payload");
+                Ok(None)
+            }
+        },
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_clipboard_capture(
     proxy: &zbus::Proxy<'static>,
@@ -887,16 +1058,7 @@ fn spawn_clipboard_capture(
             {
                 return Ok(None);
             }
-            match kind {
-                PayloadKind::Image => store_clone.insert_image(&bytes).map_err(|e| e.to_string()),
-                PayloadKind::Text => match std::str::from_utf8(&bytes) {
-                    Ok(text) => store_clone.insert_text(text).map_err(|e| e.to_string()),
-                    Err(err) => {
-                        debug!(error = %err, "ignoring non-UTF-8 text clipboard payload");
-                        Ok(None)
-                    }
-                },
-            }
+            persist_captured_payload(&store_clone, &suppressor_check, kind, &bytes)
         })
         .await;
 
@@ -978,6 +1140,10 @@ mod tests {
             "PositionPopup",
             "ActivatePreviousWindow",
             "PasteToPrevious",
+            "ShowNativePopup",
+            "HideNativePopup",
+            "UpdateNativePopup",
+            "IsNativePopupVisible",
         ] {
             let needle = format!(r#"<method name="{method}">"#);
             assert!(
@@ -990,15 +1156,17 @@ mod tests {
             );
         }
 
-        let clip_signal = r#"<signal name="ClipboardChanged">"#;
-        assert!(
-            BRIDGE_INTROSPECT_XML.contains(clip_signal),
-            "Rust XML missing signal ClipboardChanged"
-        );
-        assert!(
-            js.contains(clip_signal),
-            "clipboardBridge.js XML missing signal ClipboardChanged"
-        );
+        for signal in ["ClipboardChanged", "PopupAction"] {
+            let needle = format!(r#"<signal name="{signal}">"#);
+            assert!(
+                BRIDGE_INTROSPECT_XML.contains(&needle),
+                "Rust XML missing signal {signal}"
+            );
+            assert!(
+                js.contains(&needle),
+                "clipboardBridge.js XML missing signal {signal}"
+            );
+        }
 
         for removed in [
             "RestoreSystemSuperV",
@@ -1396,5 +1564,114 @@ mod tests {
         let reply = reply_rx.await.unwrap();
         assert!(reply.is_err());
         assert_eq!(capture_gen.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn persist_captured_payload_rejects_voice_suppressed_text_after_time_guard() {
+        use std::sync::Mutex;
+        use std::time::Instant;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = ClipboardStore::open(&dir.path().join("clip"), 10).unwrap();
+
+        let base = Instant::now();
+        let elapsed = Arc::new(Mutex::new(Duration::ZERO));
+        let elapsed_for_clock = Arc::clone(&elapsed);
+        let suppressor =
+            ClipboardSuppressor::with_clock(Arc::new(move || base + *elapsed_for_clock.lock().unwrap()));
+
+        suppressor.suppress_text("dictated secret", Duration::from_secs(3));
+        let guard = suppressor.begin_suppression(DEFAULT_SUPPRESSION_COOLDOWN);
+        drop(guard);
+        *elapsed.lock().unwrap() += Duration::from_millis(750);
+        assert!(
+            !suppressor.is_suppressed(),
+            "time guard must already be expired"
+        );
+        assert!(suppressor.is_text_suppressed("dictated secret"));
+
+        let skipped = persist_captured_payload(
+            &store,
+            &suppressor,
+            PayloadKind::Text,
+            b"dictated secret",
+        )
+        .unwrap();
+        assert!(skipped.is_none(), "voice-suppressed text must be skipped");
+
+        let allowed = persist_captured_payload(
+            &store,
+            &suppressor,
+            PayloadKind::Text,
+            b"normal user copy",
+        )
+        .unwrap()
+        .expect("unrelated text must be stored");
+
+        let grouped = store.list_grouped().unwrap();
+        assert_eq!(grouped.recent.len(), 1);
+        assert_eq!(grouped.recent[0].id, allowed.id);
+        assert_eq!(
+            store.get_raw_payload(allowed.id).unwrap().unwrap().bytes,
+            b"normal user copy"
+        );
+    }
+
+    #[tokio::test]
+    async fn toggle_native_popup_with_handles_offline_hide_and_show() {
+        let sample: PlacementSnapshotTuple =
+            (100, 80, 800, 600, true, 420, 300, 0, 32, 1920, 1048);
+        let expected = popup_coords_from_toggle(ToggleSnapshot::from_tuple(sample));
+
+        let offline = toggle_native_popup_with(
+            false,
+            "{}".to_string(),
+            || async { panic!("must not query offline") },
+            || async { panic!("must not hide offline") },
+            || async { panic!("must not snapshot offline") },
+            |_, _, _| async { panic!("must not show offline") },
+        )
+        .await;
+        assert_eq!(offline, Ok(false));
+
+        let mut hid = false;
+        let hide_res = toggle_native_popup_with(
+            true,
+            "{}".to_string(),
+            || async { Ok(true) },
+            || async {
+                hid = true;
+                Ok(())
+            },
+            || async { panic!("must not snapshot when hiding") },
+            |_, _, _| async { panic!("must not show when hiding") },
+        )
+        .await;
+        assert_eq!(hide_res, Ok(true));
+        assert!(hid);
+
+        let mut shown = None;
+        let shown_slot = &mut shown;
+        let show_res = toggle_native_popup_with(
+            true,
+            r#"{"pinned":[],"recent":[]}"#.to_string(),
+            || async { Ok(false) },
+            || async { panic!("must not hide when showing") },
+            || async { Ok(sample) },
+            |x, y, json| async move {
+                *shown_slot = Some((x, y, json));
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(show_res, Ok(true));
+        assert_eq!(
+            shown,
+            Some((
+                expected.x,
+                expected.y,
+                r#"{"pinned":[],"recent":[]}"#.to_string()
+            ))
+        );
     }
 }

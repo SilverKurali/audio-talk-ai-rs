@@ -40,9 +40,11 @@ jobs:
         run: |
           node --check packaging/gnome-extension/koe@silverkurali.org/extension.js
           node --check packaging/gnome-extension/koe@silverkurali.org/clipboardBridge.js
+          node --check packaging/gnome-extension/koe@silverkurali.org/clipboardPopup.js
           jq -e '.uuid == "koe@silverkurali.org" and (."shell-version" | index("50") != null and index("51") != null)' \
             packaging/gnome-extension/koe@silverkurali.org/metadata.json
           ! rg -q 'async\s+disable\b' packaging/gnome-extension/koe@silverkurali.org/
+          ! rg -q 'vertical:\s*true' packaging/gnome-extension/koe@silverkurali.org/
 
       - name: Validate RPM script, XML metadata, and version parity
         run: |
@@ -157,6 +159,7 @@ jobs:
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/metadata.json \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/extension.js \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/clipboardBridge.js \
+                /usr/share/gnome-shell/extensions/koe@silverkurali.org/clipboardPopup.js \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/stylesheet.css \
                 /usr/lib/udev/rules.d/70-koe-uinput.rules \
                 /usr/lib/modules-load.d/koe-uinput.conf \

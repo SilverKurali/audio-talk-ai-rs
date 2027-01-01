@@ -3,6 +3,8 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 
+import {ClipboardOverlayPopup} from './clipboardPopup.js';
+
 export const DEFAULT_SERVICE_NAME = 'org.silverkurali.Koe.ClipboardBridge';
 export const DEFAULT_OBJECT_PATH = '/org/silverkurali/Koe/ClipboardBridge';
 export const DEFAULT_INTERFACE_NAME = 'org.silverkurali.Koe.ClipboardBridge';
@@ -82,8 +84,25 @@ function buildInterfaceXml(interfaceName) {
       <arg type="b" direction="in" name="is_terminal"/>
       <arg type="b" direction="out" name="scheduled"/>
     </method>
+    <method name="ShowNativePopup">
+      <arg type="i" direction="in" name="x"/>
+      <arg type="i" direction="in" name="y"/>
+      <arg type="s" direction="in" name="items_json"/>
+    </method>
+    <method name="HideNativePopup">
+    </method>
+    <method name="UpdateNativePopup">
+      <arg type="s" direction="in" name="items_json"/>
+    </method>
+    <method name="IsNativePopupVisible">
+      <arg type="b" direction="out" name="visible"/>
+    </method>
     <signal name="ClipboardChanged">
       <arg type="as" name="mime_types"/>
+    </signal>
+    <signal name="PopupAction">
+      <arg type="s" name="action"/>
+      <arg type="x" name="item_id"/>
     </signal>
   </interface>
 </node>`;
@@ -149,6 +168,7 @@ export class ClipboardBridge {
 
         this._dbusImpl = null;
         this._busOwnerId = 0;
+        this._nativePopup = null;
     }
 
     enable({enabled = true} = {}) {
@@ -182,6 +202,8 @@ export class ClipboardBridge {
         this._clearTimers();
         this._cancelPendingReads();
         this._disconnectSignals();
+        this._nativePopup?.destroy();
+        this._nativePopup = null;
         this._clearPrevWindow();
         this._clearWindowWatchers();
         this._unexportDbus();
@@ -316,6 +338,51 @@ export class ClipboardBridge {
         });
 
         return true;
+    }
+
+    showNativePopup(x, y, itemsJson) {
+        if (this._destroyed)
+            return;
+        const payload = JSON.parse(itemsJson);
+        const focused = global.display.get_focus_window();
+        if (focused && !matchesPopupWindow(focused, this._popupWmClass, this._popupTitle))
+            this._setPrevWindow(focused);
+        this._ensureNativePopup().show(x, y, payload);
+    }
+
+    hideNativePopup() {
+        this._nativePopup?.hide(false);
+    }
+
+    updateNativePopup(itemsJson) {
+        if (this._destroyed || !this._nativePopup)
+            return;
+        const payload = JSON.parse(itemsJson);
+        this._nativePopup.update(payload);
+    }
+
+    isNativePopupVisible() {
+        return Boolean(this._nativePopup?.isVisible());
+    }
+
+    _ensureNativePopup() {
+        if (!this._nativePopup) {
+            this._nativePopup = new ClipboardOverlayPopup({
+                onAction: (action, itemId) => this._handlePopupAction(action, itemId),
+            });
+        }
+        return this._nativePopup;
+    }
+
+    _handlePopupAction(action, itemId) {
+        if (this._destroyed)
+            return;
+        if (action === 'activate' && this._nativePopup?.isVisible())
+            this._nativePopup.hide(false);
+        this._emitSignal(
+            'PopupAction',
+            new GLib.Variant('(sx)', [String(action), Number(itemId) || 0])
+        );
     }
 
     _connectSelection() {
@@ -599,6 +666,18 @@ export class ClipboardBridge {
             },
             PasteToPrevious(isTerminal) {
                 return self.pasteViaVirtualKeyboard(isTerminal);
+            },
+            ShowNativePopup(x, y, itemsJson) {
+                self.showNativePopup(x, y, itemsJson);
+            },
+            HideNativePopup() {
+                self.hideNativePopup();
+            },
+            UpdateNativePopup(itemsJson) {
+                self.updateNativePopup(itemsJson);
+            },
+            IsNativePopupVisible() {
+                return self.isNativePopupVisible();
             },
         };
 

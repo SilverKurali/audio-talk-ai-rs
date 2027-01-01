@@ -91,3 +91,272 @@
     font-size: 9.5pt;
     font-weight: 600;
 }
+
+
+/* KOE-CopyLite Style B Native GNOME Shell St Overlay Popup */
+
+.koe-clip-popup {
+    width: 356px;
+    max-height: 420px;
+    border-radius: 22px;
+    padding: 14px;
+    spacing: 10px;
+}
+
+.koe-clip-popup.koe-clip-dark {
+    background-color: rgba(30, 30, 34, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.92);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
+}
+
+.koe-clip-popup.koe-clip-light {
+    background-color: rgba(250, 250, 252, 0.97);
+    border: 1px solid rgba(0, 0, 0, 0.10);
+    color: rgba(24, 24, 28, 0.92);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+}
+
+.koe-clip-header {
+    padding: 0 2px 2px 2px;
+    spacing: 8px;
+}
+
+.koe-clip-header-icon {
+    width: 18px;
+    height: 18px;
+}
+
+.koe-clip-title {
+    font-size: 14.5px;
+    font-weight: 700;
+}
+
+.koe-clip-clear-btn {
+    border-radius: 999px;
+    min-height: 26px;
+    padding: 2px 11px;
+    font-size: 12px;
+    font-weight: 600;
+    transition-duration: 120ms;
+}
+
+.koe-clip-dark .koe-clip-clear-btn {
+    background-color: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.86);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.koe-clip-dark .koe-clip-clear-btn:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+}
+
+.koe-clip-light .koe-clip-clear-btn {
+    background-color: rgba(0, 0, 0, 0.055);
+    color: rgba(24, 24, 28, 0.82);
+    border: 1px solid rgba(0, 0, 0, 0.08);
+}
+
+.koe-clip-light .koe-clip-clear-btn:hover {
+    background-color: rgba(0, 0, 0, 0.10);
+}
+
+.koe-clip-clear-btn:insensitive,
+.koe-clip-clear-btn.disabled,
+.koe-clip-clear-btn.disabled:hover {
+    color: rgba(128, 128, 136, 0.55);
+    background-color: rgba(128, 128, 136, 0.08);
+}
+
+.koe-clip-scroll {
+    max-height: 352px;
+    background-color: transparent;
+    border: none;
+}
+
+.koe-clip-content {
+    spacing: 8px;
+}
+
+.koe-clip-section-title {
+    font-size: 11px;
+    font-weight: 700;
+    padding: 4px 0 0 4px;
+}
+
+.koe-clip-dark .koe-clip-section-title {
+    color: rgba(255, 255, 255, 0.50);
+}
+
+.koe-clip-light .koe-clip-section-title {
+    color: rgba(24, 24, 28, 0.50);
+}
+
+.koe-clip-card {
+    border-radius: 14px;
+    padding: 10px 10px 10px 13px;
+    spacing: 8px;
+    border: 1px solid transparent;
+    transition-duration: 120ms;
+}
+
+.koe-clip-dark .koe-clip-card {
+    background-color: rgba(255, 255, 255, 0.065);
+}
+
+.koe-clip-dark .koe-clip-card:hover {
+    background-color: rgba(255, 255, 255, 0.11);
+}
+
+.koe-clip-dark .koe-clip-card.focused {
+    background-color: rgba(120, 174, 237, 0.22);
+    border-color: rgba(120, 174, 237, 0.72);
+}
+
+.koe-clip-light .koe-clip-card {
+    background-color: rgba(0, 0, 0, 0.042);
+}
+
+.koe-clip-light .koe-clip-card:hover {
+    background-color: rgba(0, 0, 0, 0.078);
+}
+
+.koe-clip-light .koe-clip-card.focused {
+    background-color: rgba(53, 132, 228, 0.14);
+    border-color: rgba(53, 132, 228, 0.65);
+}
+
+.koe-clip-card-body {
+    padding: 0;
+    border: none;
+    background-color: transparent;
+}
+
+.koe-clip-card-body:hover,
+.koe-clip-card-body:active,
+.koe-clip-card-body:focus {
+    background-color: transparent;
+}
+
+.koe-clip-card-text {
+    font-size: 13px;
+    max-height: 36px;
+}
+
+.koe-clip-dark .koe-clip-card-text {
+    color: rgba(255, 255, 255, 0.90);
+}
+
+.koe-clip-light .koe-clip-card-text {
+    color: rgba(24, 24, 28, 0.90);
+}
+
+.koe-clip-image-frame {
+    border-radius: 9px;
+    height: 60px;
+}
+
+.koe-clip-dark .koe-clip-image-frame {
+    background-color: rgba(255, 255, 255, 0.06);
+}
+
+.koe-clip-light .koe-clip-image-frame {
+    background-color: rgba(0, 0, 0, 0.06);
+}
+
+.koe-clip-image-pill {
+    background-color: rgba(0, 0, 0, 0.62);
+    color: rgba(255, 255, 255, 0.95);
+    font-size: 10.5px;
+    font-weight: 600;
+    border-radius: 6px;
+    padding: 2px 6px;
+    margin: 0 0 5px 5px;
+}
+
+.koe-clip-image-missing {
+    font-size: 11.5px;
+    font-weight: 500;
+}
+
+.koe-clip-dark .koe-clip-image-missing {
+    color: rgba(255, 255, 255, 0.55);
+}
+
+.koe-clip-light .koe-clip-image-missing {
+    color: rgba(24, 24, 28, 0.55);
+}
+
+.koe-clip-card-actions {
+    spacing: 4px;
+}
+
+.koe-clip-action-btn {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border-radius: 999px;
+    border: none;
+    background-color: transparent;
+    transition-duration: 120ms;
+}
+
+.koe-clip-dark .koe-clip-action-btn {
+    color: rgba(255, 255, 255, 0.72);
+}
+
+.koe-clip-dark .koe-clip-action-btn:hover {
+    background-color: rgba(255, 255, 255, 0.12);
+    color: rgba(255, 255, 255, 0.95);
+}
+
+.koe-clip-light .koe-clip-action-btn {
+    color: rgba(24, 24, 28, 0.68);
+}
+
+.koe-clip-light .koe-clip-action-btn:hover {
+    background-color: rgba(0, 0, 0, 0.09);
+    color: rgba(24, 24, 28, 0.95);
+}
+
+.koe-clip-dark .koe-clip-pin-btn.pinned {
+    color: #78aeed;
+    background-color: rgba(120, 174, 237, 0.24);
+}
+
+.koe-clip-dark .koe-clip-pin-btn.pinned:hover {
+    background-color: rgba(120, 174, 237, 0.34);
+}
+
+.koe-clip-light .koe-clip-pin-btn.pinned {
+    color: #3584e4;
+    background-color: rgba(53, 132, 228, 0.16);
+}
+
+.koe-clip-light .koe-clip-pin-btn.pinned:hover {
+    background-color: rgba(53, 132, 228, 0.24);
+}
+
+.koe-clip-dark .koe-clip-delete-btn:hover {
+    color: #ff6961;
+    background-color: rgba(224, 27, 36, 0.20);
+}
+
+.koe-clip-light .koe-clip-delete-btn:hover {
+    color: #c01c28;
+    background-color: rgba(224, 27, 36, 0.13);
+}
+
+.koe-clip-empty {
+    font-size: 13px;
+    font-weight: 500;
+    padding: 24px 0;
+}
+
+.koe-clip-dark .koe-clip-empty {
+    color: rgba(255, 255, 255, 0.45);
+}
+
+.koe-clip-light .koe-clip-empty {
+    color: rgba(24, 24, 28, 0.45);
+}

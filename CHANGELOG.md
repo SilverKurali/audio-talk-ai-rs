@@ -6,17 +6,17 @@ All notable project changes are tracked here.
 
 ### Added
 
-- **集成 `KOE-CopyLite` 历史剪贴板（`历史剪贴板` 侧边栏页面 + 浮窗）**：通过引入独立仓库 `SilverKurali/KOE-CopyLite`（`koe-copylite-core` 开启 `portal` 特性 / `koe-copylite-ui`），主窗口扩展为 4 页面 `AdwNavigationSplitView`，新增 **历史剪贴板** 页面（记录纯文本与图片、置顶/删除/清空非置顶、预览浮窗、选中自动粘贴开关与 **GNOME 官方 `GlobalShortcuts` v2 Portal** 快捷键配置入口）以及 **Style B** 极简悬浮窗（历史数据持久化于 `~/.local/state/koe/clipboard/`，由 SQLite 管理）。
-- **GNOME Shell 50/51 扩展集成 `clipboardBridge.js`**：在 `koe@silverkurali.org` 中打包精简后的 `clipboardBridge.js`，通过 `org.silverkurali.Koe.ClipboardBridge` 提供剪贴板格式枚举/读写、位置快照（`GetPlacementSnapshot`）、浮窗定位（`PositionPopup`）与粘贴路由，彻底移除所有非官方快捷键抢占 / GSettings `toggle-message-tray` 修改逻辑；全局快捷键完全交给 GNOME 50/51 官方 XDG Desktop Portal `GlobalShortcuts` v2（与系统设置 → 键盘原生联动）。
+- **集成 `KOE-CopyLite` 历史剪贴板（`历史剪贴板` 侧边栏页面 + 原生 Shell 浮窗）**：通过引入独立仓库 `SilverKurali/KOE-CopyLite`（`koe-copylite-core` 开启 `portal` 特性 / `koe-copylite-ui`），主窗口扩展为 4 页面 `AdwNavigationSplitView`，新增 **历史剪贴板** 页面（记录纯文本与图片、置顶/删除/清空非置顶、预览浮窗、选中自动粘贴开关与 **GNOME 官方 `GlobalShortcuts` v2 Portal** 快捷键配置入口）以及原生 GNOME Shell `St / uiGroup` **Style B** 浮窗（`clipboardPopup.js`，不创建 `Meta.Window`、不触发 Dash-to-Dock `intellihide`、0 ms 定位在焦点窗口上下，扩展离线时自动回退 GTK4 浮窗；历史数据持久化于 `~/.local/state/koe/clipboard/`，由 SQLite 管理）。
+- **GNOME Shell 50/51 扩展集成 `clipboardBridge.js` 与 `clipboardPopup.js`**：在 `koe@silverkurali.org` 中打包精简后的 `clipboardBridge.js` 与原生 `St / uiGroup` 浮窗 `clipboardPopup.js`，通过 `org.silverkurali.Koe.ClipboardBridge` 提供剪贴板格式枚举/读写、位置快照（`GetPlacementSnapshot`）、浮窗定位（`PositionPopup`）、原生浮窗控制（`ShowNativePopup`、`HideNativePopup`、`UpdateNativePopup`、`IsNativePopupVisible`、`PopupAction` 信号）与粘贴路由，彻底移除所有非官方快捷键抢占 / GSettings `toggle-message-tray` 修改逻辑；全局快捷键完全交给 GNOME 50/51 官方 XDG Desktop Portal `GlobalShortcuts` v2（与系统设置 → 键盘原生联动）。
 - **侧边栏左下角「退出 Koe」按钮**：在 `AdwNavigationSplitView` 侧边栏底部新增带 `application-exit-symbolic` 图标与柔和破坏性悬停提示的 **「退出 Koe」** 按钮（与左上角主菜单复用同一 `trigger_clean_quit` 路径，优雅关闭 Portal 会话与后台服务）。
 - **Shell D-Bus 与顶栏菜单快捷入口**：在 `org.silverkurali.Koe.Shell` 新增无参方法 `OpenClipboardPage`，并在顶栏快捷菜单新增「历史剪贴板」。
 - **`[clipboard]` 配置节与 `/dev/uinput` `Ctrl+V` 粘贴辅助**：`ata-core` 新增 `[clipboard]` 配置（`enabled`、`auto_paste`、`max_items`，默认上限 `50`，范围 `1..=500`；`takeover_super_v` 仅作旧配置反序列化兼容保留），`ata-wayland` 暴露 `simulate_paste_shortcut_uinput` 供剪贴板条目选中后自动粘贴到上一个输入窗口。
-- **语音自动上屏防污染抑制（`ClipboardSuppressor`）**：在 `WaylandOutputDispatcher` 写入语音结果、模拟粘贴、延迟恢复原剪贴板以及恢复后 `350 ms` 冷却窗口期间持续抑制剪贴板历史捕获，防止语音转写临时剪贴板内容污染历史记录。
+- **双层语音转文字防污染抑制（`ClipboardSuppressor`）**：在 `WaylandOutputDispatcher` 的 `paste_autotype` 与 `copy_clipboard` 两条输出路径上同时启用 **750 ms 恢复后冷却守卫 + 3 s SHA-256 文本哈希抑制**（恢复原剪贴板前另加 2 s 哈希抑制），并在剪贴板捕获入库前校验 `is_text_suppressed`，确保语音识别结果绝不会污染剪贴板历史。
 - **README 产品实机界面图、桌面效果样图与项目徽章**：在 `docs/assets/` 新增 4 张 GTK4 + Libadwaita 实机界面截图（语音与豆包 ASR、豆包 2.0 / Vibe Coding 识别优化与热词词库、转写历史、环境诊断与实时日志）及 1 张 GNOME Shell 50/51 原生 OSD 胶囊与顶栏菜单桌面效果样图，并在 `README.md` / `README.en.md` 顶部新增版本、CI、平台、技术栈与许可证徽章，同时为 GitHub 仓库配置 20 个检索 Topics 标签。
 
 ### Changed
 
-- **构建与打包检查覆盖 `clipboardBridge.js`**：在 `packaging/rpm/koe.spec`、`Makefile`（`check` 目标）与 `.github/workflows/ci.yml` 中纳入 `clipboardBridge.js` 安装、payload 校验、JS 语法检查与 `async disable` 禁令检查。
+- **构建与打包检查覆盖 `clipboardBridge.js` 与 `clipboardPopup.js`**：在 `packaging/rpm/koe.spec`、`Makefile`（`check` 目标）与 `.github/workflows/ci.yml` 中纳入 `clipboardBridge.js` / `clipboardPopup.js` 安装、payload 校验、JS 语法检查、`vertical: true` 与 `async disable` 禁令检查。
 - **CI 跳过纯文档变更**：在 `.github/workflows/ci.yml` 中为 `README*.md`、`CHANGELOG.md`、`PROJECT_STRUCTURE.md`、`AGENTS.md` 与 `docs/**` 增加 `paths-ignore`，避免纯文档/配图改动重复触发耗时的 Fedora 容器构建。
 - **项目许可证变更（`LicenseRef-Koe-NC-NA-1.0`）**：将项目许可证由 `GPL-3.0-only` 更换为自定义源码可用非商业许可证 **Koe Non-Commercial + No Anthropic & No Capture License（`LicenseRef-Koe-NC-NA-1.0`）**，综合参考 MITNC-1.0、MITNC-1.1 与 MITNA-1.0，保留严格非商用（仅限个人与学习使用）条款，全面排除 Anthropic, PBC 及旗下/收购/吸收项目、合资与战略/云分发/咨询/研究合作活动、爬虫及经 Claude / Anthropic API 处理，同时包含收购/合作变更自动终止条款与针对不对称研究限制 / VIP 门槛 AI 实验室的行为排除条款；同步更新 `rust/Cargo.toml`（改为 `license-file = "../LICENSE"`）、`packaging/rpm/koe.spec`、`org.silverkurali.Koe.metainfo.xml` 及中英文文档。
 
