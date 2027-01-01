@@ -25,9 +25,9 @@ context_prompt = "当前场景为软件开发与 Vibe Coding（与 AI 编程助�
 hotwords = ["Koe", "Fedora", "Wayland", "Libadwaita", "PipeWire", "Vibe Coding", "GitHub Actions"]
 
 [clipboard]
-enabled = true                       # 是否启用 KOE-CopyLite 剪贴板历史集成
+enabled = true                       # 是否启用 KOE-CopyLite 剪贴板历史集成（全局快捷键通过 GNOME GlobalShortcuts v2 Portal 在界面或系统设置 → 键盘中配置）
 auto_paste = true                    # 选中历史条目后自动通过 /dev/uinput 粘贴
-takeover_super_v = true              # 是否接管 GNOME Shell 的 Super+V 快捷键
+# takeover_super_v = true            # 已弃用，仅为兼容旧配置保留（现已改用 GNOME 官方 GlobalShortcuts v2 Portal）
 max_items = 50                       # 最多保留的非置顶历史条目数（1..=500）
 
 # 当前版本仅支持字节跳动火山引擎豆包流式 ASR（doubao）

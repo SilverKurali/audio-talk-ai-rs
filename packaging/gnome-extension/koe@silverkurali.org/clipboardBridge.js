@@ -2,19 +2,12 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
-import Shell from 'gi://Shell';
-
-import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 export const DEFAULT_SERVICE_NAME = 'org.silverkurali.Koe.ClipboardBridge';
 export const DEFAULT_OBJECT_PATH = '/org/silverkurali/Koe/ClipboardBridge';
 export const DEFAULT_INTERFACE_NAME = 'org.silverkurali.Koe.ClipboardBridge';
 export const DEFAULT_POPUP_WM_CLASS = 'org.silverkurali.KoeCopyLite';
 export const DEFAULT_POPUP_TITLE = 'KOE-CopyLite';
-
-const KEYBINDINGS_SCHEMA = 'org.gnome.shell.keybindings';
-const TOGGLE_MESSAGE_TRAY_KEY = 'toggle-message-tray';
-const SUPER_V_BINDING = '<Super>v';
 
 const MAX_CLIPBOARD_BYTES = 10 * 1024 * 1024;
 const MAX_READ_BYTES = MAX_CLIPBOARD_BYTES + 1;
@@ -40,19 +33,6 @@ const TERMINAL_WM_CLASSES = new Set([
     'com.gexperts.tilix',
 ]);
 
-export function removeSuperVFromBindings(bindings) {
-    if (!Array.isArray(bindings))
-        return [];
-    return bindings.filter(b => String(b).toLowerCase() !== SUPER_V_BINDING.toLowerCase());
-}
-
-export function addSuperVToBindings(bindings) {
-    const list = Array.isArray(bindings) ? bindings.map(b => String(b)) : [];
-    if (list.some(b => b.toLowerCase() === SUPER_V_BINDING.toLowerCase()))
-        return [...list];
-    return [SUPER_V_BINDING, ...list];
-}
-
 export function isTerminalWmClass(wmClass) {
     if (!wmClass)
         return false;
@@ -76,14 +56,19 @@ function buildInterfaceXml(interfaceName) {
     </method>
     <method name="SetConfig">
       <arg type="b" direction="in" name="enabled"/>
-      <arg type="b" direction="in" name="takeover_super_v"/>
-      <arg type="b" direction="in" name="restore_on_disable"/>
     </method>
-    <method name="RestoreSystemSuperV">
-    </method>
-    <method name="GetSuperVStatus">
-      <arg type="b" direction="out" name="grabbed"/>
-      <arg type="b" direction="out" name="taken_over_from_message_tray"/>
+    <method name="GetPlacementSnapshot">
+      <arg type="i" direction="out" name="focused_x"/>
+      <arg type="i" direction="out" name="focused_y"/>
+      <arg type="i" direction="out" name="focused_w"/>
+      <arg type="i" direction="out" name="focused_h"/>
+      <arg type="b" direction="out" name="has_focused"/>
+      <arg type="i" direction="out" name="ptr_x"/>
+      <arg type="i" direction="out" name="ptr_y"/>
+      <arg type="i" direction="out" name="wa_x"/>
+      <arg type="i" direction="out" name="wa_y"/>
+      <arg type="i" direction="out" name="wa_w"/>
+      <arg type="i" direction="out" name="wa_h"/>
     </method>
     <method name="PositionPopup">
       <arg type="i" direction="in" name="x"/>
@@ -99,19 +84,6 @@ function buildInterfaceXml(interfaceName) {
     </method>
     <signal name="ClipboardChanged">
       <arg type="as" name="mime_types"/>
-    </signal>
-    <signal name="ToggleRequested">
-      <arg type="i" name="focused_x"/>
-      <arg type="i" name="focused_y"/>
-      <arg type="i" name="focused_w"/>
-      <arg type="i" name="focused_h"/>
-      <arg type="b" name="has_focused"/>
-      <arg type="i" name="ptr_x"/>
-      <arg type="i" name="ptr_y"/>
-      <arg type="i" name="wa_x"/>
-      <arg type="i" name="wa_y"/>
-      <arg type="i" name="wa_w"/>
-      <arg type="i" name="wa_h"/>
     </signal>
   </interface>
 </node>`;
@@ -146,30 +118,20 @@ export class ClipboardBridge {
         interfaceName = DEFAULT_INTERFACE_NAME,
         popupWmClass = DEFAULT_POPUP_WM_CLASS,
         popupTitle = DEFAULT_POPUP_TITLE,
-        onToggleShortcut = null,
         onClipboardChanged = null,
-        onToggleRequested = null,
     } = {}) {
         this._serviceName = serviceName;
         this._objectPath = objectPath;
         this._interfaceName = interfaceName;
         this._popupWmClass = popupWmClass;
         this._popupTitle = popupTitle;
-        this._onToggleShortcut = onToggleShortcut;
         this._onClipboardChanged = onClipboardChanged;
-        this._onToggleRequested = onToggleRequested;
 
         this._enabled = false;
-        this._takeoverSuperV = false;
-        this._takenOverFromMessageTray = false;
         this._destroyed = false;
-
-        this._grabActionId = Meta.KeyBindingAction.NONE;
-        this._grabName = null;
 
         this._selection = null;
         this._selectionChangedId = 0;
-        this._accelActivatedId = 0;
         this._focusWindowId = 0;
         this._windowCreatedId = 0;
         this._windowMapId = 0;
@@ -187,13 +149,11 @@ export class ClipboardBridge {
 
         this._dbusImpl = null;
         this._busOwnerId = 0;
-        this._keybindingsSettings = null;
     }
 
-    enable({enabled = true, takeoverSuperV = true} = {}) {
+    enable({enabled = true} = {}) {
         this._destroyed = false;
         this._enabled = Boolean(enabled);
-        this._takeoverSuperV = Boolean(takeoverSuperV);
 
         this._exportDbus();
         this._connectSelection();
@@ -202,29 +162,16 @@ export class ClipboardBridge {
         const currentFocus = global.display.get_focus_window();
         if (currentFocus && !matchesPopupWindow(currentFocus, this._popupWmClass, this._popupTitle))
             this._setPrevWindow(currentFocus);
-
-        if (this._enabled && this._takeoverSuperV)
-            this.takeoverSuperV();
     }
 
-    setConfig({enabled, takeoverSuperV, restoreOnDisable} = {}) {
+    setConfig({enabled} = {}) {
         if (this._destroyed)
             return;
         this._enabled = Boolean(enabled);
-        this._takeoverSuperV = Boolean(takeoverSuperV);
-
-        if (this._enabled && this._takeoverSuperV) {
-            this.takeoverSuperV();
-        } else {
-            this._ungrabSuperV();
-            if (restoreOnDisable)
-                this.restoreSuperV();
-        }
     }
 
     /**
      * Strictly synchronous cleanup invoked on extension disable (including screen lock).
-     * Never mutates `org.gnome.shell.keybindings toggle-message-tray`.
      */
     destroy() {
         if (this._destroyed)
@@ -232,7 +179,6 @@ export class ClipboardBridge {
         this._destroyed = true;
         this._enabled = false;
 
-        this._ungrabSuperV();
         this._clearTimers();
         this._cancelPendingReads();
         this._disconnectSignals();
@@ -243,7 +189,6 @@ export class ClipboardBridge {
         this._pendingPosition = null;
         this._virtualKeyboard = null;
         this._selection = null;
-        this._keybindingsSettings = null;
     }
 
     getClipboardFormats() {
@@ -272,6 +217,45 @@ export class ClipboardBridge {
         const source = Meta.SelectionSourceMemory.new(mime, gbytes);
         this._ownSources.add(source);
         this._selection.set_owner(Meta.SelectionType.SELECTION_CLIPBOARD, source);
+    }
+
+    getPlacementSnapshot() {
+        const focused = global.display.get_focus_window();
+        const hasFocused = Boolean(
+            focused && !matchesPopupWindow(focused, this._popupWmClass, this._popupTitle)
+        );
+        if (hasFocused)
+            this._setPrevWindow(focused);
+
+        const focusedRect = hasFocused
+            ? focused.get_frame_rect()
+            : {x: 0, y: 0, width: 0, height: 0};
+        const [ptrX, ptrY] = global.get_pointer();
+
+        let monitorIdx;
+        if (hasFocused)
+            monitorIdx = global.display.get_monitor_index_for_rect(focusedRect);
+        else
+            monitorIdx = global.display.get_current_monitor();
+        if (monitorIdx < 0)
+            monitorIdx = global.display.get_primary_monitor();
+
+        const workspace = global.workspace_manager.get_active_workspace();
+        const workArea = workspace.get_work_area_for_monitor(monitorIdx);
+
+        return [
+            focusedRect.x,
+            focusedRect.y,
+            focusedRect.width,
+            focusedRect.height,
+            hasFocused,
+            ptrX,
+            ptrY,
+            workArea.x,
+            workArea.y,
+            workArea.width,
+            workArea.height,
+        ];
     }
 
     positionPopupWindow(x, y) {
@@ -334,89 +318,6 @@ export class ClipboardBridge {
         return true;
     }
 
-    takeoverSuperV() {
-        if (this._destroyed)
-            return false;
-
-        const settings = this._getKeybindingsSettings();
-        const current = settings.get_strv(TOGGLE_MESSAGE_TRAY_KEY);
-        const next = removeSuperVFromBindings(current);
-        if (next.length !== current.length) {
-            settings.set_strv(TOGGLE_MESSAGE_TRAY_KEY, next);
-            Gio.Settings.sync();
-            this._takenOverFromMessageTray = true;
-        } else if (!current.some(b => String(b).toLowerCase() === SUPER_V_BINDING.toLowerCase())) {
-            this._takenOverFromMessageTray = true;
-        }
-
-        return this._grabSuperV();
-    }
-
-    restoreSuperV() {
-        this._ungrabSuperV();
-
-        const settings = this._getKeybindingsSettings();
-        const current = settings.get_strv(TOGGLE_MESSAGE_TRAY_KEY);
-        const next = addSuperVToBindings(current);
-        if (next.length !== current.length) {
-            settings.set_strv(TOGGLE_MESSAGE_TRAY_KEY, next);
-            Gio.Settings.sync();
-        }
-        this._takenOverFromMessageTray = false;
-    }
-
-    _getKeybindingsSettings() {
-        if (!this._keybindingsSettings)
-            this._keybindingsSettings = new Gio.Settings({schema_id: KEYBINDINGS_SCHEMA});
-        return this._keybindingsSettings;
-    }
-
-    _grabSuperV() {
-        if (this._grabActionId !== Meta.KeyBindingAction.NONE)
-            return true;
-
-        const actionId = global.display.grab_accelerator(
-            SUPER_V_BINDING,
-            Meta.KeyBindingFlags.NONE
-        );
-        if (actionId === Meta.KeyBindingAction.NONE) {
-            console.warn(`[KOE-CopyLite] Failed to grab ${SUPER_V_BINDING}`);
-            return false;
-        }
-
-        this._grabActionId = actionId;
-        const name = Meta.external_binding_name_for_action(actionId);
-        this._grabName = name;
-        if (name) {
-            Main.wm.allowKeybinding(
-                name,
-                Shell.ActionMode.NORMAL | Shell.ActionMode.POPUP
-            );
-        }
-        return true;
-    }
-
-    _ungrabSuperV() {
-        if (this._grabActionId === Meta.KeyBindingAction.NONE)
-            return;
-
-        if (this._grabName) {
-            try {
-                Main.wm.allowKeybinding(this._grabName, Shell.ActionMode.NONE);
-            } catch {
-                // Ignore during Shell teardown.
-            }
-            this._grabName = null;
-        }
-
-        try {
-            global.display.ungrab_accelerator(this._grabActionId);
-        } catch {
-            // Ignore during Shell teardown.
-        }
-        this._grabActionId = Meta.KeyBindingAction.NONE;
-    }
-
     _connectSelection() {
         this._selection = global.display.get_selection();
         this._selectionChangedId = this._selection.connect(
@@ -439,17 +340,6 @@ export class ClipboardBridge {
     }
 
     _connectDisplaySignals() {
-        this._accelActivatedId = global.display.connect(
-            'accelerator-activated',
-            (_display, action) => {
-                if (this._destroyed || !this._enabled)
-                    return;
-                if (action !== this._grabActionId)
-                    return;
-                this._handleToggleActivated();
-            }
-        );
-
         this._focusWindowId = global.display.connect('notify::focus-window', () => {
             if (this._destroyed)
                 return;
@@ -485,65 +375,6 @@ export class ClipboardBridge {
                 return GLib.SOURCE_REMOVE;
             });
         });
-    }
-
-    _handleToggleActivated() {
-        const focused = global.display.get_focus_window();
-        const hasFocused = Boolean(
-            focused && !matchesPopupWindow(focused, this._popupWmClass, this._popupTitle)
-        );
-        if (hasFocused)
-            this._setPrevWindow(focused);
-
-        const focusedRect = hasFocused
-            ? focused.get_frame_rect()
-            : {x: 0, y: 0, width: 0, height: 0};
-        const [ptrX, ptrY] = global.get_pointer();
-
-        let monitorIdx;
-        if (hasFocused) {
-            monitorIdx = global.display.get_monitor_index_for_rect(focusedRect);
-        } else {
-            monitorIdx = global.display.get_current_monitor();
-        }
-        if (monitorIdx < 0)
-            monitorIdx = global.display.get_primary_monitor();
-
-        const workspace = global.workspace_manager.get_active_workspace();
-        const workArea = workspace.get_work_area_for_monitor(monitorIdx);
-
-        const payload = {
-            focusedX: focusedRect.x,
-            focusedY: focusedRect.y,
-            focusedW: focusedRect.width,
-            focusedH: focusedRect.height,
-            hasFocused,
-            ptrX,
-            ptrY,
-            waX: workArea.x,
-            waY: workArea.y,
-            waW: workArea.width,
-            waH: workArea.height,
-        };
-
-        this._onToggleShortcut?.(payload);
-        this._onToggleRequested?.(payload);
-        this._emitSignal(
-            'ToggleRequested',
-            new GLib.Variant('(iiiibiiiiii)', [
-                payload.focusedX,
-                payload.focusedY,
-                payload.focusedW,
-                payload.focusedH,
-                payload.hasFocused,
-                payload.ptrX,
-                payload.ptrY,
-                payload.waX,
-                payload.waY,
-                payload.waW,
-                payload.waH,
-            ])
-        );
     }
 
     _watchWindowForPosition(win) {
@@ -753,17 +584,11 @@ export class ClipboardBridge {
             SetClipboard(mime, bytes) {
                 self.setClipboard(mime, bytes);
             },
-            SetConfig(enabled, takeoverSuperV, restoreOnDisable) {
-                self.setConfig({enabled, takeoverSuperV, restoreOnDisable});
+            SetConfig(enabled) {
+                self.setConfig({enabled});
             },
-            RestoreSystemSuperV() {
-                self.restoreSuperV();
-            },
-            GetSuperVStatus() {
-                return [
-                    self._grabActionId !== Meta.KeyBindingAction.NONE,
-                    self._takenOverFromMessageTray,
-                ];
+            GetPlacementSnapshot() {
+                return self.getPlacementSnapshot();
             },
             PositionPopup(x, y) {
                 self.positionPopupWindow(x, y);
@@ -835,10 +660,6 @@ export class ClipboardBridge {
         if (this._selection && this._selectionChangedId !== 0) {
             this._selection.disconnect(this._selectionChangedId);
             this._selectionChangedId = 0;
-        }
-        if (this._accelActivatedId !== 0) {
-            global.display.disconnect(this._accelActivatedId);
-            this._accelActivatedId = 0;
         }
         if (this._focusWindowId !== 0) {
             global.display.disconnect(this._focusWindowId);

@@ -1,11 +1,13 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use ata_core::{AppState, Config};
 use gtk4::{glib, prelude::*};
-use koe_copylite_core::{ClipboardStore, GroupedItems};
+use koe_copylite_core::{
+    ClipboardStore, GroupedItems, PortalShortcutCmd, PortalShortcutState,
+};
 use koe_copylite_ui::{ClipboardHistoryView, HistoryViewCallbacks};
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -15,36 +17,25 @@ use tracing::warn;
 use crate::clipboard_bridge::ClipboardBridgeCmd;
 use crate::window::persist_config_mutation_serialized;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct SuperVStatusInfo {
-    pub grabbed: bool,
-    pub taken_over: bool,
-}
-
-pub fn format_super_v_status(
-    enabled: bool,
-    takeover_super_v: bool,
-    status: SuperVStatusInfo,
-) -> &'static str {
-    if status.grabbed {
-        if status.taken_over {
-            "已接管（GNOME 通知栏保留 Super + M）"
-        } else {
-            "已接管 Super + V 快捷键"
-        }
-    } else if enabled && takeover_super_v {
-        "正在等待 GNOME 扩展连接（更新扩展后需注销重登生效）"
-    } else {
-        "未接管（当前由 GNOME 通知栏使用）"
+pub fn format_portal_shortcut_status(enabled: bool, state: &PortalShortcutState) -> String {
+    if !enabled {
+        return "已暂停（开启“启用历史剪贴板”后恢复监听）".to_string();
     }
-}
-
-pub fn super_v_action_label(takeover_super_v: bool) -> &'static str {
-    if takeover_super_v {
-        "恢复通知栏默认"
-    } else {
-        "接管 Super + V"
+    if !state.available {
+        return "未检测到 GNOME 全局快捷键 Portal（可在系统设置 → 键盘中查看）".to_string();
     }
+    if let Some(trigger) = state
+        .trigger_description
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return format!("当前 GNOME 系统快捷键：{trigger}（与系统设置 → 键盘联动）");
+    }
+    if state.registered {
+        return "已登记到 GNOME，尚未设置按键（点击右侧“配置快捷键”绑定）".to_string();
+    }
+    "尚未绑定快捷键（点击右侧“配置快捷键”调用 GNOME 原生弹窗）".to_string()
 }
 
 pub fn format_copy_result_toast(res: &Result<(), String>) -> String {
@@ -99,16 +90,16 @@ pub(crate) struct ClipboardPage {
     pub root: gtk4::Box,
     enabled_row: adw::SwitchRow,
     auto_paste_row: adw::SwitchRow,
-    super_v_row: adw::ActionRow,
-    super_v_toggle_btn: gtk4::Button,
+    shortcut_row: adw::ActionRow,
+    configure_shortcut_btn: gtk4::Button,
     history_view: Rc<ClipboardHistoryView>,
-    super_v_status: Cell<SuperVStatusInfo>,
+    portal_state: RefCell<PortalShortcutState>,
     enabled: Cell<bool>,
-    takeover_super_v: Cell<bool>,
     syncing: Cell<bool>,
 
     state: Arc<AppState>,
     bridge_cmd_tx: mpsc::UnboundedSender<ClipboardBridgeCmd>,
+    portal_cmd_tx: mpsc::UnboundedSender<PortalShortcutCmd>,
     config_path: PathBuf,
     key_path: Option<PathBuf>,
     config_save_lock: Arc<tokio::sync::Mutex<()>>,
@@ -123,6 +114,7 @@ impl ClipboardPage {
         state: Arc<AppState>,
         clipboard_store: Arc<ClipboardStore>,
         bridge_cmd_tx: mpsc::UnboundedSender<ClipboardBridgeCmd>,
+        portal_cmd_tx: mpsc::UnboundedSender<PortalShortcutCmd>,
         config_path: PathBuf,
         key_path: Option<PathBuf>,
         config_save_lock: Arc<tokio::sync::Mutex<()>>,
@@ -151,12 +143,12 @@ impl ClipboardPage {
 
         let settings_group = adw::PreferencesGroup::builder()
             .title("剪贴板设置")
-            .description("全局 Super + V 呼出极简历史浮窗，与语音自动上屏协同防污染")
+            .description("通过 GNOME 全局快捷键 Portal 呼出极简历史浮窗，与语音自动上屏协同防污染")
             .build();
 
         let enabled_row = adw::SwitchRow::builder()
             .title("启用历史剪贴板")
-            .subtitle("后台记录纯文本与图片，按 Super + V 呼出浮窗")
+            .subtitle("后台记录纯文本与图片，通过全局快捷键呼出浮窗")
             .build();
 
         let auto_paste_row = adw::SwitchRow::builder()
@@ -164,7 +156,8 @@ impl ClipboardPage {
             .subtitle("在浮窗中点击或回车选中条目后，自动粘贴到上一个输入窗口")
             .build();
 
-        let super_v_toggle_btn = gtk4::Button::builder()
+        let configure_shortcut_btn = gtk4::Button::builder()
+            .label("配置快捷键")
             .valign(gtk4::Align::Center)
             .build();
 
@@ -174,15 +167,15 @@ impl ClipboardPage {
             .css_classes(["flat", "pill"])
             .build();
 
-        let super_v_row = adw::ActionRow::builder()
-            .title("Super + V 快捷键")
+        let shortcut_row = adw::ActionRow::builder()
+            .title("全局快捷键")
             .build();
-        super_v_row.add_suffix(&preview_btn);
-        super_v_row.add_suffix(&super_v_toggle_btn);
+        shortcut_row.add_suffix(&preview_btn);
+        shortcut_row.add_suffix(&configure_shortcut_btn);
 
         settings_group.add(&enabled_row);
         settings_group.add(&auto_paste_row);
-        settings_group.add(&super_v_row);
+        settings_group.add(&shortcut_row);
         content.append(&settings_group);
 
         let history_callbacks = {
@@ -292,15 +285,15 @@ impl ClipboardPage {
             root,
             enabled_row,
             auto_paste_row,
-            super_v_row,
-            super_v_toggle_btn,
+            shortcut_row,
+            configure_shortcut_btn,
             history_view,
-            super_v_status: Cell::new(SuperVStatusInfo::default()),
+            portal_state: RefCell::new(PortalShortcutState::default()),
             enabled: Cell::new(initial_cfg.clipboard.enabled),
-            takeover_super_v: Cell::new(initial_cfg.clipboard.takeover_super_v),
             syncing: Cell::new(false),
             state,
             bridge_cmd_tx,
+            portal_cmd_tx,
             config_path,
             key_path,
             config_save_lock,
@@ -320,14 +313,15 @@ impl ClipboardPage {
                     return;
                 }
                 let enabled = switch.is_active();
-                let takeover_super_v = page.takeover_super_v.get();
                 page.enabled.set(enabled);
-                page.refresh_super_v_row();
+                page.refresh_shortcut_row();
 
-                let _ = page.bridge_cmd_tx.send(ClipboardBridgeCmd::SyncConfig {
+                let _ = page
+                    .bridge_cmd_tx
+                    .send(ClipboardBridgeCmd::SyncConfig { enabled });
+                let _ = page.portal_cmd_tx.send(PortalShortcutCmd::SetEnabled {
                     enabled,
-                    takeover_super_v,
-                    restore_on_disable: !enabled,
+                    prompt_bind_if_unregistered: enabled,
                 });
 
                 page.persist_clipboard_change(
@@ -364,33 +358,13 @@ impl ClipboardPage {
 
         {
             let weak = Rc::downgrade(&page);
-            page.super_v_toggle_btn.connect_clicked(move |_| {
+            page.configure_shortcut_btn.connect_clicked(move |_| {
                 let Some(page) = weak.upgrade() else {
                     return;
                 };
-                let next_takeover = !page.takeover_super_v.get();
-                let current_enabled = page.enabled.get();
-                page.takeover_super_v.set(next_takeover);
-                page.refresh_super_v_row();
-                if !next_takeover {
-                    let _ = page
-                        .bridge_cmd_tx
-                        .send(ClipboardBridgeCmd::RestoreSystemSuperV);
-                } else {
-                    let _ = page.bridge_cmd_tx.send(ClipboardBridgeCmd::SyncConfig {
-                        enabled: current_enabled,
-                        takeover_super_v: true,
-                        restore_on_disable: false,
-                    });
-                }
-                page.persist_clipboard_change(
-                    move |cfg| {
-                        let mut next = cfg.clone();
-                        next.clipboard.takeover_super_v = next_takeover;
-                        Ok(next)
-                    },
-                    true,
-                );
+                let _ = page.portal_cmd_tx.send(PortalShortcutCmd::OpenConfigure {
+                    parent_window: String::new(),
+                });
             });
         }
 
@@ -406,33 +380,23 @@ impl ClipboardPage {
         self.syncing.set(false);
 
         self.enabled.set(cfg.clipboard.enabled);
-        self.takeover_super_v.set(cfg.clipboard.takeover_super_v);
-        self.refresh_super_v_row();
+        self.refresh_shortcut_row();
     }
 
-    pub fn update_super_v_status(&self, grabbed: bool, taken_over: bool) {
-        self.super_v_status.set(SuperVStatusInfo {
-            grabbed,
-            taken_over,
-        });
-        self.refresh_super_v_row();
+    pub fn update_portal_state(&self, portal_state: &PortalShortcutState) {
+        *self.portal_state.borrow_mut() = portal_state.clone();
+        self.refresh_shortcut_row();
     }
 
     pub fn set_items(&self, grouped: &GroupedItems) {
         self.history_view.set_items(grouped);
     }
 
-    fn refresh_super_v_row(&self) {
+    fn refresh_shortcut_row(&self) {
         let enabled = self.enabled.get();
-        let subtitle = format_super_v_status(
-            enabled,
-            self.takeover_super_v.get(),
-            self.super_v_status.get(),
-        );
-        self.super_v_row.set_subtitle(subtitle);
-        self.super_v_toggle_btn
-            .set_label(super_v_action_label(self.takeover_super_v.get()));
-        self.super_v_toggle_btn.set_sensitive(enabled);
+        let subtitle = format_portal_shortcut_status(enabled, &self.portal_state.borrow());
+        self.shortcut_row.set_subtitle(&subtitle);
+        self.configure_shortcut_btn.set_sensitive(enabled);
     }
 
     fn persist_clipboard_change<F>(self: &Rc<Self>, mutate: F, resync_bridge_on_error: bool)
@@ -467,17 +431,13 @@ impl ClipboardPage {
                     let reverted = page.state.current_config();
                     page.apply_config_to_widgets(&reverted);
                     if resync_bridge_on_error {
-                        if reverted.clipboard.takeover_super_v {
-                            let _ = page.bridge_cmd_tx.send(ClipboardBridgeCmd::SyncConfig {
-                                enabled: reverted.clipboard.enabled,
-                                takeover_super_v: true,
-                                restore_on_disable: !reverted.clipboard.enabled,
-                            });
-                        } else {
-                            let _ = page
-                                .bridge_cmd_tx
-                                .send(ClipboardBridgeCmd::RestoreSystemSuperV);
-                        }
+                        let _ = page.bridge_cmd_tx.send(ClipboardBridgeCmd::SyncConfig {
+                            enabled: reverted.clipboard.enabled,
+                        });
+                        let _ = page.portal_cmd_tx.send(PortalShortcutCmd::SetEnabled {
+                            enabled: reverted.clipboard.enabled,
+                            prompt_bind_if_unregistered: false,
+                        });
                     }
                 }
                 toasts.add_toast(adw::Toast::new(&err));
@@ -494,68 +454,52 @@ mod tests {
     use super::*;
 
     #[test]
-    fn super_v_status_formats_all_states_in_chinese() {
+    fn portal_shortcut_status_formats_all_five_states_in_chinese() {
+        let unavailable = PortalShortcutState {
+            available: false,
+            ..PortalShortcutState::default()
+        };
         assert_eq!(
-            format_super_v_status(
-                true,
-                true,
-                SuperVStatusInfo {
-                    grabbed: true,
-                    taken_over: true,
-                }
-            ),
-            "已接管（GNOME 通知栏保留 Super + M）"
+            format_portal_shortcut_status(false, &unavailable),
+            "已暂停（开启“启用历史剪贴板”后恢复监听）"
         );
         assert_eq!(
-            format_super_v_status(
-                true,
-                true,
-                SuperVStatusInfo {
-                    grabbed: true,
-                    taken_over: false,
-                }
-            ),
-            "已接管 Super + V 快捷键"
+            format_portal_shortcut_status(true, &unavailable),
+            "未检测到 GNOME 全局快捷键 Portal（可在系统设置 → 键盘中查看）"
         );
-        assert_eq!(
-            format_super_v_status(
-                true,
-                true,
-                SuperVStatusInfo {
-                    grabbed: false,
-                    taken_over: false,
-                }
-            ),
-            "正在等待 GNOME 扩展连接（更新扩展后需注销重登生效）"
-        );
-        assert_eq!(
-            format_super_v_status(
-                false,
-                true,
-                SuperVStatusInfo {
-                    grabbed: false,
-                    taken_over: false,
-                }
-            ),
-            "未接管（当前由 GNOME 通知栏使用）"
-        );
-        assert_eq!(
-            format_super_v_status(
-                true,
-                false,
-                SuperVStatusInfo {
-                    grabbed: false,
-                    taken_over: false,
-                }
-            ),
-            "未接管（当前由 GNOME 通知栏使用）"
-        );
-    }
 
-    #[test]
-    fn super_v_action_label_toggles_with_takeover_flag() {
-        assert_eq!(super_v_action_label(true), "恢复通知栏默认");
-        assert_eq!(super_v_action_label(false), "接管 Super + V");
+        let bound = PortalShortcutState {
+            available: true,
+            registered: true,
+            trigger_description: Some("Super+V".to_string()),
+            ..PortalShortcutState::default()
+        };
+        assert_eq!(
+            format_portal_shortcut_status(true, &bound),
+            "当前 GNOME 系统快捷键：Super+V（与系统设置 → 键盘联动）"
+        );
+
+        let registered_unbound = PortalShortcutState {
+            available: true,
+            registered: true,
+            trigger_description: Some("   ".to_string()),
+            ..PortalShortcutState::default()
+        };
+        assert_eq!(
+            format_portal_shortcut_status(true, &registered_unbound),
+            "已登记到 GNOME，尚未设置按键（点击右侧“配置快捷键”绑定）"
+        );
+
+        let unregistered = PortalShortcutState {
+            available: true,
+            registered: false,
+            trigger_description: None,
+            ..PortalShortcutState::default()
+        };
+        assert_eq!(
+            format_portal_shortcut_status(true, &unregistered),
+            "尚未绑定快捷键（点击右侧“配置快捷键”调用 GNOME 原生弹窗）"
+        );
     }
 
     #[test]

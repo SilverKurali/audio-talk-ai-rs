@@ -6,6 +6,7 @@ use std::sync::Arc;
 use ata_core::{AppState, ClipboardConfig, Config, VoiceState, VoiceStats, VoiceStatus, save_config};
 use ata_wayland::DoctorReport;
 use gtk4::{gio, glib, prelude::*};
+use koe_copylite_core::{PortalShortcutCmd, PortalShortcutEvent, spawn_portal_shortcuts_task};
 use koe_copylite_ui::{ClipboardPopupWindow, PopupCallbacks};
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -37,6 +38,7 @@ enum UiEvent {
     LogLine(String),
     HistoryChanged,
     Clipboard(ClipboardBridgeEvent),
+    PortalShortcut(PortalShortcutEvent),
     Shell(ShellCommand),
     Shutdown,
 }
@@ -71,16 +73,33 @@ pub(crate) fn clipboard_sync_cmd_on_config_change(
     prev: &ClipboardConfig,
     next: &ClipboardConfig,
 ) -> Option<ClipboardBridgeCmd> {
-    if prev.enabled == next.enabled && prev.takeover_super_v == next.takeover_super_v {
+    if prev.enabled == next.enabled {
         return None;
     }
-    let was_active = prev.enabled && prev.takeover_super_v;
-    let is_active = next.enabled && next.takeover_super_v;
     Some(ClipboardBridgeCmd::SyncConfig {
         enabled: next.enabled,
-        takeover_super_v: next.takeover_super_v,
-        restore_on_disable: was_active && !is_active,
     })
+}
+
+fn ensure_sidebar_quit_css() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let Some(display) = gtk4::gdk::Display::default() else {
+            return;
+        };
+        let provider = gtk4::CssProvider::new();
+        provider.load_from_string(
+            ".koe-sidebar-quit-btn:hover { \
+                background-color: alpha(@destructive_bg_color, 0.14); \
+                color: @destructive_color; \
+            }",
+        );
+        gtk4::style_context_add_provider_for_display(
+            &display,
+            &provider,
+            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    });
 }
 
 impl AppUi {
@@ -207,6 +226,7 @@ fn build_primary_ui(
     start_background: bool,
 ) -> Rc<AppUi> {
     koe_copylite_ui::ensure_css_loaded();
+    ensure_sidebar_quit_css();
 
     let hold_guard = Rc::new(RefCell::new(Some(app.hold())));
     let config_save_lock = Arc::new(tokio::sync::Mutex::new(()));
@@ -227,6 +247,8 @@ fn build_primary_ui(
     let (shell_cmd_tx, shell_cmd_rx) = mpsc::unbounded_channel::<ShellCommand>();
     let (clip_cmd_tx, clip_cmd_rx) = mpsc::unbounded_channel::<ClipboardBridgeCmd>();
     let (clip_event_tx, clip_event_rx) = mpsc::unbounded_channel::<ClipboardBridgeEvent>();
+    let (portal_cmd_tx, portal_cmd_rx) = mpsc::unbounded_channel::<PortalShortcutCmd>();
+    let (portal_event_tx, portal_event_rx) = mpsc::unbounded_channel::<PortalShortcutEvent>();
 
     spawn_snapshot_aggregator(
         hooks.state.clone(),
@@ -259,10 +281,18 @@ fn build_primary_ui(
             Arc::clone(&hooks.clipboard_store),
             (*hooks.clipboard_suppressor).clone(),
             initial_cfg.clipboard.enabled,
-            initial_cfg.clipboard.takeover_super_v,
             clip_cmd_rx,
             clip_event_tx,
             hooks.shutdown.clone(),
+        )
+    };
+    let _portal_shortcuts_handle = {
+        let _guard = hooks.tokio_handle.enter();
+        spawn_portal_shortcuts_task(
+            APP_ID.to_string(),
+            initial_cfg.clipboard.enabled,
+            portal_cmd_rx,
+            portal_event_tx,
         )
     };
 
@@ -274,6 +304,7 @@ fn build_primary_ui(
         hooks.history_changed_rx.clone(),
         shell_cmd_rx,
         clip_event_rx,
+        portal_event_rx,
         ui_tx,
         hooks.shutdown.clone(),
         &hooks.tokio_handle,
@@ -422,11 +453,19 @@ fn build_primary_ui(
     {
         let app_ref = app.clone();
         let backend_tx = hooks.backend_cmd_tx.clone();
+        let portal_tx = portal_cmd_tx.clone();
         let shutdown = hooks.shutdown.clone();
         let hold_ref = hold_guard.clone();
         let popup_ref = Rc::clone(&popup);
         quit_action.connect_activate(move |_, _| {
-            trigger_clean_quit(&app_ref, &popup_ref, &backend_tx, &shutdown, &hold_ref);
+            trigger_clean_quit(
+                &app_ref,
+                &popup_ref,
+                &backend_tx,
+                &portal_tx,
+                &shutdown,
+                &hold_ref,
+            );
         });
     }
     app.add_action(&quit_action);
@@ -470,9 +509,58 @@ fn build_primary_ui(
         sidebar_list.append(&row);
     }
 
+    let sidebar_footer = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Vertical)
+        .spacing(0)
+        .build();
+    sidebar_footer.append(&gtk4::Separator::new(gtk4::Orientation::Horizontal));
+
+    let quit_btn_content = gtk4::Box::builder()
+        .orientation(gtk4::Orientation::Horizontal)
+        .spacing(10)
+        .halign(gtk4::Align::Start)
+        .margin_start(6)
+        .margin_end(6)
+        .margin_top(4)
+        .margin_bottom(4)
+        .build();
+    quit_btn_content.append(&gtk4::Image::from_icon_name("application-exit-symbolic"));
+    quit_btn_content.append(&gtk4::Label::new(Some("退出 Koe")));
+
+    let sidebar_quit_btn = gtk4::Button::builder()
+        .child(&quit_btn_content)
+        .hexpand(true)
+        .css_classes(["flat", "koe-sidebar-quit-btn"])
+        .margin_top(6)
+        .margin_bottom(8)
+        .margin_start(8)
+        .margin_end(8)
+        .tooltip_text("完全退出 Koe（停止后台语音与剪贴板服务）")
+        .build();
+    {
+        let app_ref = app.clone();
+        let backend_tx = hooks.backend_cmd_tx.clone();
+        let portal_tx = portal_cmd_tx.clone();
+        let shutdown = hooks.shutdown.clone();
+        let hold_ref = hold_guard.clone();
+        let popup_ref = Rc::clone(&popup);
+        sidebar_quit_btn.connect_clicked(move |_| {
+            trigger_clean_quit(
+                &app_ref,
+                &popup_ref,
+                &backend_tx,
+                &portal_tx,
+                &shutdown,
+                &hold_ref,
+            );
+        });
+    }
+    sidebar_footer.append(&sidebar_quit_btn);
+
     let sidebar_toolbar = adw::ToolbarView::new();
     sidebar_toolbar.add_top_bar(&sidebar_header);
     sidebar_toolbar.set_content(Some(&sidebar_list));
+    sidebar_toolbar.add_bottom_bar(&sidebar_footer);
 
     let sidebar_page = adw::NavigationPage::builder()
         .title("Koe")
@@ -588,6 +676,7 @@ fn build_primary_ui(
         hooks.state.clone(),
         Arc::clone(&hooks.clipboard_store),
         clip_cmd_tx.clone(),
+        portal_cmd_tx.clone(),
         hooks.config_path.clone(),
         hooks.key_path.clone(),
         config_save_lock.clone(),
@@ -664,6 +753,7 @@ fn build_primary_ui(
         let healthy_cell = doctor_healthy_cell;
         let popup_ref = Rc::clone(&popup);
         let clip_cmd_tx_loop = clip_cmd_tx.clone();
+        let portal_cmd_tx_loop = portal_cmd_tx.clone();
         let refresh_views = Rc::clone(&refresh_clipboard_views);
         let toggle_gen = Rc::clone(&popup_toggle_gen);
         let mut last_clipboard_cfg = initial_cfg.clipboard.clone();
@@ -706,6 +796,10 @@ fn build_primary_ui(
                             clipboard_sync_cmd_on_config_change(&last_clipboard_cfg, &cfg.clipboard)
                         {
                             let _ = clip_cmd_tx_loop.send(cmd);
+                            let _ = portal_cmd_tx_loop.send(PortalShortcutCmd::SetEnabled {
+                                enabled: cfg.clipboard.enabled,
+                                prompt_bind_if_unregistered: false,
+                            });
                         }
                         last_clipboard_cfg = cfg.clipboard.clone();
                     }
@@ -721,7 +815,15 @@ fn build_primary_ui(
                         history_page.refresh();
                     }
                     UiEvent::Clipboard(clip_evt) => match clip_evt {
-                        ClipboardBridgeEvent::TogglePopup { target_x, target_y } => {
+                        ClipboardBridgeEvent::ItemsUpdated => {
+                            refresh_views();
+                        }
+                    },
+                    UiEvent::PortalShortcut(portal_evt) => match portal_evt {
+                        PortalShortcutEvent::Activated => {
+                            if !state.current_config().clipboard.enabled {
+                                continue;
+                            }
                             if popup_ref.is_visible() {
                                 toggle_gen.set(toggle_gen.get().wrapping_add(1));
                                 popup_ref.hide_popup();
@@ -731,11 +833,7 @@ fn build_primary_ui(
                                 toggle_gen.set(my_gen);
                                 let (pos_tx, pos_rx) = tokio::sync::oneshot::channel();
                                 let pos_sent = clip_cmd_tx_loop
-                                    .send(ClipboardBridgeCmd::PositionPopup {
-                                        x: target_x,
-                                        y: target_y,
-                                        reply: pos_tx,
-                                    })
+                                    .send(ClipboardBridgeCmd::PreparePopupToggle { reply: pos_tx })
                                     .is_ok();
                                 let store = Arc::clone(&clipboard_store);
                                 let (tx, rx) = async_channel::bounded(1);
@@ -746,21 +844,19 @@ fn build_primary_ui(
                                 let (pos_done_tx, pos_done_rx) = async_channel::bounded(1);
                                 if pos_sent {
                                     tokio_handle.spawn(async move {
-                                        let res = match tokio::time::timeout(
+                                        let coords = match tokio::time::timeout(
                                             std::time::Duration::from_millis(1600),
                                             pos_rx,
                                         )
                                         .await
                                         {
-                                            Ok(Ok(inner)) => inner,
-                                            Ok(Err(_)) => Err("clipboard bridge closed".to_string()),
-                                            Err(_) => Err("PositionPopup timed out".to_string()),
+                                            Ok(Ok(coords)) => coords,
+                                            Ok(Err(_)) | Err(_) => None,
                                         };
-                                        let _ = pos_done_tx.send(res).await;
+                                        let _ = pos_done_tx.send(coords).await;
                                     });
                                 } else {
-                                    let _ = pos_done_tx
-                                        .try_send(Err("clipboard bridge closed".to_string()));
+                                    let _ = pos_done_tx.try_send(None);
                                 }
                                 let popup_show = Rc::clone(&popup_ref);
                                 let gen_check = Rc::clone(&toggle_gen);
@@ -771,8 +867,8 @@ fn build_primary_ui(
                                     if gen_check.get() != my_gen {
                                         return;
                                     }
-                                    if let Ok(Err(err)) = pos_res {
-                                        debug!(%err, target_x, target_y, "PositionPopup failed before showing popup");
+                                    if matches!(pos_res, Ok(None)) {
+                                        debug!("PreparePopupToggle returned None; showing popup with current position");
                                     }
                                     match grouped_res {
                                         Ok(Ok(grouped)) => {
@@ -790,14 +886,13 @@ fn build_primary_ui(
                                 });
                             }
                         }
-                        ClipboardBridgeEvent::ItemsUpdated => {
-                            refresh_views();
+                        PortalShortcutEvent::StateChanged(portal_state) => {
+                            clipboard_page.update_portal_state(&portal_state);
                         }
-                        ClipboardBridgeEvent::SuperVStatus {
-                            grabbed,
-                            taken_over,
-                        } => {
-                            clipboard_page.update_super_v_status(grabbed, taken_over);
+                        PortalShortcutEvent::ConfigureFailed(err) => {
+                            toasts.add_toast(adw::Toast::new(&format!(
+                                "配置 GNOME 全局快捷键失败：{err}"
+                            )));
                         }
                     },
                     UiEvent::Shell(cmd) => match cmd {
@@ -863,6 +958,7 @@ fn build_primary_ui(
                                 &app_ref,
                                 &popup_ref,
                                 &backend_tx,
+                                &portal_cmd_tx_loop,
                                 &shutdown,
                                 &ui_ref.hold_guard,
                             );
@@ -870,6 +966,7 @@ fn build_primary_ui(
                         }
                     },
                     UiEvent::Shutdown => {
+                        let _ = portal_cmd_tx_loop.send(PortalShortcutCmd::Shutdown);
                         popup_ref.hide_popup();
                         let _ = ui_ref.hold_guard.borrow_mut().take();
                         app_ref.quit();
@@ -978,11 +1075,13 @@ fn trigger_clean_quit(
     app: &adw::Application,
     popup: &Rc<ClipboardPopupWindow>,
     backend_tx: &mpsc::UnboundedSender<BackendCommand>,
+    portal_cmd_tx: &mpsc::UnboundedSender<PortalShortcutCmd>,
     shutdown: &CancellationToken,
     hold_guard: &Rc<RefCell<Option<gio::ApplicationHoldGuard>>>,
 ) {
     debug!("triggering clean Koe shutdown");
     popup.hide_popup();
+    let _ = portal_cmd_tx.send(PortalShortcutCmd::Shutdown);
     let _ = backend_tx.send(BackendCommand::Quit);
     shutdown.cancel();
     let _ = hold_guard.borrow_mut().take();
@@ -1075,6 +1174,7 @@ fn spawn_tokio_to_gtk_bridge(
     mut history_changed_rx: watch::Receiver<u64>,
     mut shell_cmd_rx: mpsc::UnboundedReceiver<ShellCommand>,
     clip_event_rx: mpsc::UnboundedReceiver<ClipboardBridgeEvent>,
+    portal_event_rx: mpsc::UnboundedReceiver<PortalShortcutEvent>,
     ui_tx: async_channel::Sender<UiEvent>,
     shutdown: CancellationToken,
     tokio_handle: &tokio::runtime::Handle,
@@ -1086,6 +1186,7 @@ fn spawn_tokio_to_gtk_bridge(
         let mut config_rx = state.config_rx();
         let mut log_rx = state.log_rx();
         let mut clip_event_rx = Some(clip_event_rx);
+        let mut portal_event_rx = Some(portal_event_rx);
 
         loop {
             tokio::select! {
@@ -1152,6 +1253,21 @@ fn spawn_tokio_to_gtk_bridge(
                         }
                         None => {
                             clip_event_rx = None;
+                        }
+                    }
+                }
+                maybe_portal = async {
+                    match portal_event_rx.as_mut() {
+                        Some(rx) => rx.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    match maybe_portal {
+                        Some(evt) => {
+                            if ui_tx.send(UiEvent::PortalShortcut(evt)).await.is_err() { break; }
+                        }
+                        None => {
+                            portal_event_rx = None;
                         }
                     }
                 }
@@ -1228,62 +1344,29 @@ mod tests {
     }
 
     #[test]
-    fn clipboard_config_diff_emits_sync_only_when_bridge_fields_change() {
+    fn clipboard_config_diff_emits_sync_only_when_enabled_changes() {
         let base = ClipboardConfig::default();
         assert!(clipboard_sync_cmd_on_config_change(&base, &base).is_none());
 
-        // Changing auto_paste or max_items does not require a D-Bus SetConfig call.
+        // Changing auto_paste, max_items, or legacy takeover_super_v does not require a SetConfig call.
         let mut non_bridge = base.clone();
         non_bridge.auto_paste = !base.auto_paste;
         non_bridge.max_items = 120;
+        non_bridge.takeover_super_v = !base.takeover_super_v;
         assert!(clipboard_sync_cmd_on_config_change(&base, &non_bridge).is_none());
 
-        // Disabling clipboard while Super+V takeover was active must restore system <Super>v.
+        // Disabling clipboard emits SyncConfig { enabled: false }.
         let mut disabled = base.clone();
         disabled.enabled = false;
         assert!(matches!(
             clipboard_sync_cmd_on_config_change(&base, &disabled),
-            Some(ClipboardBridgeCmd::SyncConfig {
-                enabled: false,
-                takeover_super_v: true,
-                restore_on_disable: true,
-            })
+            Some(ClipboardBridgeCmd::SyncConfig { enabled: false })
         ));
 
-        // Disabling takeover while enabled must also restore system <Super>v.
-        let mut no_takeover = base.clone();
-        no_takeover.takeover_super_v = false;
+        // Re-enabling emits SyncConfig { enabled: true }.
         assert!(matches!(
-            clipboard_sync_cmd_on_config_change(&base, &no_takeover),
-            Some(ClipboardBridgeCmd::SyncConfig {
-                enabled: true,
-                takeover_super_v: false,
-                restore_on_disable: true,
-            })
-        ));
-
-        // Transitioning when takeover was NOT previously active must NOT set restore_on_disable.
-        let mut inactive = base.clone();
-        inactive.enabled = false;
-        let mut inactive_no_takeover = inactive.clone();
-        inactive_no_takeover.takeover_super_v = false;
-        assert!(matches!(
-            clipboard_sync_cmd_on_config_change(&inactive, &inactive_no_takeover),
-            Some(ClipboardBridgeCmd::SyncConfig {
-                enabled: false,
-                takeover_super_v: false,
-                restore_on_disable: false,
-            })
-        ));
-
-        // Re-enabling from inactive must NOT set restore_on_disable.
-        assert!(matches!(
-            clipboard_sync_cmd_on_config_change(&inactive, &base),
-            Some(ClipboardBridgeCmd::SyncConfig {
-                enabled: true,
-                takeover_super_v: true,
-                restore_on_disable: false,
-            })
+            clipboard_sync_cmd_on_config_change(&disabled, &base),
+            Some(ClipboardBridgeCmd::SyncConfig { enabled: true })
         ));
     }
 }

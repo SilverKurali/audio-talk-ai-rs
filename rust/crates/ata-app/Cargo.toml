@@ -12,7 +12,7 @@ ata-wayland.workspace = true
 chrono.workspace = true
 futures-util.workspace = true
 gtk4.workspace = true
-koe-copylite-core.workspace = true
+koe-copylite-core = { workspace = true, features = ["portal"] }
 koe-copylite-ui.workspace = true
 ksni.workspace = true
 libadwaita.workspace = true

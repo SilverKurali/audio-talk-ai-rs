@@ -385,7 +385,7 @@ class KoeIndicator {
         });
         this._button.menu.addMenuItem(this._openItem);
 
-        this._clipboardItem = new PopupMenu.PopupMenuItem('历史剪贴板 (Super+V)');
+        this._clipboardItem = new PopupMenu.PopupMenuItem('历史剪贴板');
         this._clipboardItem.connect('activate', () => {
             this._actions.onOpenClipboard();
         });
@@ -558,7 +558,7 @@ export default class KoeExtension extends Extension {
             popupWmClass: CLIPBOARD_POPUP_WM_CLASS,
             popupTitle: CLIPBOARD_POPUP_TITLE,
         });
-        this._clipboardBridge.enable({enabled: false, takeoverSuperV: false});
+        this._clipboardBridge.enable({enabled: false});
 
         this._capsule = new KoeCapsule();
         this._indicator = new KoeIndicator(this.uuid, {
@@ -697,11 +697,7 @@ export default class KoeExtension extends Extension {
         if (!this._enabled)
             return;
 
-        this._clipboardBridge?.setConfig({
-            enabled: false,
-            takeoverSuperV: false,
-            restoreOnDisable: false,
-        });
+        this._clipboardBridge?.setConfig({enabled: false});
         this._teardownProxy();
         this._capsule?.hide();
         this._indicator?.setOffline();

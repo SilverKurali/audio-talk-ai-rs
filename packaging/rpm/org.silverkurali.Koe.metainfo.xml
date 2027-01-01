@@ -22,7 +22,7 @@
       <li>Bundled GNOME Shell 50/51 extension with OSD capsule and top bar indicator</li>
       <li>Real-time Doubao Streaming ASR with hotwords support and encrypted local credentials</li>
       <li>Searchable, exportable transcription history and built-in environment diagnostics</li>
-      <li>Integrated Super+V clipboard history popup and sidebar page powered by KOE-CopyLite with voice auto-submit anti-pollution suppression</li>
+      <li>Integrated clipboard history popup and sidebar page powered by KOE-CopyLite with GNOME GlobalShortcuts v2 portal support and voice auto-submit anti-pollution suppression</li>
     </ul>
   </description>
   <launchable type="desktop-id">org.silverkurali.Koe.desktop</launchable>
@@ -47,10 +47,11 @@
       <description>
         <p>
           Integrates KOE-CopyLite clipboard history directly into Koe with a new
-          "历史剪贴板" sidebar page, a Super+V Style B floating popup, bundled
-          koe@silverkurali.org clipboardBridge.js support, Shell D-Bus
-          OpenClipboardPage integration, [clipboard] configuration, and voice
-          auto-submit anti-pollution suppression.
+          "历史剪贴板" sidebar page, a Style B floating popup bound via GNOME's
+          official XDG Desktop Portal GlobalShortcuts v2, a streamlined
+          koe@silverkurali.org clipboardBridge.js, a bottom-left "退出 Koe" sidebar
+          quit button, Shell D-Bus OpenClipboardPage integration, [clipboard]
+          configuration, and voice auto-submit anti-pollution suppression.
         </p>
         <p>
           Fixes external keyboard hotplug reconnection via /dev/input watching

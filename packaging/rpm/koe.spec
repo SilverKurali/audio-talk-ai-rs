@@ -29,9 +29,9 @@ tool built exclusively for Fedora Linux 44-45 on GNOME Wayland (GNOME 50/51).
 It captures speech over PipeWire, streams audio to ByteDance Volcengine Doubao
 Streaming ASR, displays live partial transcripts in a bundled GNOME Shell OSD
 capsule extension (koe@silverkurali.org), submits recognized text into the
-focused window via /dev/uinput, and provides integrated Super+V clipboard
-history powered by KOE-CopyLite (with clipboardBridge.js) suppressed during
-voice auto-submit.
+focused window via /dev/uinput, and provides integrated clipboard history
+powered by KOE-CopyLite (with clipboardBridge.js and GNOME GlobalShortcuts v2
+portal support) suppressed during voice auto-submit.
 
 %prep
 %autosetup -n %{name}-%{version}
@@ -115,8 +115,9 @@ update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 
 %changelog
 * Fri Jan 01 2027 SilverKurali <silverkurali@gmail.com> - 0.4.0-1
-- Integrate KOE-CopyLite clipboard history sidebar page ("历史剪贴板") and Super+V floating popup
-- Bundle clipboardBridge.js in koe@silverkurali.org for Super+V takeover, Wayland clipboard bridge, and paste routing
+- Integrate KOE-CopyLite clipboard history sidebar page ("历史剪贴板") and Style B floating popup
+- Switch clipboard global shortcuts to GNOME's official XDG Desktop Portal GlobalShortcuts v2 (removing key-grab/toggle-message-tray hacks from clipboardBridge.js)
+- Add a bottom-left "退出 Koe" full-exit button in the sidebar sharing the clean quit path
 - Suppress clipboard capture during voice auto-submit and restore cooldown to avoid polluting clipboard history
 - Add OpenClipboardPage Shell D-Bus method, top bar menu shortcut, and [clipboard] config section
 - Add dynamic /dev/input evdev keyboard hotplug re-attach and SYN_DROPPED/disconnect key-state recovery

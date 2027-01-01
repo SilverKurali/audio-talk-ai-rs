@@ -34,7 +34,7 @@ pub use dbus_shell::{
     SnapshotTuple, spawn_shell_dbus_service,
 };
 pub use koe_copylite_core::{ClipboardStore, ClipboardSuppressor};
-pub use page_clipboard::{SuperVStatusInfo, format_super_v_status, super_v_action_label};
+pub use page_clipboard::format_portal_shortcut_status;
 pub use tray::{
     KoeTray, should_run_fallback_tray, spawn_fallback_tray_task, tray_state_from_snapshot,
     tray_status_label,

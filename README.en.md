@@ -45,12 +45,13 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** voice-to-text input me
 - **Native GTK4 + Libadwaita Desktop App (`org.silverkurali.Koe`)**: Follows GNOME light/dark theme, accent color, and HiDPI scaling automatically across 4 focused pages:
   - **Voice & Doubao ASR**: Live status banner and streaming partial transcript preview, usage metrics (total sessions, total characters, average & recent CPM), interactive hotkey capture with built-in presets, `toggle` / `hold` modes, PipeWire audio device selection & refresh, software gain (`0..=10`), stop delay (`0..=5000 ms`), **Doubao 2.0 / Vibe Coding accuracy suite** (cloud semantic smoothing `enable_ddc`, local zero-latency filler/punctuation/hotword-casing tidier, 2.0 `dialog_ctx` domain prompt & recent turn memory, multi-line hotword editor with one-click Vibe Coding pack & `.txt` import/export), Doubao 2.0 / 1.0 service presets, `APP ID + Access Token` & `X-Api-Key` auth, and a live **Test Connection** button.
   - **History**: Live search, one-click copy, multi-select and delete-by-date cleanup, and `.txt` / `.json` export via native file dialog.
-  - **Clipboard History (`历史剪贴板`)**: Integrates the standalone [SilverKurali/KOE-CopyLite](https://github.com/SilverKurali/KOE-CopyLite) engine to record plain text and images in the background, supporting pin/delete/clear-unpinned actions, popup preview, auto-paste toggle, and `Super + V` shortcut takeover/restore (keeping GNOME's notification tray on `Super + M`). Press `Super + V` to summon the compact Style B floating popup and paste straight into the previous input window via `/dev/uinput`.
+  - **Clipboard History (`历史剪贴板`)**: Integrates the standalone [SilverKurali/KOE-CopyLite](https://github.com/SilverKurali/KOE-CopyLite) engine to record plain text and images in the background, supporting pin/delete/clear-unpinned actions, popup preview, auto-paste toggle, and custom global shortcut binding via GNOME's official **XDG Desktop Portal `GlobalShortcuts` v2** (synced natively with Settings → Keyboard without modifying GNOME's default `Super + V` notification tray binding). Press your configured shortcut to summon the compact Style B floating popup and paste straight into the previous input window via `/dev/uinput`.
   - **Diagnostics & Logs**: Asynchronous Fedora 44–45 GNOME Wayland environment checks, one-click copy for fix commands, inline one-click GNOME extension enable button, live re-check backend recovery, and live log viewer.
+  - A dedicated **Quit Koe (`退出 Koe`)** button sits at the bottom-left of the sidebar (alongside the top-left menu and panel indicator entries) to cleanly stop the voice, clipboard, and portal background services.
 - **Native GNOME Shell 50 / 51 Companion Extension (`koe@silverkurali.org`)**:
   - **Native OSD Voice Capsule**: Styled with GNOME Shell's native frosted `.osd-window` pill (`bottom-center` default or `top-center`), showing a pulsing recording dot and **live Doubao streaming partial transcript preview**. Click-through (`reactive: false`), **zero focus stealing**, and always-on-top even over fullscreen apps.
   - **Native Top Bar Indicator**: Integrated cleanly into GNOME's right status area with status color dot and quick menu (show/hide window, clipboard history shortcut, toggle voice input, auto-submit, login autostart, open diagnostics, quit). Communicates over Session D-Bus (`org.silverkurali.Koe.Shell`) and automatically suppresses the pure-Rust `ksni` fallback tray icon whenever active so you never see duplicate icons.
-  - **Clipboard Bridge (`clipboardBridge.js`)**: Exposes `org.silverkurali.Koe.ClipboardBridge` for Wayland clipboard read/write, popup positioning, and guarded `Super + V` takeover/restore (only claimed once Koe enables takeover; released when disabled or disconnected).
+  - **Clipboard Bridge (`clipboardBridge.js`)**: Exposes `org.silverkurali.Koe.ClipboardBridge` for Wayland clipboard read/write, placement snapshots, popup positioning, and paste routing (zero unofficial key-grab or GSettings `toggle-message-tray` hacks).
 - **Silent Login Autostart & Background-First Lifecycle**: Enabling autostart manages `~/.config/autostart/koe.desktop` (`Exec=koe --background`) so Koe starts silently in the top bar at login with no window shown. Click the top bar / tray icon to open or hide the main window; clicking the window close button (`×`) hides it back to the background without stopping voice input.
 - **Global Evdev Hotkeys**: Supports `toggle` (press to start, press again to stop) and `hold` (press and hold to speak) modes, `Esc` to cancel recording, and `R` to retry the last recognition error. Includes 2 ms multi-device deduplication and read-only non-blocking listeners (never grabs input devices via `EVIOCGRAB`).
 - **PipeWire Audio + Wayland Clipboard + `/dev/uinput` Auto-Submit & Anti-Pollution Guard**: Captures 16 kHz audio via PipeWire (`pw-record`, enumerating sources via `wpctl` / `pactl`), copies recognized text via `wl-clipboard`, and submits it straight into the focused input field via direct `/dev/uinput` `Shift+Insert` (automatically saving and restoring prior clipboard contents while holding `ClipboardSuppressor` through write, paste, restore, and a `350 ms` post-restore cooldown so voice dictations never pollute clipboard history).
@@ -112,7 +113,7 @@ koe --verbose           # Enable debug-level logging to /tmp/koe.log
 | Hotkey | Action |
 | --- | --- |
 | Recording hotkey (default `F9`) | Start/stop recording (`toggle`) or hold to speak (`hold`) |
-| `Super + V` | Open the Style B clipboard history popup (GNOME's notification tray remains on `Super + M` while takeover is enabled; reversible anytime from the Clipboard History page) |
+| Clipboard history shortcut (custom) | Toggle the Style B clipboard history popup via GNOME's official `GlobalShortcuts` v2 portal (configurable from the Clipboard History page or Settings → Keyboard) |
 | `Esc` | Cancel current recording |
 | `R` | Retry last recognition error |
 
@@ -150,9 +151,8 @@ context_prompt = "Software engineering and Vibe Coding with AI coding assistants
 hotwords = ["Koe", "Libadwaita", "PipeWire", "Vibe Coding", "GitHub Actions"]
 
 [clipboard]
-enabled = true                       # enable KOE-CopyLite clipboard history integration
+enabled = true                       # enable KOE-CopyLite clipboard history integration (shortcut configured via GNOME GlobalShortcuts v2 portal)
 auto_paste = true                    # auto-paste selected history items via /dev/uinput
-takeover_super_v = true              # take over GNOME Shell Super+V (keeps tray on Super+M)
 max_items = 50                       # max unpinned history items to keep (1..=500)
 
 [[asr_providers]]

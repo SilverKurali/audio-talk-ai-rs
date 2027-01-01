@@ -29,6 +29,8 @@ const BRIDGE_CALL_TIMEOUT: Duration = Duration::from_millis(1500);
 const RECONNECT_BACKOFF: Duration = Duration::from_secs(2);
 const PASTE_FOCUS_DELAY: Duration = Duration::from_millis(70);
 
+type PlacementSnapshotTuple = (i32, i32, i32, i32, bool, i32, i32, i32, i32, i32, i32);
+
 #[cfg(test)]
 pub const BRIDGE_INTROSPECT_XML: &str = r#"
 <node>
@@ -46,14 +48,19 @@ pub const BRIDGE_INTROSPECT_XML: &str = r#"
     </method>
     <method name="SetConfig">
       <arg type="b" direction="in" name="enabled"/>
-      <arg type="b" direction="in" name="takeover_super_v"/>
-      <arg type="b" direction="in" name="restore_on_disable"/>
     </method>
-    <method name="RestoreSystemSuperV">
-    </method>
-    <method name="GetSuperVStatus">
-      <arg type="b" direction="out" name="grabbed"/>
-      <arg type="b" direction="out" name="taken_over_from_message_tray"/>
+    <method name="GetPlacementSnapshot">
+      <arg type="i" direction="out" name="focused_x"/>
+      <arg type="i" direction="out" name="focused_y"/>
+      <arg type="i" direction="out" name="focused_w"/>
+      <arg type="i" direction="out" name="focused_h"/>
+      <arg type="b" direction="out" name="has_focused"/>
+      <arg type="i" direction="out" name="ptr_x"/>
+      <arg type="i" direction="out" name="ptr_y"/>
+      <arg type="i" direction="out" name="wa_x"/>
+      <arg type="i" direction="out" name="wa_y"/>
+      <arg type="i" direction="out" name="wa_w"/>
+      <arg type="i" direction="out" name="wa_h"/>
     </method>
     <method name="PositionPopup">
       <arg type="i" direction="in" name="x"/>
@@ -69,19 +76,6 @@ pub const BRIDGE_INTROSPECT_XML: &str = r#"
     </method>
     <signal name="ClipboardChanged">
       <arg type="as" name="mime_types"/>
-    </signal>
-    <signal name="ToggleRequested">
-      <arg type="i" name="focused_x"/>
-      <arg type="i" name="focused_y"/>
-      <arg type="i" name="focused_w"/>
-      <arg type="i" name="focused_h"/>
-      <arg type="b" name="has_focused"/>
-      <arg type="i" name="ptr_x"/>
-      <arg type="i" name="ptr_y"/>
-      <arg type="i" name="wa_x"/>
-      <arg type="i" name="wa_y"/>
-      <arg type="i" name="wa_w"/>
-      <arg type="i" name="wa_h"/>
     </signal>
   </interface>
 </node>"#;
@@ -107,26 +101,36 @@ pub struct ToggleSnapshot {
     pub wa_h: i32,
 }
 
+impl ToggleSnapshot {
+    pub fn from_tuple(t: PlacementSnapshotTuple) -> Self {
+        Self {
+            focused_x: t.0,
+            focused_y: t.1,
+            focused_w: t.2,
+            focused_h: t.3,
+            has_focused: t.4,
+            ptr_x: t.5,
+            ptr_y: t.6,
+            wa_x: t.7,
+            wa_y: t.8,
+            wa_w: t.9,
+            wa_h: t.10,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardBridgeEvent {
-    TogglePopup { target_x: i32, target_y: i32 },
     ItemsUpdated,
-    SuperVStatus { grabbed: bool, taken_over: bool },
 }
 
 #[derive(Debug)]
 pub enum ClipboardBridgeCmd {
     SyncConfig {
         enabled: bool,
-        takeover_super_v: bool,
-        restore_on_disable: bool,
     },
-    RestoreSystemSuperV,
-    QuerySuperVStatus,
-    PositionPopup {
-        x: i32,
-        y: i32,
-        reply: oneshot::Sender<Result<(), String>>,
+    PreparePopupToggle {
+        reply: oneshot::Sender<Option<(i32, i32)>>,
     },
     CopyItem {
         id: i64,
@@ -141,7 +145,6 @@ pub enum ClipboardBridgeCmd {
 
 struct BridgeRuntimeState {
     enabled: bool,
-    takeover_super_v: bool,
 }
 
 pub fn should_capture_clipboard(enabled: bool, suppressed: bool) -> bool {
@@ -206,12 +209,10 @@ pub fn popup_coords_from_toggle(snapshot: ToggleSnapshot) -> PopupCoords {
     compute_popup_position(placement_from_toggle(snapshot))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn spawn_clipboard_bridge_task(
     store: Arc<ClipboardStore>,
     suppressor: ClipboardSuppressor,
     initial_enabled: bool,
-    initial_takeover_super_v: bool,
     cmd_rx: mpsc::UnboundedReceiver<ClipboardBridgeCmd>,
     event_tx: mpsc::UnboundedSender<ClipboardBridgeEvent>,
     shutdown: CancellationToken,
@@ -223,7 +224,6 @@ pub fn spawn_clipboard_bridge_task(
             suppressor,
             BridgeRuntimeState {
                 enabled: initial_enabled,
-                takeover_super_v: initial_takeover_super_v,
             },
             cmd_rx,
             event_tx,
@@ -269,7 +269,6 @@ async fn run_bridge_loop(
                     &mut state,
                     &store,
                     &suppressor,
-                    &event_tx,
                     &capture_gen,
                     &mut active_capture_cancel,
                     &shutdown,
@@ -292,7 +291,6 @@ async fn run_bridge_loop(
                     &mut state,
                     &store,
                     &suppressor,
-                    &event_tx,
                     &capture_gen,
                     &mut active_capture_cancel,
                     &shutdown,
@@ -317,7 +315,6 @@ async fn run_bridge_loop(
                     &mut state,
                     &store,
                     &suppressor,
-                    &event_tx,
                     &capture_gen,
                     &mut active_capture_cancel,
                     &shutdown,
@@ -333,7 +330,6 @@ async fn run_bridge_loop(
 
         let mut proxy: Option<zbus::Proxy<'static>> = None;
         let mut clipboard_stream: Option<zbus::proxy::SignalStream<'static>> = None;
-        let mut toggle_stream: Option<zbus::proxy::SignalStream<'static>> = None;
 
         let initially_owned = match BusName::try_from(KOE_CLIPBOARD_BRIDGE_BUS_NAME) {
             Ok(name) => dbus.name_has_owner(name).await.unwrap_or(false),
@@ -341,15 +337,7 @@ async fn run_bridge_loop(
         };
 
         if initially_owned
-            && attach_and_sync_proxy(
-                &conn,
-                &state,
-                &event_tx,
-                &mut proxy,
-                &mut clipboard_stream,
-                &mut toggle_stream,
-            )
-            .await
+            && attach_and_sync_proxy(&conn, &state, &mut proxy, &mut clipboard_stream).await
         {
             info!(bus = KOE_CLIPBOARD_BRIDGE_BUS_NAME, "connected to Koe GNOME Shell clipboard bridge");
         } else {
@@ -371,7 +359,6 @@ async fn run_bridge_loop(
                                 proxy.as_ref(),
                                 &store,
                                 &suppressor,
-                                &event_tx,
                                 &capture_gen,
                                 &mut active_capture_cancel,
                             )
@@ -401,25 +388,13 @@ async fn run_bridge_loop(
                     if !vanished {
                         info!(bus = KOE_CLIPBOARD_BRIDGE_BUS_NAME, "clipboard bridge owner appeared; attaching");
                         invalidate_captures(&capture_gen, &mut active_capture_cancel);
-                        attach_and_sync_proxy(
-                            &conn,
-                            &state,
-                            &event_tx,
-                            &mut proxy,
-                            &mut clipboard_stream,
-                            &mut toggle_stream,
-                        )
-                        .await;
+                        attach_and_sync_proxy(&conn, &state, &mut proxy, &mut clipboard_stream)
+                            .await;
                     } else {
                         info!(bus = KOE_CLIPBOARD_BRIDGE_BUS_NAME, "clipboard bridge owner vanished");
                         invalidate_captures(&capture_gen, &mut active_capture_cancel);
                         proxy = None;
                         clipboard_stream = None;
-                        toggle_stream = None;
-                        let _ = event_tx.send(ClipboardBridgeEvent::SuperVStatus {
-                            grabbed: false,
-                            taken_over: false,
-                        });
                     }
                 }
                 clip = next_optional_signal(&mut clipboard_stream) => {
@@ -447,16 +422,6 @@ async fn run_bridge_loop(
                         }
                     }
                 }
-                tog = next_optional_signal(&mut toggle_stream) => {
-                    match tog {
-                        Some(msg) => {
-                            handle_toggle_requested(&msg, state.enabled, &event_tx);
-                        }
-                        None => {
-                            toggle_stream = None;
-                        }
-                    }
-                }
             }
         }
     }
@@ -465,10 +430,8 @@ async fn run_bridge_loop(
 async fn attach_and_sync_proxy(
     conn: &zbus::Connection,
     state: &BridgeRuntimeState,
-    event_tx: &mpsc::UnboundedSender<ClipboardBridgeEvent>,
     proxy_slot: &mut Option<zbus::Proxy<'static>>,
     clipboard_stream: &mut Option<zbus::proxy::SignalStream<'static>>,
-    toggle_stream: &mut Option<zbus::proxy::SignalStream<'static>>,
 ) -> bool {
     let built = zbus::proxy::Builder::<'static, zbus::Proxy<'static>>::new(conn)
         .destination(KOE_CLIPBOARD_BRIDGE_BUS_NAME)
@@ -488,26 +451,13 @@ async fn attach_and_sync_proxy(
     let Ok(clip_sig) = proxy.receive_signal("ClipboardChanged").await else {
         return false;
     };
-    let Ok(toggle_sig) = proxy.receive_signal("ToggleRequested").await else {
-        return false;
-    };
 
-    // Push persisted config immediately upon attach (never restore system binding on attach).
-    if let Err(err) = call_with_timeout::<_, ()>(
-        &proxy,
-        "SetConfig",
-        &(state.enabled, state.takeover_super_v, false),
-    )
-    .await
-    {
+    if let Err(err) = call_with_timeout::<_, ()>(&proxy, "SetConfig", &(state.enabled,)).await {
         debug!(error = %err, "initial SetConfig on clipboard bridge failed");
     }
 
-    emit_super_v_status(Some(&proxy), event_tx).await;
-
     *proxy_slot = Some(proxy);
     *clipboard_stream = Some(clip_sig);
-    *toggle_stream = Some(toggle_sig);
     true
 }
 
@@ -517,7 +467,6 @@ async fn wait_or_handle_offline(
     state: &mut BridgeRuntimeState,
     store: &Arc<ClipboardStore>,
     suppressor: &Arc<ClipboardSuppressor>,
-    event_tx: &mpsc::UnboundedSender<ClipboardBridgeEvent>,
     capture_gen: &Arc<AtomicU64>,
     active_capture_cancel: &mut Option<CancellationToken>,
     shutdown: &CancellationToken,
@@ -532,29 +481,14 @@ async fn wait_or_handle_offline(
             cmd = cmd_rx.recv() => {
                 match cmd {
                     None => return true,
-                    Some(ClipboardBridgeCmd::SyncConfig {
-                        enabled,
-                        takeover_super_v,
-                        ..
-                    }) => {
+                    Some(ClipboardBridgeCmd::SyncConfig { enabled }) => {
                         state.enabled = enabled;
-                        state.takeover_super_v = takeover_super_v;
+                        if !enabled {
+                            invalidate_captures(capture_gen, active_capture_cancel);
+                        }
                     }
-                    Some(ClipboardBridgeCmd::RestoreSystemSuperV) => {
-                        state.takeover_super_v = false;
-                        let _ = event_tx.send(ClipboardBridgeEvent::SuperVStatus {
-                            grabbed: false,
-                            taken_over: false,
-                        });
-                    }
-                    Some(ClipboardBridgeCmd::QuerySuperVStatus) => {
-                        let _ = event_tx.send(ClipboardBridgeEvent::SuperVStatus {
-                            grabbed: false,
-                            taken_over: false,
-                        });
-                    }
-                    Some(ClipboardBridgeCmd::PositionPopup { reply, .. }) => {
-                        let _ = reply.send(Err("clipboard bridge unavailable while session D-Bus reconnects".to_string()));
+                    Some(ClipboardBridgeCmd::PreparePopupToggle { reply }) => {
+                        let _ = reply.send(None);
                     }
                     Some(ClipboardBridgeCmd::CopyItem { id, reply }) => {
                         handle_copy_item(
@@ -578,75 +512,75 @@ async fn wait_or_handle_offline(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+async fn prepare_popup_toggle_with<SnapFut, PosFut>(
+    has_proxy: bool,
+    fetch_snapshot: impl FnOnce() -> SnapFut,
+    position_popup: impl FnOnce(i32, i32) -> PosFut,
+) -> Option<(i32, i32)>
+where
+    SnapFut: std::future::Future<Output = Result<PlacementSnapshotTuple, String>>,
+    PosFut: std::future::Future<Output = Result<(), String>>,
+{
+    if !has_proxy {
+        return None;
+    }
+    let snapshot_tuple = match fetch_snapshot().await {
+        Ok(tuple) => tuple,
+        Err(err) => {
+            debug!(error = %err, "clipboard bridge GetPlacementSnapshot failed");
+            return None;
+        }
+    };
+    let coords = compute_popup_position(placement_from_toggle(ToggleSnapshot::from_tuple(
+        snapshot_tuple,
+    )));
+    if let Err(err) = position_popup(coords.x, coords.y).await {
+        debug!(error = %err, x = coords.x, y = coords.y, "clipboard bridge PositionPopup failed");
+        return None;
+    }
+    Some((coords.x, coords.y))
+}
+
 async fn handle_command(
     cmd: ClipboardBridgeCmd,
     state: &mut BridgeRuntimeState,
     proxy: Option<&zbus::Proxy<'static>>,
     store: &Arc<ClipboardStore>,
     suppressor: &Arc<ClipboardSuppressor>,
-    event_tx: &mpsc::UnboundedSender<ClipboardBridgeEvent>,
     capture_gen: &Arc<AtomicU64>,
     active_capture_cancel: &mut Option<CancellationToken>,
 ) {
     match cmd {
-        ClipboardBridgeCmd::SyncConfig {
-            enabled,
-            takeover_super_v,
-            restore_on_disable,
-        } => {
+        ClipboardBridgeCmd::SyncConfig { enabled } => {
             state.enabled = enabled;
-            state.takeover_super_v = takeover_super_v;
             if !enabled {
                 invalidate_captures(capture_gen, active_capture_cancel);
             }
-            if let Some(proxy) = proxy {
-                if let Err(err) = call_with_timeout::<_, ()>(
-                    proxy,
-                    "SetConfig",
-                    &(enabled, takeover_super_v, restore_on_disable),
-                )
-                .await
-                {
-                    warn!(error = %err, "clipboard bridge SetConfig failed");
-                }
-                emit_super_v_status(Some(proxy), event_tx).await;
-            } else {
-                let _ = event_tx.send(ClipboardBridgeEvent::SuperVStatus {
-                    grabbed: false,
-                    taken_over: false,
-                });
+            if let Some(proxy) = proxy
+                && let Err(err) = call_with_timeout::<_, ()>(proxy, "SetConfig", &(enabled,)).await
+            {
+                warn!(error = %err, "clipboard bridge SetConfig failed");
             }
         }
-        ClipboardBridgeCmd::RestoreSystemSuperV => {
-            state.takeover_super_v = false;
-            if let Some(proxy) = proxy {
-                if let Err(err) =
-                    call_with_timeout::<_, ()>(proxy, "RestoreSystemSuperV", &()).await
-                {
-                    warn!(error = %err, "clipboard bridge RestoreSystemSuperV failed");
-                }
-                emit_super_v_status(Some(proxy), event_tx).await;
-            } else {
-                let _ = event_tx.send(ClipboardBridgeEvent::SuperVStatus {
-                    grabbed: false,
-                    taken_over: false,
-                });
-            }
-        }
-        ClipboardBridgeCmd::QuerySuperVStatus => {
-            emit_super_v_status(proxy, event_tx).await;
-        }
-        ClipboardBridgeCmd::PositionPopup { x, y, reply } => {
-            let res = match proxy {
-                Some(proxy) => call_with_timeout::<_, ()>(proxy, "PositionPopup", &(x, y))
+        ClipboardBridgeCmd::PreparePopupToggle { reply } => {
+            let coords = prepare_popup_toggle_with(
+                proxy.is_some(),
+                || async move {
+                    let active = proxy.expect("checked proxy.is_some()");
+                    call_with_timeout::<_, PlacementSnapshotTuple>(
+                        active,
+                        "GetPlacementSnapshot",
+                        &(),
+                    )
                     .await
-                    .inspect_err(|err| {
-                        debug!(error = %err, x, y, "clipboard bridge PositionPopup failed");
-                    }),
-                None => Err("clipboard bridge unavailable".to_string()),
-            };
-            let _ = reply.send(res);
+                },
+                |x, y| async move {
+                    let active = proxy.expect("checked proxy.is_some()");
+                    call_with_timeout::<_, ()>(active, "PositionPopup", &(x, y)).await
+                },
+            )
+            .await;
+            let _ = reply.send(coords);
         }
         ClipboardBridgeCmd::CopyItem { id, reply } => {
             handle_copy_item(
@@ -718,26 +652,6 @@ async fn handle_command(
             }
         }
     }
-}
-
-async fn emit_super_v_status(
-    proxy: Option<&zbus::Proxy<'_>>,
-    event_tx: &mpsc::UnboundedSender<ClipboardBridgeEvent>,
-) {
-    let status = match proxy {
-        Some(active) => match call_with_timeout::<_, (bool, bool)>(active, "GetSuperVStatus", &()).await {
-            Ok((grabbed, taken_over)) => (grabbed, taken_over),
-            Err(err) => {
-                debug!(error = %err, "clipboard bridge GetSuperVStatus failed");
-                return;
-            }
-        },
-        None => (false, false),
-    };
-    let _ = event_tx.send(ClipboardBridgeEvent::SuperVStatus {
-        grabbed: status.0,
-        taken_over: status.1,
-    });
 }
 
 fn is_text_mime(mime: &str) -> bool {
@@ -1009,54 +923,6 @@ fn spawn_clipboard_capture(
     });
 }
 
-fn handle_toggle_requested(
-    msg: &zbus::Message,
-    enabled: bool,
-    event_tx: &mpsc::UnboundedSender<ClipboardBridgeEvent>,
-) {
-    if !enabled {
-        return;
-    }
-
-    type ToggleArgs = (i32, i32, i32, i32, bool, i32, i32, i32, i32, i32, i32);
-    let Ok((
-        focused_x,
-        focused_y,
-        focused_w,
-        focused_h,
-        has_focused,
-        ptr_x,
-        ptr_y,
-        wa_x,
-        wa_y,
-        wa_w,
-        wa_h,
-    )) = msg.body().deserialize::<ToggleArgs>()
-    else {
-        debug!("ignoring malformed ToggleRequested signal");
-        return;
-    };
-
-    let coords = compute_popup_position(placement_from_toggle(ToggleSnapshot {
-        focused_x,
-        focused_y,
-        focused_w,
-        focused_h,
-        has_focused,
-        ptr_x,
-        ptr_y,
-        wa_x,
-        wa_y,
-        wa_w,
-        wa_h,
-    }));
-
-    let _ = event_tx.send(ClipboardBridgeEvent::TogglePopup {
-        target_x: coords.x,
-        target_y: coords.y,
-    });
-}
-
 async fn next_optional_signal(
     stream: &mut Option<zbus::proxy::SignalStream<'_>>,
 ) -> Option<zbus::Message> {
@@ -1108,8 +974,7 @@ mod tests {
             "ReadClipboard",
             "SetClipboard",
             "SetConfig",
-            "RestoreSystemSuperV",
-            "GetSuperVStatus",
+            "GetPlacementSnapshot",
             "PositionPopup",
             "ActivatePreviousWindow",
             "PasteToPrevious",
@@ -1125,15 +990,35 @@ mod tests {
             );
         }
 
-        for signal in ["ClipboardChanged", "ToggleRequested"] {
-            let needle = format!(r#"<signal name="{signal}">"#);
+        let clip_signal = r#"<signal name="ClipboardChanged">"#;
+        assert!(
+            BRIDGE_INTROSPECT_XML.contains(clip_signal),
+            "Rust XML missing signal ClipboardChanged"
+        );
+        assert!(
+            js.contains(clip_signal),
+            "clipboardBridge.js XML missing signal ClipboardChanged"
+        );
+
+        for removed in [
+            "RestoreSystemSuperV",
+            "GetSuperVStatus",
+            "ToggleRequested",
+            "takeover_super_v",
+            "restore_on_disable",
+            "grab_accelerator",
+            "ungrab_accelerator",
+            "allowKeybinding",
+            "toggle-message-tray",
+            "org.gnome.shell.keybindings",
+        ] {
             assert!(
-                BRIDGE_INTROSPECT_XML.contains(&needle),
-                "Rust XML missing signal {signal}"
+                !js.contains(removed),
+                "clipboardBridge.js must not contain legacy shortcut hack {removed}"
             );
             assert!(
-                js.contains(&needle),
-                "clipboardBridge.js XML missing signal {signal}"
+                !BRIDGE_INTROSPECT_XML.contains(removed),
+                "Rust XML must not contain legacy shortcut hack {removed}"
             );
         }
 
@@ -1166,7 +1051,7 @@ mod tests {
     }
 
     #[test]
-    fn extension_js_disables_bridge_on_enable_and_clears_grab_on_vanish() {
+    fn extension_js_disables_bridge_on_enable_and_vanish() {
         let js = extension_js_source();
 
         let enable_section = js
@@ -1178,12 +1063,16 @@ mod tests {
             .0;
         let norm_enable = normalize_ws(enable_section);
         assert!(
-            norm_enable.contains("this._clipboardBridge.enable({enabled: false, takeoverSuperV: false});"),
-            "enable() must initialize clipboardBridge with capture & Super+V takeover disabled until Koe pushes SyncConfig; got: {norm_enable}"
+            norm_enable.contains("this._clipboardBridge.enable({enabled: false});"),
+            "enable() must initialize clipboardBridge with capture disabled until Koe pushes SyncConfig; got: {norm_enable}"
         );
         assert!(
-            !norm_enable.contains("takeoverSuperV: true"),
-            "enable() must never unconditionally set takeoverSuperV: true"
+            !js.contains("takeoverSuperV"),
+            "extension.js must not reference legacy takeoverSuperV"
+        );
+        assert!(
+            js.contains("new PopupMenu.PopupMenuItem('历史剪贴板')"),
+            "indicator menu item should use portal-agnostic label '历史剪贴板'"
         );
 
         let vanish_section = js
@@ -1195,10 +1084,8 @@ mod tests {
             .0;
         let norm_vanish = normalize_ws(vanish_section);
         assert!(
-            norm_vanish.contains(
-                "this._clipboardBridge?.setConfig({ enabled: false, takeoverSuperV: false, restoreOnDisable: false, });"
-            ),
-            "_onNameVanished() must release Super+V grab without mutating toggle-message-tray GSettings; got: {norm_vanish}"
+            norm_vanish.contains("this._clipboardBridge?.setConfig({enabled: false});"),
+            "_onNameVanished() must disable clipboard capture; got: {norm_vanish}"
         );
     }
 
@@ -1309,19 +1196,8 @@ mod tests {
 
     #[test]
     fn toggle_snapshot_converts_to_placement_input_and_coords() {
-        let focused = ToggleSnapshot {
-            focused_x: 100,
-            focused_y: 80,
-            focused_w: 800,
-            focused_h: 600,
-            has_focused: true,
-            ptr_x: 420,
-            ptr_y: 300,
-            wa_x: 0,
-            wa_y: 32,
-            wa_w: 1920,
-            wa_h: 1048,
-        };
+        let focused =
+            ToggleSnapshot::from_tuple((100, 80, 800, 600, true, 420, 300, 0, 32, 1920, 1048));
         let input = placement_from_toggle(focused);
         assert_eq!(
             input.focused_window,
@@ -1347,42 +1223,52 @@ mod tests {
         assert_eq!(placement_from_toggle(unfocused).focused_window, None);
     }
 
-    #[test]
-    fn handle_toggle_requested_emits_coords_without_proxy_when_enabled() {
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let msg = zbus::Message::signal(
-            KOE_CLIPBOARD_BRIDGE_OBJECT_PATH,
-            KOE_CLIPBOARD_BRIDGE_INTERFACE,
-            "ToggleRequested",
+    #[tokio::test]
+    async fn prepare_popup_toggle_with_handles_online_offline_and_errors() {
+        let sample: PlacementSnapshotTuple =
+            (100, 80, 800, 600, true, 420, 300, 0, 32, 1920, 1048);
+        let expected = popup_coords_from_toggle(ToggleSnapshot::from_tuple(sample));
+
+        // Offline returns None promptly without calling remote closures.
+        let offline = prepare_popup_toggle_with(
+            false,
+            || async { panic!("fetch must not run offline") },
+            |_, _| async { panic!("position must not run offline") },
         )
-        .unwrap()
-        .build(&(100i32, 80i32, 800i32, 600i32, true, 420i32, 300i32, 0i32, 32i32, 1920i32, 1048i32))
-        .unwrap();
+        .await;
+        assert_eq!(offline, None);
 
-        handle_toggle_requested(&msg, false, &tx);
-        assert!(rx.try_recv().is_err(), "disabled bridge must ignore ToggleRequested");
+        // Snapshot error returns None.
+        let snap_err = prepare_popup_toggle_with(
+            true,
+            || async { Err("timeout".to_string()) },
+            |_, _| async { panic!("position must not run after snapshot failure") },
+        )
+        .await;
+        assert_eq!(snap_err, None);
 
-        handle_toggle_requested(&msg, true, &tx);
-        let expected = popup_coords_from_toggle(ToggleSnapshot {
-            focused_x: 100,
-            focused_y: 80,
-            focused_w: 800,
-            focused_h: 600,
-            has_focused: true,
-            ptr_x: 420,
-            ptr_y: 300,
-            wa_x: 0,
-            wa_y: 32,
-            wa_w: 1920,
-            wa_h: 1048,
-        });
-        assert_eq!(
-            rx.try_recv().unwrap(),
-            ClipboardBridgeEvent::TogglePopup {
-                target_x: expected.x,
-                target_y: expected.y,
-            }
-        );
+        // Position error returns None.
+        let pos_err = prepare_popup_toggle_with(
+            true,
+            || async { Ok(sample) },
+            |_, _| async { Err("PositionPopup failed".to_string()) },
+        )
+        .await;
+        assert_eq!(pos_err, None);
+
+        // Success computes coordinates, calls PositionPopup with them, and returns Some.
+        let mut positioned = None;
+        let ok = prepare_popup_toggle_with(
+            true,
+            || async { Ok(sample) },
+            |x, y| {
+                positioned = Some((x, y));
+                async { Ok(()) }
+            },
+        )
+        .await;
+        assert_eq!(positioned, Some((expected.x, expected.y)));
+        assert_eq!(ok, Some((expected.x, expected.y)));
     }
 
     #[tokio::test]
