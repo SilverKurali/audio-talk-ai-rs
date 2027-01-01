@@ -33,7 +33,7 @@ const BASE_POPUP_WIDTH = 356;
 const BASE_POPUP_HEIGHT = 420;
 const BASE_WORK_AREA_MARGIN = 12;
 const BASE_WINDOW_GAP = 10;
-const BASE_CARET_GAP = 10;
+const BASE_CARET_GAP = 16;
 const BASE_CARET_X_OFFSET = 24;
 const BASE_POINTER_GAP = 14;
 const BASE_POINTER_EDGE_INSET = 40;
@@ -703,6 +703,7 @@ export class ClipboardOverlayPopup {
 
         if (pinned.length === 0 && recent.length === 0) {
             this._contentBox.y_expand = true;
+            this._contentBox.y_align = Clutter.ActorAlign.FILL;
             const emptyWrap = new St.Bin({
                 x_expand: true,
                 y_expand: true,
@@ -720,6 +721,7 @@ export class ClipboardOverlayPopup {
         }
 
         this._contentBox.y_expand = false;
+        this._contentBox.y_align = Clutter.ActorAlign.START;
 
         if (pinned.length > 0) {
             this._contentBox.add_child(new St.Label({
@@ -765,6 +767,8 @@ export class ClipboardOverlayPopup {
             orientation: Clutter.Orientation.HORIZONTAL,
             style_class: pinned ? 'koe-clip-card pinned' : 'koe-clip-card',
             x_expand: true,
+            y_expand: false,
+            y_align: Clutter.ActorAlign.START,
             reactive: true,
             track_hover: true,
         });
@@ -776,9 +780,9 @@ export class ClipboardOverlayPopup {
         const bodyBtn = new St.Button({
             style_class: 'koe-clip-card-body',
             x_expand: true,
-            y_expand: true,
+            y_expand: false,
             x_align: Clutter.ActorAlign.FILL,
-            y_align: Clutter.ActorAlign.FILL,
+            y_align: Clutter.ActorAlign.CENTER,
             can_focus: false,
             child: bodyContent,
         });
@@ -895,6 +899,8 @@ export class ClipboardOverlayPopup {
             frame.add_child(new St.Label({
                 text: pillText,
                 style_class: 'koe-clip-image-pill',
+                x_expand: true,
+                y_expand: true,
                 x_align: Clutter.ActorAlign.START,
                 y_align: Clutter.ActorAlign.END,
             }));

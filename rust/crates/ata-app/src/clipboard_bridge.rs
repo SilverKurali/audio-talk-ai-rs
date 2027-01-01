@@ -1916,6 +1916,10 @@ mod tests {
             "clipboardPopup.js must anchor near active text caret and detach observers synchronously on destroy"
         );
         assert!(
+            popup_js.contains("style_class: 'koe-clip-card-body',\n            x_expand: true,\n            y_expand: false,"),
+            "clipboardPopup.js cards must keep y_expand: false so short lists stay compact instead of stretching vertically"
+        );
+        assert!(
             css.contains("width: 356px;") && css.contains("height: 420px;"),
             "stylesheet.css must keep fixed Style B 356x420 popup dimensions across empty and non-empty states"
         );
