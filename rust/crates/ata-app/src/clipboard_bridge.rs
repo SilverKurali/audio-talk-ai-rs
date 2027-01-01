@@ -1904,6 +1904,14 @@ mod tests {
             "clipboardPopup.js must dismiss when GNOME Overview opens"
         );
         assert!(
+            !popup_js.contains("new Gio.BytesIcon("),
+            "clipboardPopup.js must use Gio.BytesIcon.new(...) instead of positional new Gio.BytesIcon(...) which yields null bytes in GJS"
+        );
+        assert!(
+            popup_js.contains("Gio.BytesIcon.new("),
+            "clipboardPopup.js must construct inline SVG icons via Gio.BytesIcon.new(...)"
+        );
+        assert!(
             css.contains("width: 356px;") && css.contains("height: 420px;"),
             "stylesheet.css must keep fixed Style B 356x420 popup dimensions across empty and non-empty states"
         );

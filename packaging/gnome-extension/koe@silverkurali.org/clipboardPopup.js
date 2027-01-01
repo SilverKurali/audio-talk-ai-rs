@@ -38,7 +38,7 @@ const TEXT_ENCODER = new TextEncoder();
 
 function createSvgIcon(svg, colorHex) {
     const tinted = svg.replaceAll('currentColor', colorHex);
-    return new Gio.BytesIcon(new GLib.Bytes(TEXT_ENCODER.encode(tinted)));
+    return Gio.BytesIcon.new(new GLib.Bytes(TEXT_ENCODER.encode(tinted)));
 }
 
 function encodeFileUri(path) {
