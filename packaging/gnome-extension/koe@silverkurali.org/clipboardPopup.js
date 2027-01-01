@@ -1,6 +1,7 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Graphene from 'gi://Graphene';
 import Mtk from 'gi://Mtk';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
@@ -28,9 +29,12 @@ const PIN_FILLED_SVG =
     '<line x1="5.7" y1="10.3" x2="2.4" y2="13.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
     '</svg>';
 
-const POPUP_ANIM_MS = 180;
-const ENTER_SLIDE_OFFSET_PX = 8;
+const POPUP_ENTER_MS = 200;
+const POPUP_EXIT_MS = 160;
+const ENTER_SLIDE_OFFSET_PX = 10;
 const EXIT_SLIDE_OFFSET_PX = 6;
+const ENTER_SCALE = 0.96;
+const EXIT_SCALE = 0.97;
 const BASE_POPUP_WIDTH = 356;
 const BASE_POPUP_HEIGHT = 420;
 const BASE_WORK_AREA_MARGIN = 12;
@@ -219,6 +223,8 @@ export class ClipboardOverlayPopup {
 
         // Show and position before pushModal so the actor is mapped and receives key focus cleanly.
         this._container.translation_y = 0;
+        this._container.scale_x = 1.0;
+        this._container.scale_y = 1.0;
         this._container.opacity = shouldAnimate ? 0 : 255;
         this._container.visible = true;
         this._repositionClamped(x, y, true);
@@ -252,15 +258,25 @@ export class ClipboardOverlayPopup {
 
         if (shouldAnimate) {
             const enterOffset = this._placedAbove ? ENTER_SLIDE_OFFSET_PX : -ENTER_SLIDE_OFFSET_PX;
+            this._container.pivot_point = new Graphene.Point({
+                x: 0.5,
+                y: this._placedAbove ? 1.0 : 0.0,
+            });
             this._container.translation_y = enterOffset;
+            this._container.scale_x = ENTER_SCALE;
+            this._container.scale_y = ENTER_SCALE;
             this._container.ease({
                 opacity: 255,
                 translation_y: 0,
-                duration: POPUP_ANIM_MS,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                duration: POPUP_ENTER_MS,
                 mode: Clutter.AnimationMode.EASE_OUT_QUAD,
             });
         } else {
             this._container.translation_y = 0;
+            this._container.scale_x = 1.0;
+            this._container.scale_y = 1.0;
             this._container.opacity = 255;
         }
     }
@@ -288,15 +304,23 @@ export class ClipboardOverlayPopup {
             this._container.remove_all_transitions();
             if (this._animationsEnabled() && this._container.visible) {
                 const exitOffset = this._placedAbove ? EXIT_SLIDE_OFFSET_PX : -EXIT_SLIDE_OFFSET_PX;
+                this._container.pivot_point = new Graphene.Point({
+                    x: 0.5,
+                    y: this._placedAbove ? 1.0 : 0.0,
+                });
                 this._container.ease({
                     opacity: 0,
                     translation_y: exitOffset,
-                    duration: POPUP_ANIM_MS,
+                    scale_x: EXIT_SCALE,
+                    scale_y: EXIT_SCALE,
+                    duration: POPUP_EXIT_MS,
                     mode: Clutter.AnimationMode.EASE_IN_QUAD,
                     onComplete: () => {
                         if (!this._visible && this._container) {
                             this._container.visible = false;
                             this._container.translation_y = 0;
+                            this._container.scale_x = 1.0;
+                            this._container.scale_y = 1.0;
                             this._container.opacity = 0;
                         }
                     },
@@ -304,6 +328,8 @@ export class ClipboardOverlayPopup {
             } else {
                 this._container.visible = false;
                 this._container.translation_y = 0;
+                this._container.scale_x = 1.0;
+                this._container.scale_y = 1.0;
                 this._container.opacity = 255;
             }
         }
