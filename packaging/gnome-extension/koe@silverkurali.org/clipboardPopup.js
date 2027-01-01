@@ -1,10 +1,12 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Mtk from 'gi://Mtk';
 import Pango from 'gi://Pango';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 
+import * as IBusManager from 'resource:///org/gnome/shell/misc/ibusManager.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 const HEADER_STACK_SVG =
@@ -31,6 +33,8 @@ const BASE_POPUP_WIDTH = 356;
 const BASE_POPUP_HEIGHT = 420;
 const BASE_WORK_AREA_MARGIN = 12;
 const BASE_WINDOW_GAP = 10;
+const BASE_CARET_GAP = 10;
+const BASE_CARET_X_OFFSET = 24;
 const BASE_POINTER_GAP = 14;
 const BASE_POINTER_EDGE_INSET = 40;
 const MAX_PREVIEW_CHARS = 280;
@@ -87,9 +91,18 @@ export class ClipboardOverlayPopup {
         this._capturedEventId = 0;
         this._anchorX = 0;
         this._anchorY = 0;
+        this._liveIbusCaret = null;
+        this._dummyCursor = null;
+        this._dummyCursorXId = 0;
+        this._dummyCursorYId = 0;
+        this._dummyCursorWId = 0;
+        this._dummyCursorHId = 0;
+        this._focusWindowChangedId = 0;
         this._payload = {pinned: [], recent: []};
         this._cards = [];
         this._focusedIndex = -1;
+
+        this._attachCaretObservers();
 
         this._settings = St.Settings.get();
         this._colorSchemeId = this._settings.connect('notify::color-scheme', () => {
@@ -280,6 +293,7 @@ export class ClipboardOverlayPopup {
         this._visible = false;
 
         this._detachModalActions();
+        this._detachCaretObservers();
         this._popModal();
         this._clickGesture = null;
         this._keyController = null;
@@ -315,6 +329,184 @@ export class ClipboardOverlayPopup {
         this._contentBox = null;
         this._settings = null;
         this._onAction = null;
+    }
+
+    _attachCaretObservers() {
+        try {
+            this._focusWindowChangedId = global.display.connect('notify::focus-window', () => {
+                this._liveIbusCaret = null;
+            });
+        } catch {
+            this._focusWindowChangedId = 0;
+        }
+
+        try {
+            const dummy = IBusManager.getIBusManager()?._candidatePopup?._dummyCursor ?? null;
+            if (!dummy)
+                return;
+            this._dummyCursor = dummy;
+            this._dummyCursorXId = dummy.connect('notify::x', () => this._recordIbusCaret());
+            this._dummyCursorYId = dummy.connect('notify::y', () => this._recordIbusCaret());
+            this._dummyCursorWId = dummy.connect('notify::width', () => this._recordIbusCaret());
+            this._dummyCursorHId = dummy.connect('notify::height', () => this._recordIbusCaret());
+        } catch {
+            this._dummyCursor = null;
+        }
+    }
+
+    _detachCaretObservers() {
+        if (this._focusWindowChangedId !== 0) {
+            global.display.disconnect(this._focusWindowChangedId);
+            this._focusWindowChangedId = 0;
+        }
+        if (this._dummyCursor) {
+            if (this._dummyCursorXId !== 0)
+                this._dummyCursor.disconnect(this._dummyCursorXId);
+            if (this._dummyCursorYId !== 0)
+                this._dummyCursor.disconnect(this._dummyCursorYId);
+            if (this._dummyCursorWId !== 0)
+                this._dummyCursor.disconnect(this._dummyCursorWId);
+            if (this._dummyCursorHId !== 0)
+                this._dummyCursor.disconnect(this._dummyCursorHId);
+            this._dummyCursor = null;
+        }
+        this._dummyCursorXId = 0;
+        this._dummyCursorYId = 0;
+        this._dummyCursorWId = 0;
+        this._dummyCursorHId = 0;
+        this._liveIbusCaret = null;
+    }
+
+    _recordIbusCaret() {
+        if (this._destroyed || !this._dummyCursor)
+            return;
+        const win = global.display.get_focus_window();
+        if (!win)
+            return;
+        const [x, y] = this._dummyCursor.get_position();
+        const [width, height] = this._dummyCursor.get_size();
+        if (!Number.isFinite(x) || !Number.isFinite(y))
+            return;
+        if (x === 0 && y === 0 && width === 0 && height === 0)
+            return;
+        this._liveIbusCaret = {
+            win,
+            x,
+            y,
+            width: Math.max(0, Number(width) || 0),
+            height: Math.max(0, Number(height) || 0),
+        };
+    }
+
+    _isCaretInsideRect(caret, rect) {
+        if (!rect || rect.width <= 0 || rect.height <= 0)
+            return true;
+        const pad = 16;
+        return (
+            caret.x >= rect.x - pad &&
+            caret.x <= rect.x + rect.width + pad &&
+            caret.y >= rect.y - pad &&
+            caret.y <= rect.y + rect.height + pad
+        );
+    }
+
+    _getActiveCaretRect(focused, focusedRect) {
+        // 1) Native Wayland text-input-v3 caret from GNOME Shell's InputMethod.
+        try {
+            const im = Main.inputMethod;
+            if (im?.currentFocus && im._cursorRect) {
+                const raw = im._cursorRect;
+                let rx = Number(raw.x);
+                let ry = Number(raw.y);
+                let rw = Math.max(0, Number(raw.width) || 0);
+                let rh = Math.max(0, Number(raw.height) || 0);
+                if (
+                    Number.isFinite(rx) &&
+                    Number.isFinite(ry) &&
+                    !(rx === 0 && ry === 0 && rw === 0 && rh === 0)
+                ) {
+                    if (focused && typeof focused.protocol_to_stage_rect === 'function') {
+                        try {
+                            const converted = focused.protocol_to_stage_rect(new Mtk.Rectangle({
+                                x: Math.round(rx),
+                                y: Math.round(ry),
+                                width: Math.round(rw),
+                                height: Math.round(rh),
+                            }));
+                            if (converted && Number.isFinite(converted.x) && Number.isFinite(converted.y)) {
+                                rx = converted.x;
+                                ry = converted.y;
+                                rw = Math.max(0, converted.width);
+                                rh = Math.max(0, converted.height);
+                            }
+                        } catch {
+                            // Keep raw coordinates if conversion is unavailable.
+                        }
+                    }
+                    const candidate = {x: rx, y: ry, width: rw, height: rh};
+                    if (this._isCaretInsideRect(candidate, focusedRect))
+                        return candidate;
+                }
+            }
+        } catch {
+            // Ignore InputMethod inspection errors and fall through.
+        }
+
+        // 2) Live IBus candidate-popup caret updated for the currently focused window.
+        if (this._liveIbusCaret && focused && this._liveIbusCaret.win === focused) {
+            if (this._isCaretInsideRect(this._liveIbusCaret, focusedRect))
+                return this._liveIbusCaret;
+        }
+
+        return null;
+    }
+
+    _computeCaretPosition(popupW, popupH, scaleFactor) {
+        const focused = global.display.get_focus_window();
+        const focusedRect = focused ? focused.get_frame_rect() : null;
+        const caret = this._getActiveCaretRect(focused, focusedRect);
+        if (!caret)
+            return null;
+
+        const monitorIdx = this._findMonitorIndexForPoint(caret.x, caret.y);
+        const workspace = global.workspace_manager.get_active_workspace();
+        const ma = workspace?.get_work_area_for_monitor(monitorIdx);
+        if (!ma || ma.width <= 0 || ma.height <= 0)
+            return null;
+
+        const margin = Math.round(BASE_WORK_AREA_MARGIN * scaleFactor);
+        const gap = Math.round(BASE_CARET_GAP * scaleFactor);
+        const xOffset = Math.round(BASE_CARET_X_OFFSET * scaleFactor);
+        const caretH = Math.min(
+            Math.max(Math.round(caret.height), Math.round(20 * scaleFactor)),
+            Math.round(160 * scaleFactor)
+        );
+
+        const minX = ma.x + margin;
+        const maxX = Math.max(minX, ma.x + ma.width - popupW - margin);
+        const minY = ma.y + margin;
+        const maxY = Math.max(minY, ma.y + ma.height - popupH - margin);
+        const maBottom = ma.y + ma.height - margin;
+
+        const rawX = Math.round(caret.x - xOffset);
+        const below = Math.round(caret.y + caretH + gap);
+        const above = Math.round(caret.y - popupH - gap);
+
+        let rawY;
+        if (below + popupH <= maBottom) {
+            rawY = below;
+        } else if (above >= minY) {
+            rawY = above;
+        } else {
+            const spaceBelow = maBottom - (caret.y + caretH + gap);
+            const spaceAbove = (caret.y - gap) - minY;
+            rawY = spaceBelow >= spaceAbove ? below : above;
+        }
+
+        return {
+            x: Math.min(Math.max(rawX, minX), maxX),
+            y: Math.min(Math.max(rawY, minY), maxY),
+        };
     }
 
     _getScaleFactor() {
@@ -435,11 +627,17 @@ export class ClipboardOverlayPopup {
         let rawX = Math.trunc(Number(x) || 0);
         let rawY = Math.trunc(Number(y) || 0);
 
-        if (allowHiDpiRecompute && scaleFactor > 1) {
-            const hiDpiCoords = this._computeHiDpiPosition(popupW, popupH, scaleFactor);
-            if (hiDpiCoords) {
-                rawX = hiDpiCoords.x;
-                rawY = hiDpiCoords.y;
+        if (allowHiDpiRecompute) {
+            const caretCoords = this._computeCaretPosition(popupW, popupH, scaleFactor);
+            if (caretCoords) {
+                rawX = caretCoords.x;
+                rawY = caretCoords.y;
+            } else if (scaleFactor > 1) {
+                const hiDpiCoords = this._computeHiDpiPosition(popupW, popupH, scaleFactor);
+                if (hiDpiCoords) {
+                    rawX = hiDpiCoords.x;
+                    rawY = hiDpiCoords.y;
+                }
             }
         }
 

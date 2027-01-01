@@ -1912,6 +1912,10 @@ mod tests {
             "clipboardPopup.js must construct inline SVG icons via Gio.BytesIcon.new(...)"
         );
         assert!(
+            popup_js.contains("Main.inputMethod") && popup_js.contains("_detachCaretObservers"),
+            "clipboardPopup.js must anchor near active text caret and detach observers synchronously on destroy"
+        );
+        assert!(
             css.contains("width: 356px;") && css.contains("height: 420px;"),
             "stylesheet.css must keep fixed Style B 356x420 popup dimensions across empty and non-empty states"
         );
