@@ -1204,6 +1204,8 @@ async fn wait_until_canceled(
 ) {
     loop {
         let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
         if ledger.lock().unwrap().is_canceled(session_id) {
             return;
         }
@@ -3102,10 +3104,13 @@ mod tests {
                 self.send_last_called.load(Ordering::SeqCst),
                 "batch ASR client must receive is_last=true before wait_final completes"
             );
+            let notified = self.final_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if !self.text_store.lock().unwrap().is_empty() {
                 return Ok(());
             }
-            self.final_notify.notified().await;
+            notified.await;
             Ok(())
         }
 
@@ -3307,6 +3312,8 @@ mod tests {
         let close_deadline = tokio::time::Instant::now() + Duration::from_secs(1);
         loop {
             let notified = client.close_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if client.closed.load(Ordering::SeqCst) {
                 break;
             }
