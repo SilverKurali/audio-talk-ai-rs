@@ -26,6 +26,7 @@ pub const KOE_CLIPBOARD_POPUP_TITLE: &str = "KOE-CopyLite";
 const IMAGE_MIME_PRIORITY: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/bmp"];
 const TEXT_MIME_PRIORITY: &[&str] = &["text/plain;charset=utf-8", "text/plain"];
 const BRIDGE_CALL_TIMEOUT: Duration = Duration::from_millis(1500);
+const NATIVE_POPUP_TOGGLE_TIMEOUT: Duration = Duration::from_millis(1200);
 const RECONNECT_BACKOFF: Duration = Duration::from_secs(2);
 const PASTE_FOCUS_DELAY: Duration = Duration::from_millis(70);
 
@@ -391,6 +392,7 @@ async fn run_bridge_loop(
                                 cmd,
                                 &mut state,
                                 proxy.as_ref(),
+                                popup_action_stream.is_some(),
                                 &store,
                                 &suppressor,
                                 &capture_gen,
@@ -469,6 +471,9 @@ async fn run_bridge_loop(
                             handle_popup_action_signal(&msg, &event_tx);
                         }
                         None => {
+                            warn!(
+                                "PopupAction signal stream ended; disabling native popup until clipboard bridge reattaches"
+                            );
                             popup_action_stream = None;
                         }
                     }
@@ -503,7 +508,16 @@ async fn attach_and_sync_proxy(
     let Ok(clip_sig) = proxy.receive_signal("ClipboardChanged").await else {
         return false;
     };
-    let action_sig = proxy.receive_signal("PopupAction").await.ok();
+    let action_sig = match proxy.receive_signal("PopupAction").await {
+        Ok(sig) => Some(sig),
+        Err(err) => {
+            warn!(
+                error = %err,
+                "failed to subscribe to PopupAction signal; disabling native popup until reattach"
+            );
+            None
+        }
+    };
 
     if let Err(err) = call_with_timeout::<_, ()>(&proxy, "SetConfig", &(state.enabled,)).await {
         debug!(error = %err, "initial SetConfig on clipboard bridge failed");
@@ -613,6 +627,7 @@ where
 
 async fn toggle_native_popup_with<VisFut, HideFut, SnapFut, ShowFut>(
     has_proxy: bool,
+    has_popup_action_stream: bool,
     items_json: String,
     is_visible: impl FnOnce() -> VisFut,
     hide_popup: impl FnOnce() -> HideFut,
@@ -625,25 +640,31 @@ where
     SnapFut: std::future::Future<Output = Result<PlacementSnapshotTuple, String>>,
     ShowFut: std::future::Future<Output = Result<(), String>>,
 {
-    if !has_proxy {
+    if !has_proxy || !has_popup_action_stream {
         return Ok(false);
     }
-    if is_visible().await? {
-        hide_popup().await?;
-        return Ok(true);
-    }
-    let snapshot_tuple = fetch_snapshot().await?;
-    let coords = compute_popup_position(placement_from_toggle(ToggleSnapshot::from_tuple(
-        snapshot_tuple,
-    )));
-    show_popup(coords.x, coords.y, items_json).await?;
-    Ok(true)
+    tokio::time::timeout(NATIVE_POPUP_TOGGLE_TIMEOUT, async move {
+        if is_visible().await? {
+            hide_popup().await?;
+            return Ok(true);
+        }
+        let snapshot_tuple = fetch_snapshot().await?;
+        let coords = compute_popup_position(placement_from_toggle(ToggleSnapshot::from_tuple(
+            snapshot_tuple,
+        )));
+        show_popup(coords.x, coords.y, items_json).await?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| "ToggleNativePopup timed out".to_string())?
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_command(
     cmd: ClipboardBridgeCmd,
     state: &mut BridgeRuntimeState,
     proxy: Option<&zbus::Proxy<'static>>,
+    has_popup_action_stream: bool,
     store: &Arc<ClipboardStore>,
     suppressor: &Arc<ClipboardSuppressor>,
     capture_gen: &Arc<AtomicU64>,
@@ -664,6 +685,7 @@ async fn handle_command(
         ClipboardBridgeCmd::ToggleNativePopup { items_json, reply } => {
             let res = toggle_native_popup_with(
                 proxy.is_some(),
+                has_popup_action_stream,
                 items_json,
                 || async move {
                     let active = proxy.expect("checked proxy.is_some()");
@@ -1625,6 +1647,7 @@ mod tests {
 
         let offline = toggle_native_popup_with(
             false,
+            true,
             "{}".to_string(),
             || async { panic!("must not query offline") },
             || async { panic!("must not hide offline") },
@@ -1634,8 +1657,21 @@ mod tests {
         .await;
         assert_eq!(offline, Ok(false));
 
+        let missing_stream = toggle_native_popup_with(
+            true,
+            false,
+            "{}".to_string(),
+            || async { panic!("must not query without PopupAction stream") },
+            || async { panic!("must not hide without PopupAction stream") },
+            || async { panic!("must not snapshot without PopupAction stream") },
+            |_, _, _| async { panic!("must not show without PopupAction stream") },
+        )
+        .await;
+        assert_eq!(missing_stream, Ok(false));
+
         let mut hid = false;
         let hide_res = toggle_native_popup_with(
+            true,
             true,
             "{}".to_string(),
             || async { Ok(true) },
@@ -1653,6 +1689,7 @@ mod tests {
         let mut shown = None;
         let shown_slot = &mut shown;
         let show_res = toggle_native_popup_with(
+            true,
             true,
             r#"{"pinned":[],"recent":[]}"#.to_string(),
             || async { Ok(false) },
@@ -1673,5 +1710,26 @@ mod tests {
                 r#"{"pinned":[],"recent":[]}"#.to_string()
             ))
         );
+
+        let timed_out = toggle_native_popup_with(
+            true,
+            true,
+            "{}".to_string(),
+            || async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                Ok(false)
+            },
+            || async { Ok(()) },
+            || async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                Ok(sample)
+            },
+            |_, _, _| async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                Ok(())
+            },
+        )
+        .await;
+        assert_eq!(timed_out, Err("ToggleNativePopup timed out".to_string()));
     }
 }

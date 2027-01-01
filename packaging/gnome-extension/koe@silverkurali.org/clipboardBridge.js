@@ -343,7 +343,13 @@ export class ClipboardBridge {
     showNativePopup(x, y, itemsJson) {
         if (this._destroyed)
             return;
-        const payload = JSON.parse(itemsJson);
+        let payload;
+        try {
+            payload = JSON.parse(itemsJson);
+        } catch (err) {
+            console.error(`[KOE-CopyLite] Invalid JSON in ShowNativePopup: ${err?.message ?? err}`);
+            return;
+        }
         const focused = global.display.get_focus_window();
         if (focused && !matchesPopupWindow(focused, this._popupWmClass, this._popupTitle))
             this._setPrevWindow(focused);
@@ -357,7 +363,13 @@ export class ClipboardBridge {
     updateNativePopup(itemsJson) {
         if (this._destroyed || !this._nativePopup)
             return;
-        const payload = JSON.parse(itemsJson);
+        let payload;
+        try {
+            payload = JSON.parse(itemsJson);
+        } catch (err) {
+            console.error(`[KOE-CopyLite] Invalid JSON in UpdateNativePopup: ${err?.message ?? err}`);
+            return;
+        }
         this._nativePopup.update(payload);
     }
 

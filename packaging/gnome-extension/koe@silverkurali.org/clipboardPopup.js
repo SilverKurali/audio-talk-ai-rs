@@ -2,6 +2,7 @@ import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Pango from 'gi://Pango';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -45,8 +46,12 @@ function encodeFileUri(path) {
 }
 
 function normalizePayload(payload) {
-    const pinned = Array.isArray(payload?.pinned) ? payload.pinned : [];
-    const recent = Array.isArray(payload?.recent) ? payload.recent : [];
+    const pinned = Array.isArray(payload?.pinned)
+        ? payload.pinned.filter(item => item && typeof item === 'object')
+        : [];
+    const recent = Array.isArray(payload?.recent)
+        ? payload.recent.filter(item => item && typeof item === 'object')
+        : [];
     return {pinned, recent};
 }
 
@@ -68,6 +73,10 @@ export class ClipboardOverlayPopup {
             this._applyTheme();
             if (this._visible)
                 this._rebuildContent(true);
+        });
+        this._monitorsChangedId = Main.layoutManager.connect('monitors-changed', () => {
+            if (this._visible)
+                this.hide(true);
         });
 
         this._container = new St.BoxLayout({
@@ -153,10 +162,23 @@ export class ClipboardOverlayPopup {
         this._container.set_position(Math.trunc(x), Math.trunc(y));
 
         const wasVisible = this._visible;
-        this._visible = true;
 
-        if (!this._grab)
-            this._grab = Main.pushModal(this._container);
+        if (!this._grab) {
+            try {
+                this._grab = Main.pushModal(this._container, {
+                    actionMode: Shell.ActionMode.POPUP,
+                });
+            } catch (err) {
+                console.error(`[KOE-CopyLite] Failed to push modal for native popup: ${err?.message ?? err}`);
+                return;
+            }
+            if (!this._grab) {
+                console.error('[KOE-CopyLite] Main.pushModal returned null grab for native popup');
+                return;
+            }
+        }
+
+        this._visible = true;
         if (this._capturedEventId === 0) {
             this._capturedEventId = global.stage.connect(
                 'captured-event',
@@ -164,9 +186,12 @@ export class ClipboardOverlayPopup {
             );
         }
 
+        const reducedMotion = Boolean(
+            St.ReducedMotion && this._settings.reduced_motion === St.ReducedMotion.REDUCE
+        );
         const shouldAnimate = !wasVisible &&
             Boolean(this._settings.enable_animations) &&
-            !this._settings.reduced_motion;
+            !reducedMotion;
         if (shouldAnimate) {
             this._container.opacity = 0;
             this._container.visible = true;
@@ -221,6 +246,10 @@ export class ClipboardOverlayPopup {
         this._disconnectCapturedEvent();
         this._popModal();
 
+        if (this._monitorsChangedId !== 0) {
+            Main.layoutManager.disconnect(this._monitorsChangedId);
+            this._monitorsChangedId = 0;
+        }
         if (this._colorSchemeId !== 0 && this._settings) {
             this._settings.disconnect(this._colorSchemeId);
             this._colorSchemeId = 0;
@@ -442,7 +471,8 @@ export class ClipboardOverlayPopup {
         });
 
         const path = item.image_path;
-        const exists = Boolean(path) && Gio.File.new_for_path(path).query_exists(null);
+        const hasValidPath = typeof path === 'string' && path.length > 0;
+        const exists = hasValidPath && Gio.File.new_for_path(path).query_exists(null);
         const uri = exists ? encodeFileUri(path) : null;
 
         if (uri) {
