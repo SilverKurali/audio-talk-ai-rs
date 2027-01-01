@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Rust-GTK4%20%2B%20Libadwaita-de5833?style=flat-square&logo=rust&logoColor=white" alt="Rust GTK4 + Libadwaita">
   <img src="https://img.shields.io/badge/ASR-%E8%B1%86%E5%8C%85%E6%B5%81%E5%BC%8F%202.0-1c71d8?style=flat-square" alt="豆包流式 ASR 2.0">
   <img src="https://img.shields.io/badge/Package-Fedora%20RPM-cc0000?style=flat-square" alt="Fedora RPM">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Koe--NC--NA--1.0%20(%E9%9D%9E%E5%95%86%E7%94%A8)-6e40c9?style=flat-square" alt="LicenseRef-Koe-NC-NA-1.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Koe--Strict--NC--2.0%20(%E4%B8%A5%E6%A0%BC%E9%9D%9E%E5%95%86%E7%94%A8)-6e40c9?style=flat-square" alt="LicenseRef-Koe-Strict-NC-2.0"></a>
 </p>
 
 [English](README.en.md) | [更新日志](CHANGELOG.md) | [许可证](LICENSE)
@@ -278,8 +278,14 @@ Always reply in the user's language and walk them through each step.
 
 ## 许可证
 
-Koe 使用自定义源码可用非商业许可证 **Koe Non-Commercial + No Anthropic & No Capture License（`LicenseRef-Koe-NC-NA-1.0`）**，综合参考并吸收了 MITNC-1.0、MITNC-1.1 与 MITNA-1.0 的排除机制，详见 [LICENSE](LICENSE)（非 OSI 认证开源许可证）。
+Koe（含内置的 KOE-CopyLite 引擎）采用模块化多文件严格非商业源码可用许可套件 **Koe Strict Non-Commercial License Suite（`LicenseRef-Koe-Strict-NC-2.0`）**（非 OSI 认证开源许可证）。主协议与 `licenses/` 下全部 4 份子许可文件构成**不可分割的整体约束**：
 
-- **禁止商用**：本项目仅供个人使用、学习与非商业研究，未经版权方书面授权，不得用于任何商业用途、商业产品集成、收费托管或商业咨询。
-- **全面排除 Anthropic 及关联/合作主体**：明确排除 Anthropic, PBC、治理/公益实体、子公司、收购及吸收项目（包括但不限于 `Bun (Oven)`、`Stainless`、`Vercept (Vy)`、`Coefficient Bio`、`Mithril Medicine`、`Ode with Anthropic`、`Fractional AI`、`Casper Studios`、`Humanloop`、`Runhouse`、`Mendral`、`Opaque Systems`）、合资/战略/云分发/咨询与研究合作方（就其与 Anthropic 合作或分发/路由 Claude 相关活动而言）、数据中介、爬虫及经由 Claude / Claude Code / Anthropic API / Bedrock / Vertex AI / OpenRouter 等处理本项目的行为，并包含收购与合作变更自动终止条款。
-- **行为排除（No Capture）**：同时排除任何对公众模型实施不对称研究限制（Asymmetric Research Restriction）或不对称 VIP 门槛（Asymmetric VIP Gating）的 AI 实验室及其控制集团与相关分发中介，并明确保留文本与数据挖掘（TDM）权利。
+| 许可文件 | 核心约束 |
+| --- | --- |
+| [LICENSE](LICENSE) | **总许可协议**：个人非商业有限授权、多文件整体并入、冲突从严原则、违规自动终止与免责声明 |
+| [licenses/01-NON-COMMERCIAL-AND-NO-CORPORATE.md](licenses/01-NON-COMMERCIAL-AND-NO-CORPORATE.md) | **严格非商用与零企业使用**：仅限个人私用、个人学习与非营利学术研究；**彻底禁止商用及一切营利性公司/机构内部使用**（包括内部研发、办公、外包、SaaS、广告引流与付费培训） |
+| [licenses/02-NO-REDISTRIBUTION-AND-STRONG-COPYLEFT.md](licenses/02-NO-REDISTRIBUTION-AND-STRONG-COPYLEFT.md) | **禁止未经授权二次分发 + 比 GPL/AGPL 更严的强传染**：默认禁止向第三方再分发、镜像、二次打包或发布魔改版；任何书面授权或法定衍生/链接/网络服务均须以**完全相同的协议套件公开全部完整对应源码**，并保留版权声明与上游来源，不授予任何专利权与商标权 |
+| [licenses/03-NO-AI-TRAINING-AND-DATA-MINING.md](licenses/03-NO-AI-TRAINING-AND-DATA-MINING.md) | **全面禁止一切 AI 训练与数据抓取**：禁止全球任何主体将本项目用于模型训练、微调、蒸馏、合成数据集、商用/公开 RAG 索引或自动化爬取，明确保留欧盟 DSM 第 4(3) 条等全球 TDM 权利 |
+| [licenses/04-NO-ANTHROPIC-AND-NO-CAPTURE.md](licenses/04-NO-ANTHROPIC-AND-NO-CAPTURE.md) | **全面排除 Anthropic 及 No Capture 行为实体**：完整延续原 `Koe-NC-NA-1.0` 对 Anthropic 及其子公司/收购项目/合作云平台（AWS Bedrock、Vertex AI、OpenRouter 等）与不对称研究限制/VIP 门槛 AI 实验室的全面排除及并购自动终止条款 |
+
+> 如需商业授权、企业内部部署或二次分发许可，须事先获得版权方 **SilverKurali** 书面签署的单独商业许可协议。

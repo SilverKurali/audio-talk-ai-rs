@@ -8,7 +8,7 @@
   <img src="https://img.shields.io/badge/Rust-GTK4%20%2B%20Libadwaita-de5833?style=flat-square&logo=rust&logoColor=white" alt="Rust GTK4 + Libadwaita">
   <img src="https://img.shields.io/badge/ASR-Doubao%20Streaming%202.0-1c71d8?style=flat-square" alt="Doubao Streaming ASR 2.0">
   <img src="https://img.shields.io/badge/Package-Fedora%20RPM-cc0000?style=flat-square" alt="Fedora RPM">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Koe--NC--NA--1.0%20(Non--Commercial)-6e40c9?style=flat-square" alt="LicenseRef-Koe-NC-NA-1.0"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Koe--Strict--NC--2.0%20(Strict%20Non--Commercial)-6e40c9?style=flat-square" alt="LicenseRef-Koe-Strict-NC-2.0"></a>
 </p>
 
 [中文](README.md) | [Changelog](CHANGELOG.md) | [License](LICENSE)
@@ -278,8 +278,14 @@ See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
-Koe is distributed under the custom source-available, non-commercial **Koe Non-Commercial + No Anthropic & No Capture License (`LicenseRef-Koe-NC-NA-1.0`)**, synthesizing concepts from MITNC-1.0, MITNC-1.1, and MITNA-1.0. See [LICENSE](LICENSE) (not an OSI-approved Open Source license).
+Koe (including its bundled KOE-CopyLite engine) is governed by the modular multi-file **Koe Strict Non-Commercial License Suite (`LicenseRef-Koe-Strict-NC-2.0`)** (source-available, NOT an OSI-approved Open Source license). The root license and all four (4) schedules under `licenses/` form **one indivisible legal agreement**:
 
-- **No commercial use:** This project is licensed strictly for personal use, private study, education, and non-commercial research. Any commercial use, sale, commercial bundling, paid SaaS/hosting, or commercial consulting is prohibited without separate prior written authorization from the copyright holder.
-- **Comprehensive Anthropic & partner exclusion:** Explicitly excludes Anthropic, PBC, its governance/benefit vehicles, subsidiaries, acquired or absorbed entities and projects (including without limitation `Bun (Oven)`, `Stainless`, `Vercept (Vy)`, `Coefficient Bio`, `Mithril Medicine`, `Ode with Anthropic`, `Fractional AI`, `Casper Studios`, `Humanloop`, `Runhouse`, `Mendral`, and `Opaque Systems`), joint ventures, strategic/cloud/consulting/research partners (to the extent collaborating with or hosting/distributing for Anthropic), data brokers, crawlers, and processing through Claude / Claude Code / Anthropic API / AWS Bedrock / Google Vertex AI / OpenRouter, with an automatic change-of-control / acquisition / partnership termination clause.
-- **Conduct-based No Capture exclusion:** Also excludes any AI lab and its Controlled Group (plus covered hosting/distribution intermediaries) engaging in Asymmetric Research Restriction or Asymmetric VIP Gating, with an express reservation of text and data mining (TDM) rights.
+| License File | Scope & Binding Restrictions |
+| --- | --- |
+| [LICENSE](LICENSE) | **Master Umbrella License**: Strictly limited personal non-commercial grant, mandatory incorporation of all schedules, strictest-clause precedence, automatic zero-cure termination, and AS-IS disclaimer. |
+| [licenses/01-NON-COMMERCIAL-AND-NO-CORPORATE.md](licenses/01-NON-COMMERCIAL-AND-NO-CORPORATE.md) | **Strict Non-Commercial & Zero Corporate Use**: Strictly limited to personal use, private study, and non-profit academic research; **prohibits all commercial use AND any internal use inside for-profit companies/organizations** (including internal R&D, employee productivity, consulting, SaaS, ads, or paid training). |
+| [licenses/02-NO-REDISTRIBUTION-AND-STRONG-COPYLEFT.md](licenses/02-NO-REDISTRIBUTION-AND-STRONG-COPYLEFT.md) | **No Unauthorized Redistribution + Stricter-than-GPL/AGPL Strong Copyleft**: No third-party redistribution, mirroring, repackaging, or derivative release without prior written consent; any written-authorized or statutory derivative, linked/combined work, or network deployment MUST disclose complete Corresponding Source under this exact same suite with attribution/CMI intact, zero closed-source forks, and zero patent or trademark grant. |
+| [licenses/03-NO-AI-TRAINING-AND-DATA-MINING.md](licenses/03-NO-AI-TRAINING-AND-DATA-MINING.md) | **Universal AI/ML Training & Data Mining Prohibition**: Prohibits any party worldwide from training, fine-tuning, distilling, building synthetic datasets or commercial/public RAG indexes, or scraping/crawling the Work, with express TDM opt-out (EU DSM Directive Art. 4(3) and global equivalents). |
+| [licenses/04-NO-ANTHROPIC-AND-NO-CAPTURE.md](licenses/04-NO-ANTHROPIC-AND-NO-CAPTURE.md) | **Comprehensive Anthropic & No-Capture Exclusion**: Preserves in full the `Koe-NC-NA-1.0` exclusion of Anthropic, PBC, its subsidiaries/acquisitions/cloud & API partners (AWS Bedrock, Vertex AI, OpenRouter, etc.), and AI labs practicing Asymmetric Research Restriction or Asymmetric VIP Gating, with automatic change-of-control termination. |
+
+> Commercial, corporate, enterprise, or redistribution licensing requires a separate prior written agreement signed by **SilverKurali**.

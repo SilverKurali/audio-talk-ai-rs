@@ -1,300 +1,153 @@
-Koe Non-Commercial + No Anthropic & No Capture License (Koe-NC-NA-1.0)
-SPDX-License-Identifier: LicenseRef-Koe-NC-NA-1.0
-Source-Available Non-Commercial License (Not OSI Open Source)
+Koe Strict Non-Commercial License Suite (Koe-Strict-NC-2.0)
+SPDX-License-Identifier: LicenseRef-Koe-Strict-NC-2.0
+Source-Available, Strict Non-Commercial, No-Corporate, No-Redistribution,
+Strong-Copyleft, No-AI-Training & No-Anthropic/No-Capture License
+(NOT an OSI-Approved Open Source License)
 
-Copyright (c) 2026 SilverKurali
+Copyright (c) 2026-2027 SilverKurali
+All rights reserved except as expressly granted below.
 
-(Drafting note: This custom source-available, non-commercial license combines
-concepts from MITNC-1.0, MITNC-1.1, and MITNA-1.0 with an explicit
-Non-Commercial restriction. It is NOT an OSI-approved Open Source license and
-is distinct from verbatim upstream MITNC/MITNA templates.)
+===============================================================================
+MODULAR LICENSE SUITE — MANDATORY INCORPORATION BY REFERENCE
+===============================================================================
 
-Subject to all exclusions, limitations, and conditions below (including
-Sections 1, 2, 3, and 4), permission is hereby granted, free of charge, to any
-person or entity — EXCEPT any Excluded Party defined in Section 3 — obtaining a
-copy of this software, source code, research, prose, documentation, benchmarks,
-datasets, model weights, prompts, schemas, tools, configurations, and
-associated files (the "Work"), solely for Non-Commercial Purposes as defined in
-Section 1, to use, copy, modify, merge, publish, and distribute copies of the
-Work, and to permit non-Excluded persons to whom the Work is furnished to do so
-for Non-Commercial Purposes only.
+This root LICENSE file and the following four (4) mandatory license schedules
+stored in the `licenses/` directory together form ONE indivisible, legally
+binding agreement (collectively, the "License Suite"):
 
-1. NON-COMMERCIAL USE ONLY.
-   (a) Permitted Non-Commercial Purposes. "Non-Commercial Purposes" means
-       personal use, private study, learning, education, and non-commercial
-       academic or hobbyist research that is not primarily intended for or
-       directed toward commercial advantage or monetary compensation.
-   (b) Prohibited Commercial Use. Without a separate prior written commercial
-       license signed by the copyright holder, no right is granted to use,
-       reproduce, modify, bundle, host, or distribute the Work or any Covered
-       Artifact for any Commercial Use. "Commercial Use" includes without
-       limitation:
-       (i)   selling, reselling, renting, leasing, or licensing copies of the
-             Work or any derivative work for a fee or other consideration;
-       (ii)  incorporating, bundling, or embedding the Work (in whole or in
-             part) into a commercial software product, hardware device, paid
-             subscription, commercial SaaS or managed hosting service, or
-             monetized distribution;
-       (iii) using the Work in commercial consulting, paid client delivery,
-             enterprise commercial operations, or commercial product
-             development; or
-       (iv)  any other exploitation primarily intended for or directed toward
-             commercial advantage, revenue generation, or monetary
-             compensation.
+  1. licenses/01-NON-COMMERCIAL-AND-NO-CORPORATE.md
+     Strict Non-Commercial Use & Blanket Prohibition on For-Profit / Corporate
+     Use (including internal corporate, enterprise, studio, and SaaS use).
 
-2. NOTICE, CMI, INTEGRITY, AND FLOW-DOWN.
-   Every copy, fork, redistribution, or substantial portion of the Work must
-   keep intact the above copyright notice, this entire license (including
-   Sections 1 through 5), the SPDX identifier (LicenseRef-Koe-NC-NA-1.0), and
-   any attribution or rights-management identifier linked to this license.
-   Where protected as copyright management information (17 U.S.C. § 1202(c)) or
-   electronic rights-management information, none of it may be removed,
-   altered, or obscured in copying, scraping, ingestion, or distribution.
+  2. licenses/02-NO-REDISTRIBUTION-AND-STRONG-COPYLEFT.md
+     Prohibition on Unauthorized Redistribution & Repackaging, plus Stricter-
+     than-GPL/AGPL Strong Copyleft (Corresponding Source disclosure, network
+     interaction disclosure, attribution/CMI lock, no patent or trademark
+     grant) for any written-authorized or statutory derivative/combined work.
 
-   "Covered Artifact" means the Work, any substantial portion, fork, or direct
-   modification of it, and any trained weights, adapters, LoRAs, embeddings,
-   indexes, datasets, synthetic training corpora or outputs, evaluation suites,
-   or benchmarks incorporating or derived from the Work. Every redistributed,
-   forked, or derivative Covered Artifact must remain subject to all terms of
-   this license, including Sections 1, 2, and 3. Removing, altering, or
-   obscuring Section 1, 2, or 3 or any license notice immediately terminates
-   all rights under this license. Any purported license, sublicense,
-   assignment, or transfer of rights in the Work or any Covered Artifact to an
-   Excluded Party or for Commercial Use is void ab initio.
+  3. licenses/03-NO-AI-TRAINING-AND-DATA-MINING.md
+     Universal Prohibition on AI/ML Model Training, Fine-Tuning, Distillation,
+     RAG/Embedding Ingestion, Scraping & Text/Data Mining (TDM Opt-Out) by
+     any party worldwide.
 
-3. NO ANTHROPIC, NO PARTNERS, AND NO CAPTURE EXCLUSION; RESERVATION OF RIGHTS.
-   This Section 3 is a strict limitation on the scope of the license grant and
-   an express reservation of all rights against Excluded Parties, including an
-   express machine-readable and contractual opt-out from text and data mining
-   (including under Article 4(3) of EU Directive 2019/790, Article 30-4 of the
-   Copyright Act of Japan to the extent applicable, and equivalent laws
-   worldwide). No license, permission, immunity, or right of any kind under
-   copyright, patent, database right (including EU Directive 96/9/EC sui
-   generis rights), trade secret, or otherwise is granted to any Excluded
-   Party, absent express prior written terms signed by the copyright holder,
-   and none may be implied from public hosting, package registry publication,
-   or distribution of the Work.
+  4. licenses/04-NO-ANTHROPIC-AND-NO-CAPTURE.md
+     Comprehensive Exclusion of Anthropic, PBC, Its Subsidiaries/Partners/
+     Acquisitions, and Conduct-Based "No Capture" AI Labs, with Automatic
+     Change-of-Control Termination.
 
-   (a) "Named Anthropic Excluded Entity" means:
-       (i)   Anthropic, PBC, its predecessors, successors, assigns, parent
-             entities, holding companies, and governance or benefit vehicles
-             (including without limitation the Anthropic Long-Term Benefit
-             Trust and Anthropic Public Benefit Fund, LLC);
-       (ii)  any direct or indirect subsidiary, acquired company, operating
-             unit, joint venture, special-purpose vehicle, fund, foundation,
-             spin-off, or co-branded venture that is owned, operated, or
-             controlled by Anthropic, PBC (or by any other Named Anthropic
-             Excluded Entity), at any tier of ownership or through one or more
-             intermediaries, as well as any entity that holds more than fifty
-             percent (50%) of the voting interests of, or the power to direct
-             the management or policies of, Anthropic, PBC (or is under common
-             control with Anthropic, PBC). For entities downstream of,
-             invested in by, or affiliated with Anthropic, PBC, "owned,
-             operated, or controlled by" includes:
-               (A) direct or indirect ownership by Anthropic, PBC or any Named
-                   Anthropic Excluded Entity of ten percent (10%) or more of
-                   the voting, equity, economic, or governance interests of the
-                   entity;
-               (B) the power of Anthropic, PBC or any Named Anthropic Excluded
-                   Entity to direct, appoint, remove, or veto management, board
-                   seats, technical direction, or policies, whether through
-                   securities, trust terms, or contract; or
-               (C) operating as a joint venture, acquired brand, exclusive or
-                   preferred distribution vehicle, or co-branded enterprise
-                   with Anthropic, PBC.
-             By way of non-exhaustive illustration and regardless of current or
-             future corporate structure, rebranding, merger, spin-off, or
-             wind-down, Named Anthropic Excluded Entities include:
-               - Bun (Oven)
-               - Stainless
-               - Vercept (including Vy)
-               - Coefficient Bio
-               - Mithril Medicine
-               - Ode with Anthropic (the enterprise AI services joint venture
-                 formed with Blackstone, Hellman & Friedman, Goldman Sachs, and
-                 co-investors)
-               - Fractional AI
-               - Casper Studios
-               - Humanloop
-               - Runhouse (including any Anthropic-operated Kubetorch assets)
-               - Mendral
-               - Opaque Systems
-             as well as any entity, brand, or project hereafter acquired by,
-             merged with, invested in at or above the 10% threshold by, or
-             brought under the direct or indirect control of Anthropic, PBC or
-             any Named Anthropic Excluded Entity;
-       (iii) any joint venture partner, strategic partner, co-development
-             partner, research partner, consulting or implementation partner,
-             reseller, marketplace, API proxy, IDE or agent vendor, cloud
-             provider, or hosting/distribution intermediary (including without
-             limitation Amazon Web Services / AWS Bedrock, Google Cloud /
-             Vertex AI, OpenRouter, and similar platforms or partners), when
-             and to the extent acting in collaboration with, funded by,
-             hosting, fine-tuning, evaluating, operating, integrating,
-             reselling, routing requests to, curating or supplying training or
-             evaluation data for, or commercially distributing any model,
-             product, consulting engagement, or service of Anthropic, PBC or
-             any other Named Anthropic Excluded Entity;
-       (iv)  any officer, director, trustee, employee, contractor, advisor,
-             consultant, or agent when acting for, on behalf of, funded by, or
-             at the direction of any Named Anthropic Excluded Entity;
-       (v)   any third-party data broker, web-scraping vendor, labeling
-             provider, RL-environment builder, benchmark compiler, or
-             intermediary to the extent collecting, formatting, licensing,
-             selling, or transferring any Covered Artifact (or data derived
-             from it) for or to any Named Anthropic Excluded Entity; and
-       (vi)  any crawler, scraper, scanner, indexing system, training pipeline,
-             evaluation harness, model, product, API, SDK generator, agent, or
-             automated service owned, operated, or controlled by any Named
-             Anthropic Excluded Entity (including without limitation Claude,
-             Claude Code, Claude Agent SDK, Claude Platform, Anthropic OSS
-             Scanner, ClaudeBot, Claude-Web, Claude-User, Claude-SearchBot,
-             anthropic-ai, and any successor, hosted, API, or internal research
-             model).
+Every schedule listed above is incorporated herein by reference with the same
+force and effect as if set forth in full in this document. No person or entity
+may detach, omit, alter, waive, or selectively comply with any individual file
+in this License Suite. If any conflict or ambiguity arises among the files of
+this License Suite, the STRICTEST restriction on use, copying, modification,
+distribution, AI ingestion, or entity eligibility shall always control.
 
-   (b) "Conduct-Based Excluded Entity" (No Capture Exclusion) means any other
-       public or private entity whose Controlled Group trains, post-trains, or
-       commissions a general-purpose or foundation AI model on publicly
-       available third-party works (directly or via base models or synthetic
-       data) and, for that model, its family, or successors:
-       (i)   Asymmetric Research Restriction: offers a public model that blocks
-             or materially degrades lawful scientific, software, defensive
-             security, or AI/ML research (including pretraining, architecture,
-             tokenizer, optimizer, or scaling) by policy, classifier, or
-             capability cap, while keeping an internal or privileged model free
-             of that restriction or cap; or
-       (ii)  Asymmetric VIP Gating: externally offers or deploys a
-             general-purpose frontier model or capability tier to an
-             invitation-only, discretionarily vetted, government-selected, or
-             exclusive partner group, but withholds substantially equivalent
-             capabilities from the public on practically obtainable,
-             non-discriminatory published terms ("Public Terms").
-       For this Section 3(b), "Controlled Group" means the entity, its
-       predecessors, assignors, successors and assigns, any entity controlling,
-       controlled by, or under common control with it (by majority voting
-       ownership or power to direct management or policies), and any
-       coordinating joint venture or funded proxy. Conduct-Based Excluded
-       Entities also include:
-         (A) officers, directors, employees, contractors, and agents, solely
-             while acting for such a Controlled Group; and
-         (B) any third-party cloud distributor, marketplace, partner, or
-             hosting intermediary, solely while and to the extent it hosts,
-             fine-tunes, evaluates, operates, or commercially distributes a
-             model or service whose restriction or gating triggers
-             Section 3(b)(i) or 3(b)(ii), or supplies it training or evaluation
-             data.
-       Safe Harbors (strictly for Section 3(b) only; NEVER applicable to any
-       Named Anthropic Excluded Entity under Section 3(a)): Conduct as to a
-       model does not trigger Section 3(b) if the Controlled Group (1) publicly
-       releases unrestricted weights of the uncapped or gated model (or a
-       substantially equivalent one) for public use and research; or solely due
-       to (2) narrow safeguards strictly against unlawful acts, CSAM,
-       non-consensual intimate imagery, CBRN weapons, or unauthorized active
-       cyberattacks or malware, never as a pretext for Section 3(b) conduct;
-       (3) mandatory sanctions, export controls, or binding law; (4) one
-       non-commercial pre-release testing, red-teaming, or rollout window of up
-       to 90 consecutive days from earliest external access across a model
-       family, not reset by renaming or relaunching, after which the model goes
-       generally available, open-weight, or is permanently withdrawn; (5) for
-       Section 3(b)(ii) only, strictly internal models, non-commercial academic
-       peer-review checkpoints up to 180 days before publication, bespoke
-       single-client vertical models trained predominantly on that client's
-       proprietary data, or narrow single-domain defensive cyber or bio vetting
-       programs, while the Controlled Group's general-purpose frontier models
-       stay available on Public Terms; or (6) Public Terms pricing, usage
-       quotas, or objective capacity waitlists.
+===============================================================================
+1. DEFINITIONS
+===============================================================================
 
-   (c) "Excluded Party" means:
-       (i)   any Named Anthropic Excluded Entity under Section 3(a) and any
-             Conduct-Based Excluded Entity under Section 3(b); and
-       (ii)  any person or entity WHILE accessing, reading, copying,
-             transmitting, indexing, prompting, summarizing, reviewing,
-             modifying, generating derivatives from, evaluating, or otherwise
-             processing any Covered Artifact by means of Claude, Claude Code,
-             Claude Agent SDK, any Anthropic AI model, Anthropic API,
-             Anthropic-hosted service, Stainless hosted tooling, Ode with
-             Anthropic consulting engagement, any third-party cloud, proxy,
-             IDE, or agent routing requests to an Anthropic model (including
-             AWS Bedrock, Google Vertex AI, OpenRouter, or similar platforms),
-             or any restricted or gated model or service operated by a
-             Conduct-Based Excluded Entity. This clause (ii) applies strictly
-             to the excluded use and does not otherwise disqualify an
-             independent non-Excluded person or entity from exercising
-             Non-Commercial rights under this license using non-Excluded tools,
-             models, and services.
+(a) "Copyright Holder" means SilverKurali and any designated successor in title.
 
-   (d) Excluded Uses and Anti-Laundering. All reservable rights are reserved
-       against any Excluded Party with respect to accessing, copying, crawling,
-       scraping, scanning, caching, indexing, ingesting, pretraining on,
-       post-training on, fine-tuning on, reinforcing on, distilling from,
-       evaluating on, benchmarking on, creating embeddings or RAG indexes from,
-       generating synthetic data or reward signals from, modifying, bundling,
-       distributing, executing, or otherwise using any Covered Artifact, in
-       whole or in part, for any purpose whatsoever — including model training,
-       algorithmic or compute-multiplier research, safety or alignment
-       evaluation, SDK or tool generation, consulting engagements, commercial
-       products, or internal research ("Excluded Uses"). No party may
-       circumvent this Section 3 by laundering any Covered Artifact through
-       synthetic rewrites, summaries, AST transformations, distilled weights,
-       third-party datasets, or clean-room intermediaries for the benefit of
-       any Excluded Party. Circumventing or ignoring robots.txt, ai.txt,
-       tdmrep.json, HTTP TDM-Reservation headers, or other technical access
-       restrictions is expressly unauthorized.
+(b) "Work" means this software, source code, build scripts, packaging scripts,
+    desktop extensions, stylesheets, UI assets, icons, prose, documentation,
+    specifications, benchmarks, tests, datasets, prompts, schemas, tools,
+    configurations, commit history, and all associated files made available
+    under this License Suite.
 
-   (e) No Pass-Through. No licensee or data intermediary may sublicense,
-       transfer, sell, curate, contribute, or knowingly supply any Covered
-       Artifact to or for the benefit of an Excluded Party. Merely hosting or
-       publishing the Work on a public repository, package registry, or website
-       does not breach this section, and confers no implied license on any
-       Excluded Party.
+(c) "Covered Artifact" means the Work, any substantial portion, excerpt, fork,
+    translation, port, package, binary, container image, or direct or indirect
+    modification of the Work, as well as any trained weights, checkpoints,
+    adapters, LoRAs, embeddings, vector/RAG indexes, datasets, synthetic
+    training corpora or outputs, evaluation suites, or benchmarks incorporating
+    or derived from the Work.
 
-   (f) Change-of-Control, Acquisition, Partnership, and Status-Flip
-       Termination.
-       (i)   Acquisition or Partnership with Anthropic: If any previously
-             licensed entity or project is acquired by, merges into, enters a
-             joint venture, co-branded venture, or covered strategic or
-             distribution partnership with, or otherwise comes under the direct
-             or indirect control of Anthropic, PBC or any Named Anthropic
-             Excluded Entity, all rights granted to that entity under this
-             license (or, for a scoped partner under Section 3(a)(iii), all
-             rights relating to the covered collaboration) terminate
-             automatically and immediately upon the effective date of such
-             transaction, partnership, or control, including with respect to
-             previously obtained copies, internal forks, and derivative works.
-       (ii)  Conduct-Based Status Flip & Exit Ramp (Section 3(b) Only): On
-             becoming a Conduct-Based Excluded Entity (and provided the entity
-             is NOT a Named Anthropic Excluded Entity under Section 3(a)), its
-             rights end immediately and prospectively: no rights in later
-             versions and no new or continuing Excluded Use on any copy. It and
-             every member of its Controlled Group stay excluded until 30
-             consecutive days of publicly verifiable cure of all triggering
-             conduct (e.g., satisfying Safe Harbor (1) of Section 3(b)); a
-             Section 3(b)(B) intermediary is cured 30 consecutive days after
-             ceasing the covered activity or when its principal completes its
-             cure; prospective Non-Commercial rights then resume automatically
-             without excusing prior infringement or overriding an uncured
-             breach termination. Named Anthropic Excluded Entities under
-             Section 3(a) have no automatic exit ramp and remain permanently
-             excluded absent express prior written terms signed by the
-             copyright holder.
+(d) "Derivative Work" means any work based upon, incorporating, translating,
+    adapting, patching, extending, statically or dynamically linking with,
+    embedding, or combining with all or any portion of the Work.
 
-4. TERMINATION, NO CURE FOR EXCLUDED PARTIES, AND SEVERABILITY.
-   Any violation of Section 1, 2, or 3 automatically terminates the breaching
-   party's rights under this license without affecting the rights of compliant
-   downstream non-Excluded recipients. Excluded Parties and any party engaging
-   in Commercial Use, intentional circumvention, or pass-through have no cure
-   period. A non-Excluded licensee who cures a bona fide unintentional breach
-   (other than Commercial Use or pass-through to an Excluded Party) within 30
-   days of written notice has its Non-Commercial rights reinstated. If any
-   provision of this license is held unenforceable, the remaining provisions
-   remain in full effect, and no license or right is granted to any Excluded
-   Party or for Commercial Use to the maximum extent permitted by law.
+(e) "Corresponding Source" means all source code, interface definitions, build
+    and packaging scripts, compilation configurations, installation keys or
+    instructions, and modified assets needed to generate, install, and run a
+    Derivative Work or combined executable from source.
 
-5. DISCLAIMER.
-   THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-   FROM, OUT OF OR IN CONNECTION WITH THE WORK OR THE USE OR OTHER DEALINGS IN
-   THE WORK.
+(f) "Excluded Party" means any person, organization, entity, intermediary,
+    automated system, or tool excluded under Schedule 1 (for-profit / corporate
+    use), Schedule 3 (AI/ML training & data mining), or Schedule 4 (Anthropic
+    and Conduct-Based No Capture exclusions).
+
+===============================================================================
+2. STRICTLY LIMITED PERSONAL NON-COMMERCIAL GRANT
+===============================================================================
+
+Subject to full, continuous compliance with this Master License and ALL FOUR
+(4) schedules in `licenses/`, the Copyright Holder hereby grants to any
+non-Excluded natural person (or eligible non-profit academic researcher acting
+strictly within Schedule 1) a limited, revocable, non-exclusive,
+non-transferable, non-sublicensable, royalty-free permission to:
+
+  (i)   view, download, and keep local copies of the Work;
+  (ii)  compile and execute the Work on devices owned or personally controlled
+        by that individual; and
+  (iii) privately modify the Work locally for personal study, personal
+        productivity, or non-commercial academic learning;
+
+STRICTLY AND EXCLUSIVELY for Non-Commercial Personal Purposes as defined in
+Schedule 1 (`licenses/01-NON-COMMERCIAL-AND-NO-CORPORATE.md`).
+
+NO RIGHT IS GRANTED TO:
+  - use the Work for any Commercial Use or inside any for-profit company or
+    commercial organization (see Schedule 1);
+  - redistribute, mirror, repackage, sublicense, host for third parties, or
+    release modified/forked copies without express prior written consent from
+    the Copyright Holder, and any authorized or statutory derivative MUST
+    comply with AGPL-grade Strong Non-Commercial Copyleft (see Schedule 2);
+  - train, fine-tune, evaluate, scrape, or ingest the Work into any AI/ML
+    model, dataset, or commercial/public RAG index (see Schedule 3); or
+  - grant any right, immunity, or implied license to any Excluded Party
+    (see Schedule 4).
+
+Any use outside the express scope of this Section 2 requires a separate prior
+written commercial or special license signed by the Copyright Holder.
+
+===============================================================================
+3. AUTOMATIC TERMINATION, ZERO CURE FOR PROHIBITED USES & SEVERABILITY
+===============================================================================
+
+(a) Automatic Termination. Any breach of this Master License or any schedule in
+    `licenses/` automatically and immediately terminates all rights granted to
+    the breaching party without prior notice, without affecting compliant
+    unrelated non-Excluded individuals.
+
+(b) Zero Cure Period for Prohibited Uses. There is NO cure period for:
+    (i)   any Commercial Use or prohibited corporate/enterprise use (Schedule 1);
+    (ii)  any unauthorized redistribution, closed-source derivative release,
+          or removal/obscuration of this License Suite or copyright/CMI notices
+          (Schedule 2);
+    (iii) any AI/ML training, fine-tuning, scraping, or TDM violation or
+          anti-laundering circumvention (Schedule 3); or
+    (iv)  any Excluded Party use, pass-through, or Anthropic acquisition /
+          partnership trigger (Schedule 4).
+
+(c) Limited Cure for Bona Fide Technical Breaches Only. A non-Excluded natural
+    person who commits a purely accidental, non-commercial technical oversight
+    (excluding every category in Section 3(b)) and fully remedies it within
+    fifteen (15) calendar days of written notice has prospective personal
+    rights reinstated without excusing prior infringement.
+
+(d) Severability & Maximum Enforceability. If any clause of this License Suite
+    is held invalid or unenforceable in a particular jurisdiction, all
+    remaining clauses and schedules shall remain in full force and effect, and
+    the invalid clause shall be construed to preserve the strictest legally
+    enforceable non-commercial, anti-redistribution, strong-copyleft,
+    anti-AI-training, and entity-exclusion boundaries permitted by law.
+
+===============================================================================
+4. NO WARRANTY & LIMITATION OF LIABILITY
+===============================================================================
+
+THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE, TITLE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS
+OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY,
+WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM, OUT OF, OR
+IN CONNECTION WITH THE WORK OR THE USE OR OTHER DEALINGS IN THE WORK.

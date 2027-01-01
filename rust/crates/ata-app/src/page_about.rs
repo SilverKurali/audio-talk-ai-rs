@@ -336,8 +336,8 @@ impl AboutPage {
                 .build(),
         );
         let license_row = adw::ActionRow::builder()
-            .title("开源协议")
-            .subtitle("Koe (LicenseRef-Koe-NC-NA-1.0) · KOE-CopyLite (MIT)")
+            .title("许可协议")
+            .subtitle("Koe & KOE-CopyLite (LicenseRef-Koe-Strict-NC-2.0)")
             .use_markup(false)
             .build();
         let stack_row = adw::ActionRow::builder()

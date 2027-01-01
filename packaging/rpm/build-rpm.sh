@@ -55,6 +55,7 @@ tar -C "${REPO_ROOT}" \
     rust \
     packaging \
     LICENSE \
+    licenses \
     README.md \
     README.en.md \
     CHANGELOG.md \

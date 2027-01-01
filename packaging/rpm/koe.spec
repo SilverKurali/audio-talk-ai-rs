@@ -5,7 +5,7 @@ Version:        0.4.0
 Release:        1%{?dist}
 Summary:        Native GNOME Wayland voice-to-text input powered by Doubao Streaming ASR
 
-License:        LicenseRef-Koe-NC-NA-1.0
+License:        LicenseRef-Koe-Strict-NC-2.0
 URL:            https://github.com/SilverKurali/koe
 Source0:        %{name}-%{version}.tar.gz
 
@@ -102,7 +102,7 @@ gtk-update-icon-cache -q -t -f %{_datadir}/icons/hicolor >/dev/null 2>&1 || :
 update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 
 %files
-%license LICENSE
+%license LICENSE licenses
 %doc README.md README.en.md CHANGELOG.md config.toml.example
 %{_bindir}/koe
 %{_datadir}/applications/org.silverkurali.Koe.desktop
