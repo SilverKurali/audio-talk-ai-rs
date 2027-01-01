@@ -226,10 +226,6 @@ Always reply in the user's language and walk them through each step.
 
 See [CHANGELOG.md](CHANGELOG.md).
 
-## Credits
-
-- Voice input core based on [github.com/whoamihappyhacking/just-talk-go](https://github.com/whoamihappyhacking/just-talk-go).
-
 ## License
 
 Koe is distributed under the custom source-available, non-commercial **Koe Non-Commercial + No Anthropic & No Capture License (`LicenseRef-Koe-NC-NA-1.0`)**, synthesizing concepts from MITNC-1.0, MITNC-1.1, and MITNA-1.0. See [LICENSE](LICENSE) (not an OSI-approved Open Source license).

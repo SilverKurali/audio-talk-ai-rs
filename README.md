@@ -226,10 +226,6 @@ Always reply in the user's language and walk them through each step.
 
 见 [CHANGELOG.md](CHANGELOG.md)。
 
-## 致谢
-
-- 语音输入核心设计参考并基于 [github.com/whoamihappyhacking/just-talk-go](https://github.com/whoamihappyhacking/just-talk-go) 演进开发。
-
 ## 许可证
 
 Koe 使用自定义源码可用非商业许可证 **Koe Non-Commercial + No Anthropic & No Capture License（`LicenseRef-Koe-NC-NA-1.0`）**，综合参考并吸收了 MITNC-1.0、MITNC-1.1 与 MITNA-1.0 的排除机制，详见 [LICENSE](LICENSE)（非 OSI 认证开源许可证）。
