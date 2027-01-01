@@ -106,6 +106,8 @@ pub fn build_doubao_headers<'a>(
 pub fn meta() -> ProviderMeta {
     ProviderMeta {
         display_name: "豆包".to_string(),
+        is_streaming: true,
+        verification_badge: "真机实测 · 实时流式".to_string(),
         fields: vec![
             FieldDef {
                 key: "app_key".to_string(),

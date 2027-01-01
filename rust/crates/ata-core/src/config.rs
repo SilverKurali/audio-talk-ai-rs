@@ -121,7 +121,7 @@ pub struct AsrProviderConfig {
     pub api_key: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub model: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[serde(default, alias = "endpoint", skip_serializing_if = "String::is_empty")]
     pub base_url: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub app_id: String,
@@ -137,6 +137,22 @@ pub struct AsrProviderConfig {
     pub pd: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lang: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub strip_diarization_tags: Option<bool>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub auth_header: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub allow_empty_key: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub mode: String,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub timeout_ms: u64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub extra_env: String,
     #[serde(flatten, default)]
     pub extra: BTreeMap<String, String>,
 }
@@ -232,6 +248,12 @@ where
 fn default_true() -> bool {
     true
 }
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
 fn default_mode() -> String {
     "toggle".to_string()
 }
@@ -288,6 +310,67 @@ impl Config {
             }];
         }
         Vec::new()
+    }
+
+    pub fn resolve_active_asr_provider(&self) -> Option<AsrProviderConfig> {
+        let providers = self.resolve_asr_providers();
+        if providers.is_empty() {
+            return None;
+        }
+        let mut active = providers
+            .iter()
+            .find(|p| p.default && !p.provider_type.trim().is_empty())
+            .or_else(|| providers.first())
+            .cloned()?;
+        if active.provider_type == "doubao" && active.resource_id.trim().is_empty() {
+            active.resource_id = default_resource_id();
+        }
+        Some(active)
+    }
+
+    pub fn upsert_asr_provider(&mut self, mut entry: AsrProviderConfig, set_default: bool) {
+        if entry.provider_type == "doubao" && entry.resource_id.trim().is_empty() {
+            entry.resource_id = default_resource_id();
+        }
+
+        let existing_idx = self
+            .asr_providers
+            .iter()
+            .position(|p| p.provider_type == entry.provider_type && p.default)
+            .or_else(|| {
+                self.asr_providers
+                    .iter()
+                    .position(|p| p.provider_type == entry.provider_type)
+            });
+
+        if set_default {
+            for p in &mut self.asr_providers {
+                p.default = false;
+            }
+            entry.default = true;
+        }
+
+        if let Some(idx) = existing_idx {
+            if entry.name.trim().is_empty() {
+                entry.name = if self.asr_providers[idx].name.trim().is_empty() {
+                    entry.provider_type.clone()
+                } else {
+                    self.asr_providers[idx].name.clone()
+                };
+            }
+            if !set_default {
+                entry.default = self.asr_providers[idx].default;
+            }
+            self.asr_providers[idx] = entry;
+        } else {
+            if entry.name.trim().is_empty() {
+                entry.name = entry.provider_type.clone();
+            }
+            if !set_default {
+                entry.default = false;
+            }
+            self.asr_providers.push(entry);
+        }
     }
 
     pub fn resolve_doubao_provider(&self) -> Option<AsrProviderConfig> {
@@ -418,6 +501,7 @@ impl Config {
             encrypt_field(&mut p.app_id, key)?;
             encrypt_field(&mut p.api_secret, key)?;
             encrypt_field(&mut p.dwa, key)?;
+            encrypt_field(&mut p.extra_env, key)?;
             for value in p.extra.values_mut() {
                 encrypt_field(value, key)?;
             }
@@ -434,9 +518,12 @@ impl Config {
             decrypt_field(&mut p.access_key, key)?;
             decrypt_field(&mut p.resource_id, key)?;
             decrypt_field(&mut p.api_key, key)?;
+            // Decrypt legacy v0.4.0 `endpoint = "enc:..."` values deserialized via base_url alias.
+            decrypt_field(&mut p.base_url, key)?;
             decrypt_field(&mut p.app_id, key)?;
             decrypt_field(&mut p.api_secret, key)?;
             decrypt_field(&mut p.dwa, key)?;
+            decrypt_field(&mut p.extra_env, key)?;
             for value in p.extra.values_mut() {
                 decrypt_field(value, key)?;
             }
@@ -456,7 +543,7 @@ impl AsrProviderConfig {
             "resource_id" => self.resource_id.clone(),
             "api_key" => self.api_key.clone(),
             "model" => self.model.clone(),
-            "base_url" => self.base_url.clone(),
+            "base_url" | "endpoint" => self.base_url.clone(),
             "app_id" => self.app_id.clone(),
             "api_secret" => self.api_secret.clone(),
             "dwa" => self.dwa.clone(),
@@ -464,6 +551,29 @@ impl AsrProviderConfig {
             "accent" => self.accent.clone(),
             "pd" => self.pd.clone(),
             "lang" => self.lang.clone(),
+            "strip_diarization_tags" => self
+                .strip_diarization_tags
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+            "auth_header" => self.auth_header.clone(),
+            "auth_prefix" => self.auth_prefix.clone().unwrap_or_default(),
+            "allow_empty_key" => {
+                if self.allow_empty_key {
+                    "true".to_string()
+                } else {
+                    String::new()
+                }
+            }
+            "command" => self.command.clone(),
+            "mode" => self.mode.clone(),
+            "timeout_ms" => {
+                if self.timeout_ms > 0 {
+                    self.timeout_ms.to_string()
+                } else {
+                    String::new()
+                }
+            }
+            "extra_env" => self.extra_env.clone(),
             other => self.extra.get(other).cloned().unwrap_or_default(),
         }
     }
@@ -475,7 +585,7 @@ impl AsrProviderConfig {
             "resource_id" => self.resource_id = value,
             "api_key" => self.api_key = value,
             "model" => self.model = value,
-            "base_url" => self.base_url = value,
+            "base_url" | "endpoint" => self.base_url = value,
             "app_id" => self.app_id = value,
             "api_secret" => self.api_secret = value,
             "dwa" => self.dwa = value,
@@ -483,6 +593,28 @@ impl AsrProviderConfig {
             "accent" => self.accent = value,
             "pd" => self.pd = value,
             "lang" => self.lang = value,
+            "strip_diarization_tags" => {
+                self.strip_diarization_tags = match value.trim().to_ascii_lowercase().as_str() {
+                    "" => None,
+                    "true" | "1" | "yes" => Some(true),
+                    "false" | "0" | "no" => Some(false),
+                    _ => None,
+                };
+            }
+            "auth_header" => self.auth_header = value,
+            "auth_prefix" => self.auth_prefix = Some(value),
+            "allow_empty_key" => {
+                self.allow_empty_key = matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "true" | "1" | "yes"
+                );
+            }
+            "command" => self.command = value,
+            "mode" => self.mode = value,
+            "timeout_ms" => {
+                self.timeout_ms = value.trim().parse::<u64>().unwrap_or(0);
+            }
+            "extra_env" => self.extra_env = value,
             other => {
                 if value.is_empty() {
                     self.extra.remove(other);
@@ -509,6 +641,30 @@ impl AsrProviderConfig {
         map.insert("pd".to_string(), self.pd.clone());
         map.insert("lang".to_string(), self.lang.clone());
         map.insert("language".to_string(), self.lang.clone());
+        if let Some(strip) = self.strip_diarization_tags {
+            map.insert("strip_diarization_tags".to_string(), strip.to_string());
+        }
+        if !self.auth_header.is_empty() {
+            map.insert("auth_header".to_string(), self.auth_header.clone());
+        }
+        if let Some(ref prefix) = self.auth_prefix {
+            map.insert("auth_prefix".to_string(), prefix.clone());
+        }
+        if self.allow_empty_key {
+            map.insert("allow_empty_key".to_string(), "true".to_string());
+        }
+        if !self.command.is_empty() {
+            map.insert("command".to_string(), self.command.clone());
+        }
+        if !self.mode.is_empty() {
+            map.insert("mode".to_string(), self.mode.clone());
+        }
+        if self.timeout_ms > 0 {
+            map.insert("timeout_ms".to_string(), self.timeout_ms.to_string());
+        }
+        if !self.extra_env.is_empty() {
+            map.insert("extra_env".to_string(), self.extra_env.clone());
+        }
         for (k, v) in &self.extra {
             map.insert(k.clone(), v.clone());
         }
@@ -545,6 +701,7 @@ pub fn has_plaintext_secrets(cfg: &Config) -> bool {
             || is_plaintext_secret(&p.app_id)
             || is_plaintext_secret(&p.api_secret)
             || is_plaintext_secret(&p.dwa)
+            || is_plaintext_secret(&p.extra_env)
         {
             return true;
         }
@@ -563,9 +720,11 @@ pub fn has_encrypted_secrets(cfg: &Config) -> bool {
             || p.access_key.starts_with(ENC_PREFIX)
             || p.resource_id.starts_with(ENC_PREFIX)
             || p.api_key.starts_with(ENC_PREFIX)
+            || p.base_url.starts_with(ENC_PREFIX)
             || p.app_id.starts_with(ENC_PREFIX)
             || p.api_secret.starts_with(ENC_PREFIX)
             || p.dwa.starts_with(ENC_PREFIX)
+            || p.extra_env.starts_with(ENC_PREFIX)
         {
             return true;
         }
@@ -590,6 +749,7 @@ fn secrets_equal(a: &Config, b: &Config) -> bool {
             || x.app_id != y.app_id
             || x.api_secret != y.api_secret
             || x.dwa != y.dwa
+            || x.extra_env != y.extra_env
             || x.extra != y.extra
         {
             return false;
@@ -792,7 +952,7 @@ mod tests {
             ..Default::default()
         };
         provider.set(
-            "endpoint",
+            "custom_endpoint",
             "http://127.0.0.1:11434/v1/audio/transcriptions".to_string(),
         );
 
@@ -804,14 +964,18 @@ mod tests {
         // Caller's in-memory config stays plaintext
         assert_eq!(cfg.asr_providers[0].api_key, "sk-plain-123");
         assert_eq!(
-            cfg.asr_providers[0].get("endpoint"),
+            cfg.asr_providers[0].get("custom_endpoint"),
             "http://127.0.0.1:11434/v1/audio/transcriptions"
         );
 
-        // On-disk config has encrypted api_key and encrypted extra["endpoint"]
+        // On-disk config has encrypted api_key and encrypted extra["custom_endpoint"]
         let raw = load_config_raw(Some(&cfg_path)).unwrap();
         assert!(raw.asr_providers[0].api_key.starts_with(ENC_PREFIX));
-        assert!(raw.asr_providers[0].get("endpoint").starts_with(ENC_PREFIX));
+        assert!(
+            raw.asr_providers[0]
+                .get("custom_endpoint")
+                .starts_with(ENC_PREFIX)
+        );
         assert!(!has_plaintext_secrets(&raw));
         assert!(has_encrypted_secrets(&raw));
 
@@ -819,7 +983,7 @@ mod tests {
         let loaded = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
         assert_eq!(loaded.asr_providers[0].api_key, "sk-plain-123");
         assert_eq!(
-            loaded.asr_providers[0].get("endpoint"),
+            loaded.asr_providers[0].get("custom_endpoint"),
             "http://127.0.0.1:11434/v1/audio/transcriptions"
         );
     }
@@ -1325,5 +1489,265 @@ push_to_talk = "F9"
                 .max_items,
             1
         );
+    }
+
+    #[test]
+    fn resolve_active_asr_provider_prefers_default_then_first_then_legacy_voice() {
+        // Empty config resolves to None.
+        assert!(Config::default().resolve_active_asr_provider().is_none());
+
+        // Legacy [voice] app_key/access_key synthesizes doubao with default resource_id.
+        let mut legacy = Config::default();
+        legacy.voice.app_key = "legacy-app".to_string();
+        legacy.voice.access_key = "legacy-access".to_string();
+        let active_legacy = legacy
+            .resolve_active_asr_provider()
+            .expect("legacy [voice] must synthesize doubao");
+        assert_eq!(active_legacy.provider_type, "doubao");
+        assert_eq!(active_legacy.name, "doubao");
+        assert!(active_legacy.default);
+        assert_eq!(active_legacy.app_key, "legacy-app");
+        assert_eq!(active_legacy.access_key, "legacy-access");
+        assert_eq!(active_legacy.resource_id, DEFAULT_DOUBAO_RESOURCE_ID);
+
+        // First entry wins when no entry is marked default = true.
+        let mut no_default = Config::default();
+        no_default.asr_providers.push(AsrProviderConfig {
+            name: "moss".to_string(),
+            provider_type: "moss".to_string(),
+            default: false,
+            api_key: "sk-moss".to_string(),
+            ..Default::default()
+        });
+        no_default.asr_providers.push(AsrProviderConfig {
+            name: "doubao".to_string(),
+            provider_type: "doubao".to_string(),
+            default: false,
+            app_key: "app-1".to_string(),
+            ..Default::default()
+        });
+        let active_first = no_default.resolve_active_asr_provider().unwrap();
+        assert_eq!(active_first.name, "moss");
+        assert_eq!(active_first.provider_type, "moss");
+
+        // Entry with default = true wins over earlier entries.
+        let mut with_default = no_default.clone();
+        with_default.asr_providers[1].default = true;
+        let active_def = with_default.resolve_active_asr_provider().unwrap();
+        assert_eq!(active_def.name, "doubao");
+        assert_eq!(active_def.provider_type, "doubao");
+        assert_eq!(active_def.resource_id, DEFAULT_DOUBAO_RESOURCE_ID);
+    }
+
+    #[test]
+    fn upsert_asr_provider_preserves_siblings_and_toggles_single_default() {
+        let mut cfg = Config::default();
+        cfg.upsert_asr_provider(
+            AsrProviderConfig {
+                name: "doubao".to_string(),
+                provider_type: "doubao".to_string(),
+                app_key: "app-orig".to_string(),
+                access_key: "acc-orig".to_string(),
+                ..Default::default()
+            },
+            true,
+        );
+        assert_eq!(cfg.asr_providers.len(), 1);
+        assert!(cfg.asr_providers[0].default);
+        assert_eq!(cfg.asr_providers[0].resource_id, DEFAULT_DOUBAO_RESOURCE_ID);
+
+        // Upserting moss with set_default = true clears doubao.default and preserves doubao creds.
+        cfg.upsert_asr_provider(
+            AsrProviderConfig {
+                name: "moss".to_string(),
+                provider_type: "moss".to_string(),
+                api_key: "sk-moss".to_string(),
+                ..Default::default()
+            },
+            true,
+        );
+        assert_eq!(cfg.asr_providers.len(), 2);
+        let doubao = cfg
+            .asr_providers
+            .iter()
+            .find(|p| p.provider_type == "doubao")
+            .unwrap();
+        let moss = cfg
+            .asr_providers
+            .iter()
+            .find(|p| p.provider_type == "moss")
+            .unwrap();
+        assert!(!doubao.default);
+        assert_eq!(doubao.app_key, "app-orig");
+        assert_eq!(doubao.access_key, "acc-orig");
+        assert!(moss.default);
+        assert_eq!(moss.api_key, "sk-moss");
+
+        // Subsequent upsert of doubao restores default = true without duplicating entries.
+        cfg.upsert_asr_provider(
+            AsrProviderConfig {
+                name: "doubao".to_string(),
+                provider_type: "doubao".to_string(),
+                app_key: "app-updated".to_string(),
+                access_key: "acc-updated".to_string(),
+                ..Default::default()
+            },
+            true,
+        );
+        assert_eq!(cfg.asr_providers.len(), 2);
+        assert_eq!(cfg.asr_providers.iter().filter(|p| p.default).count(), 1);
+        let doubao = cfg
+            .asr_providers
+            .iter()
+            .find(|p| p.provider_type == "doubao")
+            .unwrap();
+        let moss = cfg
+            .asr_providers
+            .iter()
+            .find(|p| p.provider_type == "moss")
+            .unwrap();
+        assert!(doubao.default);
+        assert_eq!(doubao.app_key, "app-updated");
+        assert_eq!(doubao.access_key, "acc-updated");
+        assert!(!moss.default);
+        assert_eq!(moss.api_key, "sk-moss");
+
+        // Upserting moss with set_default = false updates in place without stealing default.
+        cfg.upsert_asr_provider(
+            AsrProviderConfig {
+                name: "moss".to_string(),
+                provider_type: "moss".to_string(),
+                api_key: "sk-moss-2".to_string(),
+                ..Default::default()
+            },
+            false,
+        );
+        assert_eq!(cfg.asr_providers.len(), 2);
+        assert!(cfg.asr_providers[0].default);
+        assert!(!cfg.asr_providers[1].default);
+        assert_eq!(cfg.asr_providers[1].api_key, "sk-moss-2");
+    }
+
+    #[test]
+    fn typed_non_secret_fields_stay_plaintext_while_extra_env_and_extra_encrypt() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("key");
+
+        let raw_toml = r#"[[asr_providers]]
+name = "custom"
+type = "custom-command"
+default = true
+endpoint = "http://127.0.0.1:8080/v1/audio/transcriptions"
+strip_diarization_tags = false
+auth_header = "X-Custom-Key"
+auth_prefix = ""
+allow_empty_key = true
+command = "/usr/local/bin/my-asr"
+mode = "pcm_stream"
+timeout_ms = 25000
+api_key = "sk-secret-key"
+extra_env = "FOO=bar\nTOKEN=xyz"
+custom_extra = "extra-secret-123"
+"#;
+        std::fs::write(&cfg_path, raw_toml).unwrap();
+
+        // Deserializes endpoint alias into base_url and populates all typed fields.
+        let mut cfg = load_config_raw(Some(&cfg_path)).unwrap();
+        assert!(has_plaintext_secrets(&cfg));
+        let p = &cfg.asr_providers[0];
+        assert_eq!(p.base_url, "http://127.0.0.1:8080/v1/audio/transcriptions");
+        assert_eq!(p.strip_diarization_tags, Some(false));
+        assert_eq!(p.auth_header, "X-Custom-Key");
+        assert_eq!(p.auth_prefix, Some(String::new()));
+        assert!(p.allow_empty_key);
+        assert_eq!(p.command, "/usr/local/bin/my-asr");
+        assert_eq!(p.mode, "pcm_stream");
+        assert_eq!(p.timeout_ms, 25000);
+        assert_eq!(p.api_key, "sk-secret-key");
+        assert_eq!(p.extra_env, "FOO=bar\nTOKEN=xyz");
+        assert_eq!(p.get("custom_extra"), "extra-secret-123");
+
+        // Save encrypted config; caller's in-memory values remain plaintext.
+        save_config(&cfg, Some(&cfg_path), Some(&key_path)).unwrap();
+        assert_eq!(cfg.asr_providers[0].extra_env, "FOO=bar\nTOKEN=xyz");
+        assert_eq!(cfg.asr_providers[0].api_key, "sk-secret-key");
+
+        let disk_text = std::fs::read_to_string(&cfg_path).unwrap();
+        assert!(disk_text.contains("base_url = \"http://127.0.0.1:8080/v1/audio/transcriptions\""));
+        assert!(disk_text.contains("strip_diarization_tags = false"));
+        assert!(disk_text.contains("auth_header = \"X-Custom-Key\""));
+        assert!(disk_text.contains("auth_prefix = \"\""));
+        assert!(disk_text.contains("allow_empty_key = true"));
+        assert!(disk_text.contains("command = \"/usr/local/bin/my-asr\""));
+        assert!(disk_text.contains("mode = \"pcm_stream\""));
+        assert!(disk_text.contains("timeout_ms = 25000"));
+        assert!(!disk_text.contains("sk-secret-key"));
+        assert!(!disk_text.contains("FOO=bar"));
+        assert!(!disk_text.contains("extra-secret-123"));
+
+        let raw = load_config_raw(Some(&cfg_path)).unwrap();
+        assert!(!has_plaintext_secrets(&raw));
+        assert!(has_encrypted_secrets(&raw));
+        assert!(raw.asr_providers[0].api_key.starts_with(ENC_PREFIX));
+        assert!(raw.asr_providers[0].extra_env.starts_with(ENC_PREFIX));
+        assert!(raw.asr_providers[0].get("custom_extra").starts_with(ENC_PREFIX));
+
+        // Reload decrypts secrets and round-trips identically.
+        let loaded = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
+        let lp = &loaded.asr_providers[0];
+        assert_eq!(lp.base_url, "http://127.0.0.1:8080/v1/audio/transcriptions");
+        assert_eq!(lp.strip_diarization_tags, Some(false));
+        assert_eq!(lp.auth_header, "X-Custom-Key");
+        assert_eq!(lp.auth_prefix, Some(String::new()));
+        assert!(lp.allow_empty_key);
+        assert_eq!(lp.command, "/usr/local/bin/my-asr");
+        assert_eq!(lp.mode, "pcm_stream");
+        assert_eq!(lp.timeout_ms, 25000);
+        assert_eq!(lp.api_key, "sk-secret-key");
+        assert_eq!(lp.extra_env, "FOO=bar\nTOKEN=xyz");
+        assert_eq!(lp.get("custom_extra"), "extra-secret-123");
+
+        // to_cfg_map exports typed keys verbatim, including empty Some("") auth_prefix.
+        let map = lp.to_cfg_map();
+        assert_eq!(
+            map.get("strip_diarization_tags").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(
+            map.get("auth_header").map(String::as_str),
+            Some("X-Custom-Key")
+        );
+        assert_eq!(map.get("auth_prefix").map(String::as_str), Some(""));
+        assert_eq!(
+            map.get("allow_empty_key").map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            map.get("command").map(String::as_str),
+            Some("/usr/local/bin/my-asr")
+        );
+        assert_eq!(map.get("mode").map(String::as_str), Some("pcm_stream"));
+        assert_eq!(map.get("timeout_ms").map(String::as_str), Some("25000"));
+        assert_eq!(
+            map.get("extra_env").map(String::as_str),
+            Some("FOO=bar\nTOKEN=xyz")
+        );
+        assert_eq!(
+            map.get("custom_extra").map(String::as_str),
+            Some("extra-secret-123")
+        );
+
+        // get()/set() stay consistent with new typed fields.
+        cfg.asr_providers[0].set("auth_prefix", "Token ".to_string());
+        cfg.asr_providers[0].set("strip_diarization_tags", "true".to_string());
+        cfg.asr_providers[0].set("timeout_ms", "1234".to_string());
+        cfg.asr_providers[0].set("allow_empty_key", "false".to_string());
+        assert_eq!(cfg.asr_providers[0].get("auth_prefix"), "Token ");
+        assert_eq!(cfg.asr_providers[0].get("strip_diarization_tags"), "true");
+        assert_eq!(cfg.asr_providers[0].get("timeout_ms"), "1234");
+        assert_eq!(cfg.asr_providers[0].get("allow_empty_key"), "");
+        let map2 = cfg.asr_providers[0].to_cfg_map();
+        assert!(!map2.contains_key("allow_empty_key"));
     }
 }

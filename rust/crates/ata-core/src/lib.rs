@@ -106,6 +106,10 @@ fn is_false(v: &bool) -> bool {
 pub struct ProviderMeta {
     pub display_name: String,
     pub fields: Vec<FieldDef>,
+    #[serde(default)]
+    pub is_streaming: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub verification_badge: String,
 }
 
 #[async_trait]
