@@ -168,6 +168,29 @@ jobs:
           ls -lh artifacts/
           cat artifacts/SHA256SUMS.txt
 
+      - name: Sign SHA256SUMS.txt (Ed25519)
+        env:
+          KOE_RELEASE_SIGNING_KEY: ${{ secrets.KOE_RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "${KOE_RELEASE_SIGNING_KEY}" ]; then
+            echo "Error: KOE_RELEASE_SIGNING_KEY secret is not configured." >&2
+            exit 1
+          fi
+          KEY_TMP="$(mktemp)"
+          trap 'rm -f "${KEY_TMP}"' EXIT
+          chmod 600 "${KEY_TMP}"
+          printf '%s\n' "${KOE_RELEASE_SIGNING_KEY}" > "${KEY_TMP}"
+          openssl pkeyutl -sign -inkey "${KEY_TMP}" -rawin \
+            -in artifacts/SHA256SUMS.txt \
+            -out artifacts/SHA256SUMS.txt.sig
+          PUB_TMP="$(mktemp)"
+          trap 'rm -f "${KEY_TMP}" "${PUB_TMP}"' EXIT
+          openssl pkey -in "${KEY_TMP}" -pubout -out "${PUB_TMP}"
+          openssl pkeyutl -verify -pubin -inkey "${PUB_TMP}" -rawin \
+            -in artifacts/SHA256SUMS.txt \
+            -sigfile artifacts/SHA256SUMS.txt.sig
+          ls -lh artifacts/SHA256SUMS.txt.sig
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
