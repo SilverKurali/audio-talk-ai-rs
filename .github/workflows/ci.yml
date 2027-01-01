@@ -39,6 +39,7 @@ jobs:
       - name: Validate GNOME Shell 50/51 extension
         run: |
           node --check packaging/gnome-extension/koe@silverkurali.org/extension.js
+          node --check packaging/gnome-extension/koe@silverkurali.org/clipboardBridge.js
           jq -e '.uuid == "koe@silverkurali.org" and (."shell-version" | index("50") != null and index("51") != null)' \
             packaging/gnome-extension/koe@silverkurali.org/metadata.json
           ! rg -q 'async\s+disable\b' packaging/gnome-extension/koe@silverkurali.org/
@@ -155,6 +156,7 @@ jobs:
               for f in \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/metadata.json \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/extension.js \
+                /usr/share/gnome-shell/extensions/koe@silverkurali.org/clipboardBridge.js \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/stylesheet.css \
                 /usr/lib/udev/rules.d/70-koe-uinput.rules \
                 /usr/lib/modules-load.d/koe-uinput.conf \

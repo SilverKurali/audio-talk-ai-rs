@@ -33,6 +33,8 @@ fmt-check:
 # Full local verification (tests + clippy + packaging/extension checks)
 check: test clippy
 	node --check packaging/gnome-extension/koe@silverkurali.org/extension.js
+	node --check packaging/gnome-extension/koe@silverkurali.org/clipboardBridge.js
+	! rg -q 'async\s+disable\b' packaging/gnome-extension/koe@silverkurali.org/
 	jq . packaging/gnome-extension/koe@silverkurali.org/metadata.json >/dev/null
 	bash -n packaging/rpm/build-rpm.sh
 

@@ -42,17 +42,19 @@
 
 ## 核心特性
 
-- **原生 GTK4 + Libadwaita 桌面应用（`org.silverkurali.Koe`）**：自动跟随 GNOME 浅色/深色主题、强调色与 HiDPI 缩放，包含 3 个清晰页面：
+- **原生 GTK4 + Libadwaita 桌面应用（`org.silverkurali.Koe`）**：自动跟随 GNOME 浅色/深色主题、强调色与 HiDPI 缩放，包含 4 个清晰页面：
   - **语音与豆包 ASR**：实时状态与流式预览、用量统计（总次数、总字数、平均/最近语速）、按键捕获与常用预设、录音模式与 PipeWire 设备切换、软件增益、停止延迟，以及 **豆包 2.0 / Vibe Coding 识别准确率优化**（云端语义顺滑 `enable_ddc`、本地零延迟口水词/标点/术语大小写整洁、2.0 `dialog_ctx` 领域背景提示与最近上文记忆、多行热词词库 + 一键 Vibe Coding 词包 + `.txt` 导入导出）、2.0 / 1.0 版本预设、`APP ID + Access Token` / 新版 `X-Api-Key` 双鉴权与实时「测试连接」。
   - **转写历史**：实时搜索、一键复制、多选删除或按日期清理，以及通过原生文件对话框导出 `.txt` / `.json`。
+  - **历史剪贴板**：集成独立开源引擎 [SilverKurali/KOE-CopyLite](https://github.com/SilverKurali/KOE-CopyLite)，后台记录纯文本与图片，支持置顶/删除/清空非置顶、预览浮窗、选中自动粘贴开关以及 `Super + V` 快捷键动态接管与恢复（接管时 GNOME 通知栏保留 `Super + M`）；按 `Super + V` 呼出极简 Style B 历史浮窗，选中后通过 `/dev/uinput` 自动粘贴到上一个输入窗口。
   - **环境诊断与日志**：异步检查 Fedora 44–45 GNOME Wayland 环境、一键复制修复命令、内联**一键启用 GNOME 原生扩展**、动态复检恢复后端以及实时日志查看。
 - **原生 GNOME Shell 50 / 51 伴生扩展（`koe@silverkurali.org`）**：
   - **原生 OSD 语音胶囊**：复用 GNOME Shell 原生 `.osd-window` 磨砂深色胶囊风格，支持 `bottom-center`（默认）与 `top-center` 位置；录音时显示呼吸红点与**豆包流式实时预览文字**，完全穿透点击（`reactive: false`）、**零焦点抢占**，全屏应用之上亦稳定可见。
-  - **原生顶栏状态图标**：直接集成在 GNOME 右上角状态栏（显示待机 / 录音 / 识别 / 异常色点与快捷菜单），并通过 Session D-Bus（`org.silverkurali.Koe.Shell`）自动隐藏纯 Rust `ksni` 回退托盘图标，绝不出现重复图标。
+  - **原生顶栏状态图标**：直接集成在 GNOME 右上角状态栏（显示待机 / 录音 / 识别 / 异常色点与快捷菜单，含「历史剪贴板 (Super+V)」入口），并通过 Session D-Bus（`org.silverkurali.Koe.Shell`）自动隐藏纯 Rust `ksni` 回退托盘图标，绝不出现重复图标。
+  - **剪贴板桥接（`clipboardBridge.js`）**：通过 `org.silverkurali.Koe.ClipboardBridge` 提供 Wayland 剪贴板读取/写入、浮窗坐标定位与 `Super + V` 安全接管/恢复（仅在 Koe 启用接管后生效，失联或禁用时自动释放）。
 - **开机静默驻留**：开启“开机静默启动”后自动管理 `~/.config/autostart/koe.desktop`（`Exec=koe --background`），登录时静默进入顶栏不弹主窗口；点击顶栏图标随时打开或隐藏主窗口，点击窗口关闭按钮仅隐藏到后台而不中断语音输入。
 - **全局 evdev 热键**：支持 `toggle`（按一下开始、再按一下停止）与 `hold`（按住说话、松开结束）模式，支持 `Esc` 取消当前录音、`R` 重试上次识别错误；2ms 多设备去重，采用只读非阻塞监听（不独占设备，从不调用 `EVIOCGRAB`）。
-- **PipeWire 音频 + Wayland 剪贴板 + `/dev/uinput` 自动上屏**：使用 PipeWire（`pw-record`、`wpctl` / `pactl` 枚举输入设备）采集 16kHz 音频，通过 `wl-clipboard` 读写 Wayland 剪贴板，并直接经 `/dev/uinput` 发送 `Shift+Insert` 将识别文本自动上屏到当前焦点输入框（上屏前后自动备份并恢复原剪贴板内容）。
-- **本地加密凭据与历史存储**：API 凭据以 **AES-256-GCM** 加密存储为 `enc:<base64>` 写入 `~/.config/koe/config.toml`，密钥文件位于 `~/.config/koe/key`（权限 `0600`）；转写历史与统计保存在 `~/.local/state/koe/`（`history.json`、`stats.json`）。
+- **PipeWire 音频 + Wayland 剪贴板 + `/dev/uinput` 自动上屏与防污染抑制**：使用 PipeWire（`pw-record`、`wpctl` / `pactl` 枚举输入设备）采集 16kHz 音频，通过 `wl-clipboard` 读写 Wayland 剪贴板，并直接经 `/dev/uinput` 发送 `Shift+Insert` 将识别文本自动上屏到当前焦点输入框（上屏前后自动备份并恢复原剪贴板内容，并在整个写入/粘贴/恢复及恢复后 `350 ms` 冷却期内通过 `ClipboardSuppressor` 抑制剪贴板历史捕获，避免污染历史记录）。
+- **本地加密凭据与历史存储**：API 凭据以 **AES-256-GCM** 加密存储为 `enc:<base64>` 写入 `~/.config/koe/config.toml`，密钥文件位于 `~/.config/koe/key`（权限 `0600`）；转写历史与统计保存在 `~/.local/state/koe/`（`history.json`、`stats.json`），剪贴板历史数据库保存在 `~/.local/state/koe/clipboard/`。
 
 ## 安装（官方 Fedora RPM）
 
@@ -110,6 +112,7 @@ koe --verbose           # 将 debug 级别详细日志写入 /tmp/koe.log
 | 快捷键 | 作用 |
 | --- | --- |
 | 录音热键（默认 `F9`） | `toggle` 模式下按一下开始/停止；`hold` 模式下按住说话、松开结束 |
+| `Super + V` | 呼出 Style B 历史剪贴板浮窗（启用接管时 GNOME 通知栏保留 `Super + M`，可在“历史剪贴板”页随时恢复默认） |
 | `Esc` | 取消当前录音 |
 | `R` | 重试上次识别错误 |
 
@@ -146,6 +149,12 @@ recent_context_turns = 5             # 豆包 2.0 dialog_ctx 附带最近上文�
 context_prompt = "当前场景为软件开发与 Vibe Coding（与 AI 编程助手对话、编写与调试代码），高频涉及中英文混说、编程语言、框架、命令行工具、Linux / Fedora / GNOME / Wayland 与 Git/Docker 技术术语。"
 hotwords = ["Koe", "Libadwaita", "PipeWire", "Vibe Coding", "GitHub Actions"]
 
+[clipboard]
+enabled = true                       # 启用 KOE-CopyLite 历史剪贴板集成
+auto_paste = true                    # 选中历史条目后自动通过 /dev/uinput 粘贴
+takeover_super_v = true              # 接管 GNOME Shell 的 Super+V 快捷键（通知栏保留 Super+M）
+max_items = 50                       # 最多保留的非置顶历史条目数（1..=500）
+
 [[asr_providers]]
 name = "doubao"
 type = "doubao"
@@ -167,6 +176,7 @@ resource_id = "volc.seedasr.sauc.duration"
   - 解密钥匙：`~/.config/koe/key`（权限 `0600`，迁移备份时需与 `config.toml` 成对保存）
   - 开机自启：`~/.config/autostart/koe.desktop`
   - 历史与统计：`~/.local/state/koe/history.json`、`~/.local/state/koe/stats.json`
+  - 剪贴板历史：`~/.local/state/koe/clipboard/`
   - 运行日志：`/tmp/koe.log`（使用 `koe --verbose` 开启 debug 详情）
 
 ## 让你的 AI Agent 帮你安装

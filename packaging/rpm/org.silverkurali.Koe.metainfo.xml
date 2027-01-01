@@ -22,6 +22,7 @@
       <li>Bundled GNOME Shell 50/51 extension with OSD capsule and top bar indicator</li>
       <li>Real-time Doubao Streaming ASR with hotwords support and encrypted local credentials</li>
       <li>Searchable, exportable transcription history and built-in environment diagnostics</li>
+      <li>Integrated Super+V clipboard history popup and sidebar page powered by KOE-CopyLite with voice auto-submit anti-pollution suppression</li>
     </ul>
   </description>
   <launchable type="desktop-id">org.silverkurali.Koe.desktop</launchable>
@@ -42,6 +43,17 @@
     <control>pointing</control>
   </recommends>
   <releases>
+    <release version="0.4.0" date="2027-01-01">
+      <description>
+        <p>
+          Integrates KOE-CopyLite clipboard history directly into Koe with a new
+          "历史剪贴板" sidebar page, a Super+V Style B floating popup, bundled
+          koe@silverkurali.org clipboardBridge.js support, Shell D-Bus
+          OpenClipboardPage integration, [clipboard] configuration, and voice
+          auto-submit anti-pollution suppression.
+        </p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-29">
       <description>
         <p>
