@@ -1920,6 +1920,12 @@ mod tests {
             "clipboardPopup.js cards must keep y_expand: false so short lists stay compact instead of stretching vertically"
         );
         assert!(
+            popup_js.contains("EASE_OUT_QUAD")
+                && popup_js.contains("EASE_IN_QUAD")
+                && popup_js.contains("translation_y"),
+            "clipboardPopup.js must animate enter and exit with capsule-matched easing and subtle slide"
+        );
+        assert!(
             css.contains("width: 356px;") && css.contains("height: 420px;"),
             "stylesheet.css must keep fixed Style B 356x420 popup dimensions across empty and non-empty states"
         );

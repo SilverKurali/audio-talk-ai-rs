@@ -17,6 +17,57 @@ use tracing::warn;
 use crate::clipboard_bridge::ClipboardBridgeCmd;
 use crate::window::persist_config_mutation_serialized;
 
+pub fn humanize_portal_trigger(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if !trimmed.contains('<') || !trimmed.contains('>') {
+        return trimmed.to_string();
+    }
+
+    let stripped = trimmed
+        .strip_prefix("按 ")
+        .or_else(|| trimmed.strip_prefix("按"))
+        .or_else(|| trimmed.strip_prefix("Press "))
+        .unwrap_or(trimmed)
+        .trim();
+
+    let mut rest = stripped;
+    let mut parts: Vec<String> = Vec::new();
+    while let Some(after_open) = rest.strip_prefix('<') {
+        let Some((token, tail)) = after_open.split_once('>') else {
+            return trimmed.to_string();
+        };
+        let label = match token.trim().to_ascii_lowercase().as_str() {
+            "super" | "logo" | "meta" | "mod4" => "Super",
+            "control" | "ctrl" | "primary" => "Ctrl",
+            "alt" | "mod1" => "Alt",
+            "shift" => "Shift",
+            other if !other.is_empty() => token.trim(),
+            _ => continue,
+        };
+        parts.push(label.to_string());
+        rest = tail.trim_start();
+    }
+
+    let key = rest.trim();
+    if !key.is_empty() {
+        let formatted_key = if key.len() == 1 && key.as_bytes()[0].is_ascii_alphabetic() {
+            key.to_ascii_uppercase()
+        } else {
+            key.to_string()
+        };
+        parts.push(formatted_key);
+    }
+
+    if parts.is_empty() {
+        trimmed.to_string()
+    } else {
+        parts.join(" + ")
+    }
+}
+
 pub fn format_portal_shortcut_status(enabled: bool, state: &PortalShortcutState) -> String {
     if !enabled {
         return "已暂停（开启“启用历史剪贴板”后恢复监听）".to_string();
@@ -27,7 +78,7 @@ pub fn format_portal_shortcut_status(enabled: bool, state: &PortalShortcutState)
     if let Some(trigger) = state
         .trigger_description
         .as_deref()
-        .map(str::trim)
+        .map(humanize_portal_trigger)
         .filter(|s| !s.is_empty())
     {
         return format!("当前 GNOME 系统快捷键：{trigger}（与系统设置 → 键盘联动）");
@@ -132,12 +183,11 @@ impl ClipboardPage {
 
         let content = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(16)
+            .spacing(20)
             .margin_top(18)
-            .margin_bottom(18)
+            .margin_bottom(24)
             .margin_start(18)
             .margin_end(18)
-            .vexpand(true)
             .hexpand(true)
             .build();
 
@@ -169,6 +219,7 @@ impl ClipboardPage {
 
         let shortcut_row = adw::ActionRow::builder()
             .title("全局快捷键")
+            .use_markup(false)
             .build();
         shortcut_row.add_suffix(&preview_btn);
         shortcut_row.add_suffix(&configure_shortcut_btn);
@@ -268,18 +319,22 @@ impl ClipboardPage {
             }
         };
 
-        let history_view = ClipboardHistoryView::new(history_callbacks);
-        history_view.widget().set_vexpand(true);
+        let history_view = ClipboardHistoryView::new_inline(history_callbacks);
         history_view.widget().set_hexpand(true);
         content.append(history_view.widget());
 
         let clamp = adw::Clamp::builder()
             .maximum_size(820)
-            .vexpand(true)
-            .hexpand(true)
             .child(&content)
             .build();
-        root.append(&clamp);
+        let scroller = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .vscrollbar_policy(gtk4::PolicyType::Automatic)
+            .vexpand(true)
+            .hexpand(true)
+            .child(&clamp)
+            .build();
+        root.append(&scroller);
 
         let page = Rc::new(Self {
             root,
@@ -478,6 +533,18 @@ mod tests {
             format_portal_shortcut_status(true, &bound),
             "当前 GNOME 系统快捷键：Super+V（与系统设置 → 键盘联动）"
         );
+
+        let gnome_zh_bound = PortalShortcutState {
+            available: true,
+            registered: true,
+            trigger_description: Some("按 <Super>v".to_string()),
+            ..PortalShortcutState::default()
+        };
+        assert_eq!(
+            format_portal_shortcut_status(true, &gnome_zh_bound),
+            "当前 GNOME 系统快捷键：Super + V（与系统设置 → 键盘联动）"
+        );
+        assert_eq!(humanize_portal_trigger("<Control><Alt>v"), "Ctrl + Alt + V");
 
         let registered_unbound = PortalShortcutState {
             available: true,

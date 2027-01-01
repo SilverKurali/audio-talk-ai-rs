@@ -28,7 +28,9 @@ const PIN_FILLED_SVG =
     '<line x1="5.7" y1="10.3" x2="2.4" y2="13.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>' +
     '</svg>';
 
-const FADE_DURATION_MS = 120;
+const POPUP_ANIM_MS = 180;
+const ENTER_SLIDE_OFFSET_PX = 8;
+const EXIT_SLIDE_OFFSET_PX = 6;
 const BASE_POPUP_WIDTH = 356;
 const BASE_POPUP_HEIGHT = 420;
 const BASE_WORK_AREA_MARGIN = 12;
@@ -91,6 +93,7 @@ export class ClipboardOverlayPopup {
         this._capturedEventId = 0;
         this._anchorX = 0;
         this._anchorY = 0;
+        this._placedAbove = false;
         this._liveIbusCaret = null;
         this._dummyCursor = null;
         this._dummyCursorXId = 0;
@@ -192,6 +195,14 @@ export class ClipboardOverlayPopup {
         this._applyTheme();
     }
 
+    _animationsEnabled() {
+        if (!this._settings || !this._settings.enable_animations)
+            return false;
+        if (St.ReducedMotion && this._settings.reduced_motion === St.ReducedMotion.REDUCE)
+            return false;
+        return true;
+    }
+
     show(x, y, payload) {
         if (this._destroyed)
             return;
@@ -201,16 +212,13 @@ export class ClipboardOverlayPopup {
         this._rebuildContent(false);
 
         this._container.remove_all_transitions();
+        this._container.reactive = true;
 
         const wasVisible = this._visible;
-        const reducedMotion = Boolean(
-            St.ReducedMotion && this._settings.reduced_motion === St.ReducedMotion.REDUCE
-        );
-        const shouldAnimate = !wasVisible &&
-            Boolean(this._settings.enable_animations) &&
-            !reducedMotion;
+        const shouldAnimate = !wasVisible && this._animationsEnabled();
 
         // Show and position before pushModal so the actor is mapped and receives key focus cleanly.
+        this._container.translation_y = 0;
         this._container.opacity = shouldAnimate ? 0 : 255;
         this._container.visible = true;
         this._repositionClamped(x, y, true);
@@ -243,11 +251,17 @@ export class ClipboardOverlayPopup {
         }
 
         if (shouldAnimate) {
+            const enterOffset = this._placedAbove ? ENTER_SLIDE_OFFSET_PX : -ENTER_SLIDE_OFFSET_PX;
+            this._container.translation_y = enterOffset;
             this._container.ease({
                 opacity: 255,
-                duration: FADE_DURATION_MS,
+                translation_y: 0,
+                duration: POPUP_ANIM_MS,
                 mode: Clutter.AnimationMode.EASE_OUT_QUAD,
             });
+        } else {
+            this._container.translation_y = 0;
+            this._container.opacity = 255;
         }
     }
 
@@ -270,9 +284,28 @@ export class ClipboardOverlayPopup {
         this._popModal();
 
         if (this._container) {
+            this._container.reactive = false;
             this._container.remove_all_transitions();
-            this._container.visible = false;
-            this._container.opacity = 255;
+            if (this._animationsEnabled() && this._container.visible) {
+                const exitOffset = this._placedAbove ? EXIT_SLIDE_OFFSET_PX : -EXIT_SLIDE_OFFSET_PX;
+                this._container.ease({
+                    opacity: 0,
+                    translation_y: exitOffset,
+                    duration: POPUP_ANIM_MS,
+                    mode: Clutter.AnimationMode.EASE_IN_QUAD,
+                    onComplete: () => {
+                        if (!this._visible && this._container) {
+                            this._container.visible = false;
+                            this._container.translation_y = 0;
+                            this._container.opacity = 0;
+                        }
+                    },
+                });
+            } else {
+                this._container.visible = false;
+                this._container.translation_y = 0;
+                this._container.opacity = 255;
+            }
         }
 
         if (emitDismissed)
@@ -493,19 +526,29 @@ export class ClipboardOverlayPopup {
         const above = Math.round(caret.y - popupH - gap);
 
         let rawY;
+        let placedAbove = false;
         if (below + popupH <= maBottom) {
             rawY = below;
+            placedAbove = false;
         } else if (above >= minY) {
             rawY = above;
+            placedAbove = true;
         } else {
             const spaceBelow = maBottom - (caret.y + caretH + gap);
             const spaceAbove = (caret.y - gap) - minY;
-            rawY = spaceBelow >= spaceAbove ? below : above;
+            if (spaceBelow >= spaceAbove) {
+                rawY = below;
+                placedAbove = false;
+            } else {
+                rawY = above;
+                placedAbove = true;
+            }
         }
 
         return {
             x: Math.min(Math.max(rawX, minX), maxX),
             y: Math.min(Math.max(rawY, minY), maxY),
+            placedAbove,
         };
     }
 
@@ -632,12 +675,18 @@ export class ClipboardOverlayPopup {
             if (caretCoords) {
                 rawX = caretCoords.x;
                 rawY = caretCoords.y;
+                this._placedAbove = caretCoords.placedAbove;
             } else if (scaleFactor > 1) {
                 const hiDpiCoords = this._computeHiDpiPosition(popupW, popupH, scaleFactor);
                 if (hiDpiCoords) {
                     rawX = hiDpiCoords.x;
                     rawY = hiDpiCoords.y;
                 }
+                const [, ptrY] = global.get_pointer();
+                this._placedAbove = rawY + popupH <= ptrY + 4;
+            } else {
+                const [, ptrY] = global.get_pointer();
+                this._placedAbove = rawY + popupH <= ptrY + 4;
             }
         }
 
