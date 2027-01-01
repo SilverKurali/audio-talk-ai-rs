@@ -37,6 +37,8 @@ pub struct Config {
     #[serde(default)]
     pub voice: VoiceConfig,
     #[serde(default)]
+    pub clipboard: ClipboardConfig,
+    #[serde(default)]
     pub asr_providers: Vec<AsrProviderConfig>,
     #[serde(default)]
     pub debug: DebugConfig,
@@ -168,6 +170,60 @@ impl Default for AppConfig {
             capsule_position: default_capsule_position(),
         }
     }
+}
+
+/// Default maximum number of unpinned clipboard history items retained by KOE-CopyLite.
+pub const DEFAULT_CLIPBOARD_MAX_ITEMS: usize = 50;
+
+/// Minimum allowed value for `[clipboard].max_items`.
+pub const MIN_CLIPBOARD_MAX_ITEMS: usize = 1;
+
+/// Maximum allowed value for `[clipboard].max_items`.
+pub const MAX_CLIPBOARD_MAX_ITEMS: usize = 500;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClipboardConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub auto_paste: bool,
+    #[serde(default = "default_true")]
+    pub takeover_super_v: bool,
+    #[serde(
+        default = "default_clipboard_max_items",
+        deserialize_with = "deserialize_clamped_max_items"
+    )]
+    pub max_items: usize,
+}
+
+impl Default for ClipboardConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_paste: true,
+            takeover_super_v: true,
+            max_items: DEFAULT_CLIPBOARD_MAX_ITEMS,
+        }
+    }
+}
+
+impl ClipboardConfig {
+    pub fn clamped_max_items(&self) -> usize {
+        self.max_items
+            .clamp(MIN_CLIPBOARD_MAX_ITEMS, MAX_CLIPBOARD_MAX_ITEMS)
+    }
+}
+
+fn default_clipboard_max_items() -> usize {
+    DEFAULT_CLIPBOARD_MAX_ITEMS
+}
+
+fn deserialize_clamped_max_items<'de, D>(deserializer: D) -> Result<usize, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = usize::deserialize(deserializer)?;
+    Ok(raw.clamp(MIN_CLIPBOARD_MAX_ITEMS, MAX_CLIPBOARD_MAX_ITEMS))
 }
 
 fn default_true() -> bool {
@@ -660,6 +716,7 @@ pub fn save_config(
     let key = load_or_create_key_at(&kp)?;
 
     let mut cloned = cfg.clone();
+    cloned.clipboard.max_items = cloned.clipboard.clamped_max_items();
     cloned.encrypt_secrets(&key)?;
     let encoded = toml::to_string_pretty(&cloned)?;
     write_file_0600_atomic(&target, encoded.as_bytes())?;
@@ -1189,5 +1246,81 @@ capsule_position = "top-center"
         assert_eq!(doubao.provider_type, "doubao");
         assert!(!doubao.app_key.is_empty());
         assert!(!doubao.access_key.is_empty());
+        assert_eq!(cfg.clipboard, ClipboardConfig::default());
+        assert!(cfg.clipboard.enabled);
+        assert!(cfg.clipboard.auto_paste);
+        assert!(cfg.clipboard.takeover_super_v);
+        assert_eq!(cfg.clipboard.max_items, 50);
+    }
+
+    #[test]
+    fn clipboard_config_defaults_when_section_omitted_and_roundtrips_with_clamping() {
+        let legacy_toml = r#"[app]
+autostart = false
+
+[voice]
+enabled = true
+push_to_talk = "F9"
+"#;
+        let legacy: Config = toml::from_str(legacy_toml).unwrap();
+        assert_eq!(
+            legacy.clipboard,
+            ClipboardConfig {
+                enabled: true,
+                auto_paste: true,
+                takeover_super_v: true,
+                max_items: 50,
+            }
+        );
+
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("key");
+
+        let mut cfg = Config {
+            clipboard: ClipboardConfig {
+                enabled: false,
+                auto_paste: false,
+                takeover_super_v: false,
+                max_items: 120,
+            },
+            ..Default::default()
+        };
+        cfg.set_doubao_auth(
+            "app-1".to_string(),
+            "access-1".to_string(),
+            "api-1".to_string(),
+            String::new(),
+        );
+        save_config(&cfg, Some(&cfg_path), Some(&key_path)).unwrap();
+
+        let raw = load_config_raw(Some(&cfg_path)).unwrap();
+        assert!(has_encrypted_secrets(&raw));
+        assert!(!has_plaintext_secrets(&raw));
+        assert_eq!(raw.clipboard, cfg.clipboard);
+
+        let loaded = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
+        assert_eq!(loaded.clipboard, cfg.clipboard);
+        let doubao = loaded.resolve_doubao_provider().unwrap();
+        assert_eq!(doubao.api_key, "api-1");
+
+        let low_toml = "[clipboard]\nmax_items = 0\n";
+        let low: Config = toml::from_str(low_toml).unwrap();
+        assert_eq!(low.clipboard.max_items, 1);
+
+        let high_toml = "[clipboard]\nmax_items = 9999\n";
+        let high: Config = toml::from_str(high_toml).unwrap();
+        assert_eq!(high.clipboard.max_items, 500);
+
+        let mut unclamped = Config::default();
+        unclamped.clipboard.max_items = 0;
+        save_config(&unclamped, Some(&cfg_path), Some(&key_path)).unwrap();
+        assert_eq!(
+            load_config(Some(&cfg_path), Some(&key_path))
+                .unwrap()
+                .clipboard
+                .max_items,
+            1
+        );
     }
 }

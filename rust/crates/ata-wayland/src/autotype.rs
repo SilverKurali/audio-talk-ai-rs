@@ -1,12 +1,15 @@
 use std::fs::OpenOptions;
+use std::future::Future;
 use std::io::Write;
 use std::mem;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ata_core::OutputDispatcher;
 use async_trait::async_trait;
+use koe_copylite_core::{ClipboardSuppressor, DEFAULT_SUPPRESSION_COOLDOWN};
 use tracing::debug;
 
 use crate::clipboard::{clipboard_read, clipboard_write};
@@ -15,10 +18,18 @@ const UINPUT_DEV: &str = "/dev/uinput";
 const EV_SYN: u16 = 0x00;
 const EV_KEY: u16 = 0x01;
 const SYN_REPORT: u16 = 0x00;
+const KEY_LEFTCTRL: u16 = 29;
 const KEY_LEFTSHIFT: u16 = 42;
+const KEY_V: u16 = 47;
 const KEY_INSERT: u16 = 110;
 const BUS_VIRTUAL: u16 = 0x06;
 const UINPUT_MAX_NAME_SIZE: usize = 80;
+const SHIFT_INSERT_KEY_EVENTS: &[(u16, i32)] = &[
+    (KEY_LEFTSHIFT, 1),
+    (KEY_INSERT, 1),
+    (KEY_INSERT, 0),
+    (KEY_LEFTSHIFT, 0),
+];
 
 #[repr(C)]
 struct InputId {
@@ -50,16 +61,40 @@ const UI_SET_EVBIT: libc::c_ulong = ioc(1, b'U', 100, mem::size_of::<libc::c_int
 const UI_SET_KEYBIT: libc::c_ulong = ioc(1, b'U', 101, mem::size_of::<libc::c_int>());
 
 #[derive(Debug, Default, Clone)]
-pub struct WaylandOutputDispatcher;
+pub struct WaylandOutputDispatcher {
+    clipboard_suppressor: Option<Arc<ClipboardSuppressor>>,
+}
 
-#[async_trait]
-impl OutputDispatcher for WaylandOutputDispatcher {
-    async fn copy_clipboard(&self, text: &str) -> Result<(), String> {
-        clipboard_write(text).await
+impl WaylandOutputDispatcher {
+    pub fn with_clipboard_suppressor(suppressor: Arc<ClipboardSuppressor>) -> Self {
+        Self {
+            clipboard_suppressor: Some(suppressor),
+        }
     }
 
-    async fn paste_autotype(&self, text: &str) -> Result<(), String> {
-        let orig = match clipboard_read().await {
+    async fn paste_autotype_with<RFut, WFut, PFut>(
+        &self,
+        text: &str,
+        read: impl FnOnce() -> RFut,
+        mut write: impl FnMut(String) -> WFut,
+        simulate_paste: impl FnOnce() -> PFut,
+        pre_paste_delay: Duration,
+        restore_delay: Duration,
+    ) -> Result<(), String>
+    where
+        RFut: Future<Output = Result<String, String>>,
+        WFut: Future<Output = Result<(), String>>,
+        PFut: Future<Output = Result<(), String>>,
+    {
+        // Hold suppression across read, dictated write, paste, and delayed restore so
+        // clipboard history never records voice dictation or the restored prior entry.
+        // Dropping the guard starts the 350 ms post-restore cooldown.
+        let _suppress_guard = self
+            .clipboard_suppressor
+            .as_ref()
+            .map(|s| s.begin_suppression(DEFAULT_SUPPRESSION_COOLDOWN));
+
+        let orig = match read().await {
             Ok(val) if !val.is_empty() && val != text => Some(val),
             Ok(_) => None,
             Err(err) => {
@@ -70,13 +105,13 @@ impl OutputDispatcher for WaylandOutputDispatcher {
 
         // Write both CLIPBOARD and PRIMARY on GNOME Wayland so GTK apps, browsers,
         // and terminals reliably paste the recognized text on Shift+Insert.
-        clipboard_write(text).await?;
+        write(text.to_string()).await?;
 
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        tokio::time::sleep(pre_paste_delay).await;
 
-        if let Err(err) = run_uinput_shift_insert().await {
+        if let Err(err) = simulate_paste().await {
             if let Some(prev) = orig
-                && let Err(rerr) = clipboard_write(&prev).await
+                && let Err(rerr) = write(prev).await
             {
                 debug!("failed to restore clipboard after paste failure: {rerr}");
             }
@@ -84,8 +119,8 @@ impl OutputDispatcher for WaylandOutputDispatcher {
         }
 
         if let Some(prev) = orig {
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            if let Err(rerr) = clipboard_write(&prev).await {
+            tokio::time::sleep(restore_delay).await;
+            if let Err(rerr) = write(prev).await {
                 debug!("failed to restore Wayland clipboard: {rerr}");
             }
         }
@@ -95,8 +130,54 @@ impl OutputDispatcher for WaylandOutputDispatcher {
     }
 }
 
+#[async_trait]
+impl OutputDispatcher for WaylandOutputDispatcher {
+    async fn copy_clipboard(&self, text: &str) -> Result<(), String> {
+        clipboard_write(text).await
+    }
+
+    async fn paste_autotype(&self, text: &str) -> Result<(), String> {
+        self.paste_autotype_with(
+            text,
+            clipboard_read,
+            |s| async move { clipboard_write(&s).await },
+            run_uinput_shift_insert,
+            Duration::from_millis(50),
+            Duration::from_millis(300),
+        )
+        .await
+    }
+}
+
+pub fn paste_shortcut_key_events(is_terminal: bool) -> Vec<(u16, i32)> {
+    if is_terminal {
+        vec![
+            (KEY_LEFTCTRL, 1),
+            (KEY_LEFTSHIFT, 1),
+            (KEY_V, 1),
+            (KEY_V, 0),
+            (KEY_LEFTSHIFT, 0),
+            (KEY_LEFTCTRL, 0),
+        ]
+    } else {
+        vec![
+            (KEY_LEFTCTRL, 1),
+            (KEY_V, 1),
+            (KEY_V, 0),
+            (KEY_LEFTCTRL, 0),
+        ]
+    }
+}
+
+pub async fn simulate_paste_shortcut_uinput(is_terminal: bool) -> Result<(), String> {
+    let events = paste_shortcut_key_events(is_terminal);
+    tokio::task::spawn_blocking(move || emit_uinput_key_sequence_blocking(&events))
+        .await
+        .map_err(|e| format!("uinput task join error: {e}"))?
+}
+
 async fn run_uinput_shift_insert() -> Result<(), String> {
-    tokio::task::spawn_blocking(simulate_paste_uinput_blocking)
+    tokio::task::spawn_blocking(|| emit_uinput_key_sequence_blocking(SHIFT_INSERT_KEY_EVENTS))
         .await
         .map_err(|e| format!("uinput task join error: {e}"))?
 }
@@ -140,7 +221,7 @@ fn configure_uinput_capabilities(
     Ok(())
 }
 
-fn simulate_paste_uinput_blocking() -> Result<(), String> {
+fn emit_uinput_key_sequence_blocking(events: &[(u16, i32)]) -> Result<(), String> {
     let mut file = OpenOptions::new()
         .write(true)
         .custom_flags(libc::O_NONBLOCK)
@@ -200,14 +281,10 @@ fn simulate_paste_uinput_blocking() -> Result<(), String> {
     let _guard = DestroyGuard(fd);
 
     std::thread::sleep(Duration::from_millis(80));
-    emit_key_and_syn(&mut file, KEY_LEFTSHIFT, 1)?;
-    std::thread::sleep(Duration::from_millis(15));
-    emit_key_and_syn(&mut file, KEY_INSERT, 1)?;
-    std::thread::sleep(Duration::from_millis(15));
-    emit_key_and_syn(&mut file, KEY_INSERT, 0)?;
-    std::thread::sleep(Duration::from_millis(15));
-    emit_key_and_syn(&mut file, KEY_LEFTSHIFT, 0)?;
-    std::thread::sleep(Duration::from_millis(15));
+    for &(code, value) in events {
+        emit_key_and_syn(&mut file, code, value)?;
+        std::thread::sleep(Duration::from_millis(15));
+    }
 
     Ok(())
 }
@@ -241,5 +318,163 @@ mod tests {
         }
         assert!(calls.contains(&(UI_SET_KEYBIT, libc::c_int::from(KEY_LEFTSHIFT))));
         assert!(calls.contains(&(UI_SET_KEYBIT, libc::c_int::from(KEY_INSERT))));
+    }
+
+    #[test]
+    fn paste_shortcut_key_events_emit_ctrl_v_or_ctrl_shift_v() {
+        assert_eq!(
+            paste_shortcut_key_events(false),
+            vec![(29, 1), (47, 1), (47, 0), (29, 0)]
+        );
+        assert_eq!(
+            paste_shortcut_key_events(true),
+            vec![(29, 1), (42, 1), (47, 1), (47, 0), (42, 0), (29, 0)]
+        );
+    }
+
+    #[tokio::test]
+    async fn paste_autotype_suppresses_write_restore_and_350ms_cooldown() {
+        use std::sync::{Arc, Mutex};
+        use std::time::Instant;
+
+        use koe_copylite_core::{ClipboardSuppressor, DEFAULT_SUPPRESSION_COOLDOWN};
+
+        assert_eq!(DEFAULT_SUPPRESSION_COOLDOWN, Duration::from_millis(350));
+
+        let base = Instant::now();
+        let elapsed = Arc::new(Mutex::new(Duration::ZERO));
+        let elapsed_for_clock = Arc::clone(&elapsed);
+        let clock = Arc::new(move || base + *elapsed_for_clock.lock().unwrap());
+        let suppressor = Arc::new(ClipboardSuppressor::with_clock(clock));
+        let dispatcher = WaylandOutputDispatcher::with_clipboard_suppressor(Arc::clone(&suppressor));
+
+        assert!(!suppressor.is_suppressed());
+
+        let events: Arc<Mutex<Vec<(String, bool, Instant)>>> = Arc::new(Mutex::new(Vec::new()));
+        let read_events = Arc::clone(&events);
+        let read_sup = Arc::clone(&suppressor);
+        let write_events = Arc::clone(&events);
+        let write_sup = Arc::clone(&suppressor);
+        let paste_events = Arc::clone(&events);
+        let paste_sup = Arc::clone(&suppressor);
+
+        dispatcher
+            .paste_autotype_with(
+                "dictated text",
+                || async move {
+                    read_events.lock().unwrap().push((
+                        "read".to_string(),
+                        read_sup.is_suppressed(),
+                        Instant::now(),
+                    ));
+                    Ok("previous clipboard".to_string())
+                },
+                |text| {
+                    let write_events = Arc::clone(&write_events);
+                    let write_sup = Arc::clone(&write_sup);
+                    async move {
+                        write_events.lock().unwrap().push((
+                            format!("write:{text}"),
+                            write_sup.is_suppressed(),
+                            Instant::now(),
+                        ));
+                        Ok(())
+                    }
+                },
+                || async move {
+                    paste_events.lock().unwrap().push((
+                        "paste".to_string(),
+                        paste_sup.is_suppressed(),
+                        Instant::now(),
+                    ));
+                    Ok(())
+                },
+                Duration::from_millis(10),
+                Duration::from_millis(300),
+            )
+            .await
+            .unwrap();
+
+        let recorded = events.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 4);
+        assert_eq!(recorded[0].0, "read");
+        assert!(recorded[0].1, "suppressor must be active before reading");
+        assert_eq!(recorded[1].0, "write:dictated text");
+        assert!(recorded[1].1, "suppressor must be active during dictated write");
+        assert_eq!(recorded[2].0, "paste");
+        assert!(recorded[2].1, "suppressor must be active during paste shortcut");
+        assert_eq!(recorded[3].0, "write:previous clipboard");
+        assert!(recorded[3].1, "suppressor must be active during clipboard restore");
+        assert!(
+            recorded[3].2.duration_since(recorded[2].2) >= Duration::from_millis(290),
+            "restore should wait ~300ms after paste"
+        );
+
+        assert!(
+            suppressor.is_suppressed(),
+            "suppressor must remain active immediately after restore"
+        );
+        *elapsed.lock().unwrap() += Duration::from_millis(349);
+        assert!(
+            suppressor.is_suppressed(),
+            "suppressor must remain active at 349ms after restore"
+        );
+        *elapsed.lock().unwrap() += Duration::from_millis(1);
+        assert!(
+            !suppressor.is_suppressed(),
+            "suppressor must expire at 350ms after restore"
+        );
+    }
+
+    #[tokio::test]
+    async fn paste_autotype_keeps_suppression_across_restore_on_paste_error() {
+        use std::sync::{Arc, Mutex};
+        use std::time::Instant;
+
+        use koe_copylite_core::ClipboardSuppressor;
+
+        let base = Instant::now();
+        let elapsed = Arc::new(Mutex::new(Duration::ZERO));
+        let elapsed_for_clock = Arc::clone(&elapsed);
+        let clock = Arc::new(move || base + *elapsed_for_clock.lock().unwrap());
+        let suppressor = Arc::new(ClipboardSuppressor::with_clock(clock));
+        let dispatcher = WaylandOutputDispatcher::with_clipboard_suppressor(Arc::clone(&suppressor));
+
+        let restored_while_suppressed = Arc::new(Mutex::new(Vec::new()));
+        let write_log = Arc::clone(&restored_while_suppressed);
+        let write_sup = Arc::clone(&suppressor);
+
+        let err = dispatcher
+            .paste_autotype_with(
+                "dictated text",
+                || async { Ok("previous clipboard".to_string()) },
+                |text| {
+                    let write_log = Arc::clone(&write_log);
+                    let write_sup = Arc::clone(&write_sup);
+                    async move {
+                        write_log.lock().unwrap().push((text, write_sup.is_suppressed()));
+                        Ok(())
+                    }
+                },
+                || async { Err("uinput unavailable".to_string()) },
+                Duration::from_millis(0),
+                Duration::from_millis(300),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(err.contains("simulate paste: uinput unavailable"));
+        assert_eq!(
+            *restored_while_suppressed.lock().unwrap(),
+            vec![
+                ("dictated text".to_string(), true),
+                ("previous clipboard".to_string(), true),
+            ]
+        );
+        assert!(suppressor.is_suppressed());
+        *elapsed.lock().unwrap() += Duration::from_millis(349);
+        assert!(suppressor.is_suppressed());
+        *elapsed.lock().unwrap() += Duration::from_millis(1);
+        assert!(!suppressor.is_suppressed());
     }
 }

@@ -5,7 +5,7 @@ pub mod env;
 pub mod hotkey;
 pub mod recorder;
 
-pub use autotype::WaylandOutputDispatcher;
+pub use autotype::{WaylandOutputDispatcher, simulate_paste_shortcut_uinput};
 pub use clipboard::{clipboard_read, clipboard_write};
 pub use doctor::{
     Check, DoctorReport, Severity, check_asr_config, check_fedora_os_release,

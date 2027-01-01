@@ -16,11 +16,11 @@ use thiserror::Error;
 use tokio::sync::broadcast;
 
 pub use config::{
-    AppConfig, AsrProviderConfig, Config, ConfigError, DEFAULT_DOUBAO_RESOURCE_ID,
-    DEFAULT_RECENT_CONTEXT_TURNS, DEFAULT_VIBE_CODING_CONTEXT, DebugConfig,
-    MAX_RECENT_CONTEXT_TURNS, VoiceConfig, default_config_path, find_config,
-    has_encrypted_secrets, has_plaintext_secrets, load_config, load_config_raw,
-    migrate_plaintext_secrets, save_config,
+    AppConfig, AsrProviderConfig, ClipboardConfig, Config, ConfigError,
+    DEFAULT_CLIPBOARD_MAX_ITEMS, DEFAULT_DOUBAO_RESOURCE_ID, DEFAULT_RECENT_CONTEXT_TURNS,
+    DEFAULT_VIBE_CODING_CONTEXT, DebugConfig, MAX_CLIPBOARD_MAX_ITEMS, MAX_RECENT_CONTEXT_TURNS,
+    MIN_CLIPBOARD_MAX_ITEMS, VoiceConfig, default_config_path, find_config, has_encrypted_secrets,
+    has_plaintext_secrets, load_config, load_config_raw, migrate_plaintext_secrets, save_config,
 };
 pub use crypto::{
     CryptoError, ENC_PREFIX, decrypt_string, encrypt_string, key_file_path, load_or_create_key_at,

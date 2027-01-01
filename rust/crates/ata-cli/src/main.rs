@@ -288,7 +288,7 @@ fn initialize_primary_backend(
     );
     let asr_registry = Arc::new(BuiltinAsrRegistry::new());
     let recorder_factory = Arc::new(WaylandRecorderFactory);
-    let output_dispatcher = Arc::new(WaylandOutputDispatcher);
+    let output_dispatcher = Arc::new(WaylandOutputDispatcher::default());
     let shutdown = CancellationToken::new();
 
     // Run doctor once with the exact resolved config path; reused as supervisor initial report.
