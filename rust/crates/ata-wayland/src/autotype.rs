@@ -355,8 +355,10 @@ mod tests {
         let read_sup = Arc::clone(&suppressor);
         let write_events = Arc::clone(&events);
         let write_sup = Arc::clone(&suppressor);
+        let write_elapsed = Arc::clone(&elapsed);
         let paste_events = Arc::clone(&events);
         let paste_sup = Arc::clone(&suppressor);
+        let paste_elapsed = Arc::clone(&elapsed);
 
         dispatcher
             .paste_autotype_with(
@@ -372,7 +374,14 @@ mod tests {
                 |text| {
                     let write_events = Arc::clone(&write_events);
                     let write_sup = Arc::clone(&write_sup);
+                    let write_elapsed = Arc::clone(&write_elapsed);
                     async move {
+                        let delta = if text == "dictated text" {
+                            Duration::from_millis(100)
+                        } else {
+                            Duration::from_millis(50)
+                        };
+                        *write_elapsed.lock().unwrap() += delta;
                         write_events.lock().unwrap().push((
                             format!("write:{text}"),
                             write_sup.is_suppressed(),
@@ -382,6 +391,7 @@ mod tests {
                     }
                 },
                 || async move {
+                    *paste_elapsed.lock().unwrap() += Duration::from_millis(300);
                     paste_events.lock().unwrap().push((
                         "paste".to_string(),
                         paste_sup.is_suppressed(),
@@ -400,29 +410,41 @@ mod tests {
         assert_eq!(recorded[0].0, "read");
         assert!(recorded[0].1, "suppressor must be active before reading");
         assert_eq!(recorded[1].0, "write:dictated text");
-        assert!(recorded[1].1, "suppressor must be active during dictated write");
+        assert!(
+            recorded[1].1,
+            "suppressor must be active during dictated write at 100ms"
+        );
         assert_eq!(recorded[2].0, "paste");
-        assert!(recorded[2].1, "suppressor must be active during paste shortcut");
+        assert!(
+            recorded[2].1,
+            "suppressor must remain active during paste at 400ms (>350ms)"
+        );
         assert_eq!(recorded[3].0, "write:previous clipboard");
-        assert!(recorded[3].1, "suppressor must be active during clipboard restore");
+        assert!(
+            recorded[3].1,
+            "suppressor must remain active during clipboard restore at 450ms"
+        );
         assert!(
             recorded[3].2.duration_since(recorded[2].2) >= Duration::from_millis(290),
             "restore should wait ~300ms after paste"
         );
 
+        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(450));
         assert!(
             suppressor.is_suppressed(),
-            "suppressor must remain active immediately after restore"
+            "suppressor must remain active immediately after restore (450ms)"
         );
         *elapsed.lock().unwrap() += Duration::from_millis(349);
+        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(799));
         assert!(
             suppressor.is_suppressed(),
-            "suppressor must remain active at 349ms after restore"
+            "suppressor must remain active at 349ms after restore (799ms)"
         );
         *elapsed.lock().unwrap() += Duration::from_millis(1);
+        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(800));
         assert!(
             !suppressor.is_suppressed(),
-            "suppressor must expire at 350ms after restore"
+            "suppressor must expire at 350ms after restore (800ms)"
         );
     }
 
@@ -443,6 +465,11 @@ mod tests {
         let restored_while_suppressed = Arc::new(Mutex::new(Vec::new()));
         let write_log = Arc::clone(&restored_while_suppressed);
         let write_sup = Arc::clone(&suppressor);
+        let write_elapsed = Arc::clone(&elapsed);
+        let paste_elapsed = Arc::clone(&elapsed);
+        let paste_sup = Arc::clone(&suppressor);
+        let paste_suppressed = Arc::new(Mutex::new(false));
+        let paste_suppressed_ref = Arc::clone(&paste_suppressed);
 
         let err = dispatcher
             .paste_autotype_with(
@@ -451,12 +478,23 @@ mod tests {
                 |text| {
                     let write_log = Arc::clone(&write_log);
                     let write_sup = Arc::clone(&write_sup);
+                    let write_elapsed = Arc::clone(&write_elapsed);
                     async move {
+                        let delta = if text == "dictated text" {
+                            Duration::from_millis(200)
+                        } else {
+                            Duration::from_millis(50)
+                        };
+                        *write_elapsed.lock().unwrap() += delta;
                         write_log.lock().unwrap().push((text, write_sup.is_suppressed()));
                         Ok(())
                     }
                 },
-                || async { Err("uinput unavailable".to_string()) },
+                || async move {
+                    *paste_elapsed.lock().unwrap() += Duration::from_millis(200);
+                    *paste_suppressed_ref.lock().unwrap() = paste_sup.is_suppressed();
+                    Err("uinput unavailable".to_string())
+                },
                 Duration::from_millis(0),
                 Duration::from_millis(300),
             )
@@ -464,6 +502,10 @@ mod tests {
             .unwrap_err();
 
         assert!(err.contains("simulate paste: uinput unavailable"));
+        assert!(
+            *paste_suppressed.lock().unwrap(),
+            "suppressor must remain active during failing paste at 400ms (>350ms)"
+        );
         assert_eq!(
             *restored_while_suppressed.lock().unwrap(),
             vec![
@@ -471,10 +513,13 @@ mod tests {
                 ("previous clipboard".to_string(), true),
             ]
         );
+        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(450));
         assert!(suppressor.is_suppressed());
         *elapsed.lock().unwrap() += Duration::from_millis(349);
+        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(799));
         assert!(suppressor.is_suppressed());
         *elapsed.lock().unwrap() += Duration::from_millis(1);
+        assert_eq!(*elapsed.lock().unwrap(), Duration::from_millis(800));
         assert!(!suppressor.is_suppressed());
     }
 }
