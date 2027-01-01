@@ -317,8 +317,18 @@ export async function handleRequest(request, env, ctx, deps = {}) {
 
     const downloadMatch = pathname.match(/^\/download\/([^/]+)\/([^/]+)$/);
     if (downloadMatch) {
-        const tag = decodeURIComponent(downloadMatch[1]);
-        const asset = decodeURIComponent(downloadMatch[2]);
+        let tag;
+        let asset;
+        try {
+            tag = decodeURIComponent(downloadMatch[1]);
+            asset = decodeURIComponent(downloadMatch[2]);
+        } catch {
+            return jsonResponse(
+                { error: 'malformed percent-encoding in release path' },
+                400,
+                { 'cache-control': 'no-store' }
+            );
+        }
         try {
             return await handleDownload(request, env, tag, asset, fetchImpl);
         } catch (err) {

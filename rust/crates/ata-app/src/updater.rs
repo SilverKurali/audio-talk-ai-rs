@@ -25,6 +25,8 @@ pub const RELEASE_VERIFYING_KEYS_HEX: &[&str] = &[
 ];
 
 const SILENT_CHECK_COOLDOWN_SECS: i64 = 24 * 60 * 60;
+const STREAM_READ_TIMEOUT_SECS: u64 = 30;
+pub const MAX_RPM_DOWNLOAD_BYTES: u64 = 256 * 1024 * 1024;
 const USER_AGENT: &str = concat!("Koe/", env!("CARGO_PKG_VERSION"), " (+https://github.com/SilverKurali/koe)");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -247,6 +249,77 @@ pub fn host_os_pretty_name() -> String {
     "Fedora Linux".to_string()
 }
 
+pub fn is_valid_release_tag(tag: &str) -> bool {
+    let Some(rest) = tag.strip_prefix('v') else {
+        return false;
+    };
+    if tag.contains("..")
+        || !tag
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+    {
+        return false;
+    }
+    parse_semver(rest).is_some()
+}
+
+pub fn is_valid_rpm_asset_name(name: &str) -> bool {
+    if !name.starts_with("koe-") || !name.ends_with(".rpm") || name.contains("..") {
+        return false;
+    }
+    name.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
+pub fn validate_release_manifest_binding(
+    current_ver: &str,
+    version: &str,
+    tag: &str,
+    asset_name: &str,
+) -> Result<(), String> {
+    if !is_valid_release_tag(tag) {
+        return Err(format!("非法发布标签：{tag}"));
+    }
+    let clean_ver = version.trim().trim_start_matches('v');
+    if tag != format!("v{clean_ver}") {
+        return Err(format!("发布版本号 ({version}) 与标签 ({tag}) 不一致"));
+    }
+    if !is_newer_version(current_ver, clean_ver) {
+        return Err(format!("远端版本 v{clean_ver} 不高于当前版本 v{current_ver}"));
+    }
+    if !is_valid_rpm_asset_name(asset_name) {
+        return Err(format!("非法 RPM 文件名：{asset_name}"));
+    }
+    let expected_prefix = format!("koe-{clean_ver}-");
+    if !asset_name.starts_with(&expected_prefix) {
+        return Err(format!(
+            "安装包文件名 ({asset_name}) 与声明版本 (v{clean_ver}) 不匹配，已拒绝防回放"
+        ));
+    }
+    Ok(())
+}
+
+pub fn validate_download_byte_count(
+    downloaded: u64,
+    declared_total: Option<u64>,
+) -> Result<(), String> {
+    if let Some(total) = declared_total
+        && total > MAX_RPM_DOWNLOAD_BYTES
+    {
+        return Err(format!(
+            "安装包声明体积超出安全上限（{} MiB）",
+            MAX_RPM_DOWNLOAD_BYTES / (1024 * 1024)
+        ));
+    }
+    if downloaded > MAX_RPM_DOWNLOAD_BYTES {
+        return Err(format!(
+            "下载体积超出安全上限（{} MiB），已中止下载",
+            MAX_RPM_DOWNLOAD_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(())
+}
+
 pub fn select_matching_rpm_asset<'a>(
     assets: &'a [ReleaseAssetInfo],
     fedora_tag: &str,
@@ -255,7 +328,7 @@ pub fn select_matching_rpm_asset<'a>(
     let suffix = format!(".{fedora_tag}.{arch}.rpm");
     assets
         .iter()
-        .find(|a| a.name.starts_with("koe-") && a.name.ends_with(&suffix))
+        .find(|a| is_valid_rpm_asset_name(&a.name) && a.name.ends_with(&suffix))
 }
 
 /// Verifies `sums_bytes` against `sig_bytes` (raw 64-byte Ed25519 or Base64-encoded 64 bytes)
@@ -409,6 +482,7 @@ fn build_streaming_client(connect_secs: u64) -> Result<reqwest::Client, String> 
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
         .connect_timeout(Duration::from_secs(connect_secs))
+        .read_timeout(Duration::from_secs(STREAM_READ_TIMEOUT_SECS))
         .build()
         .map_err(|e| format!("初始化下载客户端失败：{e}"))
 }
@@ -436,9 +510,21 @@ async fn fetch_manifest_from_endpoint(
             let (Some(version), Some(tag)) = (data.version, data.tag) else {
                 return Ok(None);
             };
+            let clean_ver = version.trim().trim_start_matches('v').to_string();
+            let clean_tag = tag.trim().to_string();
+            if !is_valid_release_tag(&clean_tag) || clean_tag != format!("v{clean_ver}") {
+                return Err(format!(
+                    "{} 返回了非法或不匹配的版本/标签（{version} / {tag}）",
+                    ep.label
+                ));
+            }
+            let expected_prefix = format!("koe-{clean_ver}-");
             let assets = data
                 .assets
                 .into_iter()
+                .filter(|a| {
+                    is_valid_rpm_asset_name(&a.name) && a.name.starts_with(&expected_prefix)
+                })
                 .map(|a| ReleaseAssetInfo {
                     name: a.name,
                     size: a.size,
@@ -446,8 +532,8 @@ async fn fetch_manifest_from_endpoint(
                 })
                 .collect();
             Ok(Some(ReleaseManifest {
-                version,
-                tag,
+                version: clean_ver,
+                tag: clean_tag,
                 published_at: data.published_at,
                 notes: data.notes,
                 html_url: data.html_url,
@@ -475,10 +561,16 @@ async fn fetch_manifest_from_endpoint(
                 .map_err(|e| format!("{} 返回 JSON 无效：{e}", ep.label))?;
             let tag = data.tag_name.trim().to_string();
             let version = tag.strip_prefix('v').unwrap_or(&tag).to_string();
+            if !is_valid_release_tag(&tag) || tag != format!("v{version}") {
+                return Err(format!("{} 返回了非法发布标签（{tag}）", ep.label));
+            }
+            let expected_prefix = format!("koe-{version}-");
             let assets = data
                 .assets
                 .into_iter()
-                .filter(|a| a.name.starts_with("koe-") && a.name.ends_with(".rpm"))
+                .filter(|a| {
+                    is_valid_rpm_asset_name(&a.name) && a.name.starts_with(&expected_prefix)
+                })
                 .map(|a| ReleaseAssetInfo {
                     name: a.name,
                     size: a.size,
@@ -586,6 +678,13 @@ pub async fn download_and_verify_update<F>(
 where
     F: Fn(DownloadProgress) + Send + Sync + 'static,
 {
+    validate_release_manifest_binding(
+        CURRENT_VERSION,
+        &manifest.version,
+        &manifest.tag,
+        &asset.name,
+    )?;
+
     let cache_dir = updates_cache_dir();
     fs::create_dir_all(&cache_dir).map_err(|e| format!("创建更新缓存目录失败：{e}"))?;
     let final_path = cache_dir.join(&asset.name);
@@ -697,6 +796,7 @@ where
     let total_bytes = rpm_resp
         .content_length()
         .or((asset.size > 0).then_some(asset.size));
+    validate_download_byte_count(0, total_bytes)?;
     let mut file =
         fs::File::create(part_path).map_err(|e| format!("创建临时下载文件失败：{e}"))?;
     let mut hasher = Sha256::new();
@@ -716,10 +816,11 @@ where
         next = stream.next() => next,
     } {
         let chunk = chunk_res.map_err(|e| format!("下载数据流中断：{e}"))?;
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        validate_download_byte_count(downloaded, total_bytes)?;
         file.write_all(&chunk)
             .map_err(|e| format!("写入临时文件失败：{e}"))?;
         hasher.update(&chunk);
-        downloaded = downloaded.saturating_add(chunk.len() as u64);
         on_progress(DownloadProgress {
             downloaded_bytes: downloaded,
             total_bytes,
@@ -861,5 +962,73 @@ mod tests {
         assert_eq!(ordered_endpoint_indices(0), vec![0, 1, 2]);
         assert_eq!(ordered_endpoint_indices(1), vec![1, 0, 2]);
         assert_eq!(ordered_endpoint_indices(2), vec![2, 0, 1]);
+    }
+
+    #[test]
+    fn release_tag_and_rpm_asset_validators_block_path_traversal_and_url_injection() {
+        assert!(is_valid_release_tag("v0.4.1"));
+        assert!(is_valid_release_tag("v1.2.3-rc.1"));
+        assert!(!is_valid_release_tag("v0.4.1/../../evil"));
+        assert!(!is_valid_release_tag("v0.4.1?foo=bar"));
+        assert!(!is_valid_release_tag("v0.4.1#frag"));
+        assert!(!is_valid_release_tag("0.4.1"));
+
+        assert!(is_valid_rpm_asset_name("koe-0.4.1-1.fc45.x86_64.rpm"));
+        assert!(!is_valid_rpm_asset_name("koe-x/../../victim.fc45.x86_64.rpm"));
+        assert!(!is_valid_rpm_asset_name("koe-..\\evil.fc45.x86_64.rpm"));
+        assert!(!is_valid_rpm_asset_name("koe-0.4.1..fc45.x86_64.rpm"));
+        assert!(!is_valid_rpm_asset_name("koe-0.4.1-1.fc45.x86_64.rpm?x=1"));
+        assert!(!is_valid_rpm_asset_name("other-0.4.1-1.fc45.x86_64.rpm"));
+    }
+
+    #[test]
+    fn version_binding_rejects_spoofed_version_replay_against_older_signed_release() {
+        assert!(
+            validate_release_manifest_binding(
+                "0.4.0",
+                "0.4.1",
+                "v0.4.1",
+                "koe-0.4.1-1.fc45.x86_64.rpm"
+            )
+            .is_ok()
+        );
+        // Spoofed version 9.9.9 pointing to older signed tag v0.3.9 must fail.
+        assert!(
+            validate_release_manifest_binding(
+                "0.4.0",
+                "9.9.9",
+                "v0.3.9",
+                "koe-0.3.9-1.fc45.x86_64.rpm"
+            )
+            .is_err()
+        );
+        // Matching tag v0.4.1 but older RPM filename inside manifest must fail.
+        assert!(
+            validate_release_manifest_binding(
+                "0.4.0",
+                "0.4.1",
+                "v0.4.1",
+                "koe-0.3.9-1.fc45.x86_64.rpm"
+            )
+            .is_err()
+        );
+        // Non-newer version must fail.
+        assert!(
+            validate_release_manifest_binding(
+                "0.4.0",
+                "0.4.0",
+                "v0.4.0",
+                "koe-0.4.0-1.fc45.x86_64.rpm"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn streaming_download_cap_rejects_oversized_payload() {
+        assert!(validate_download_byte_count(5 * 1024 * 1024, Some(5 * 1024 * 1024)).is_ok());
+        assert!(validate_download_byte_count(MAX_RPM_DOWNLOAD_BYTES, None).is_ok());
+        assert!(validate_download_byte_count(MAX_RPM_DOWNLOAD_BYTES + 1, None).is_err());
+        assert!(validate_download_byte_count(0, Some(MAX_RPM_DOWNLOAD_BYTES + 1)).is_err());
     }
 }

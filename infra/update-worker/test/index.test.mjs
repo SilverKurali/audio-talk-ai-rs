@@ -173,3 +173,13 @@ test('redirect and sha256sums parsers handle edge cases safely', () => {
     assert.equal(parseTagFromRedirectLocation('https://github.com/SilverKurali/koe/releases'), null);
     assert.deepEqual(parseAssetsFromSha256Sums('not-a-hash  koe-0.4.0.rpm', 'v0.4.0'), []);
 });
+
+test('GET /download returns 400 on malformed percent-encoding instead of crashing with URIError', async () => {
+    const resp = await handleRequest(
+        new Request('https://koe-update.silverkurali.workers.dev/download/%E0%A4%A/koe-0.4.1-1.fc45.x86_64.rpm'),
+        {},
+        mockCtx,
+        { cache: null }
+    );
+    assert.equal(resp.status, 400);
+});
