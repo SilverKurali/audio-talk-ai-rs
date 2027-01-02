@@ -54,7 +54,7 @@ If the transcript shows “切换到微蓝”, keep recording and say “Wayland
 2. Correct the same term in a separate recording. After two successful deliveries, “调用星河” becomes “调用 StarBridge” in that project. A different project or a different verb such as “打开星河” keeps your wording.
 3. Open **识别与词库 → 项目词库** to search, edit or forget individual entries. If the recognizer mishears both attempts, choose **补一个词** and enter what it heard and the spelling you want. Manual entries work immediately and with any verb.
 
-You can still repeat any of 19 built-in terms, including Wayland, Python and Docker. For new terms, use “不对，是” to mark the correction. Koe can also recognize distinct code names in phrases like “调用星河，parseJSON”. Automatic learning is limited to short Chinese readings and Latin-script identifiers.
+You can still repeat any of 19 built-in terms, including Wayland, Python and Docker. For new terms, use “不对，是” to mark the correction. Koe can also recognize distinct code names in phrases like “调用星河，parseJSON”. Automatic learning is limited to short Chinese readings and Latin-script identifiers. Manual replacement rules take precedence. Say “原样输入” to bypass correction for this recording.
 
 When recording starts, the GNOME extension can extract a short project name and a code filename stem from the title of a supported editor. Koe uses these for local vocabulary selection and capitalization. It never scans project files. Unrecognized windows use the general vocabulary. If projects share a name, set a distinct **固定项目名** and save. Clear it to resume automatic detection. Turn off **按项目区分词库** to use the general vocabulary everywhere and retain saved project terms.
 
@@ -62,8 +62,8 @@ When recording starts, the GNOME extension can extract a short project name and 
 
 Say “提交一个 Bug” on its own or open **语音输入 → 语音填表**. Describe what happened, the steps to reproduce it and what you expected. Use your usual recording key once per answer. By default, press F9 to start and again to stop. You can also type and press Ctrl+Enter. Koe opens the microphone only on request and never submits a ticket.
 
-- Say “上一项”, “跳过” or “取消填表” on its own to go back, skip or cancel. Say “原样输入，上一项” to enter the command literally. Click an answer in the preview to revise it.
-- Changing windows or leaving the page pauses the form and discards any answer still being recorded. Return to the page to resume. Answers stay out of the active text field and transcript history. Unsaved drafts disappear on exit.
+- Say “上一项”, “跳过” or “取消填表” on its own to go back, skip or cancel. Say “原样输入，上一项” to enter the command literally. Click any answer in the preview to revise it. Skipping keeps the current answer. To clear it, delete the text before advancing. Koe preserves indentation and line breaks.
+- Changing windows or leaving the page stops recording and cancels pending recognition for that answer. Return to the page to resume. Answers stay out of the active text field and transcript history. Unsaved drafts disappear on exit.
 - Choose **复制报告** to copy the Markdown to the system clipboard or **放进背包** to save a local `问题报告.md` snapshot.
 
 ## Collect files in the backpack
@@ -71,7 +71,8 @@ Say “提交一个 Bug” on its own or open **语音输入 → 语音填表**.
 Say “保存时报错，猫猫，打个包” to add “保存时报错” as a note. Say “猫猫，打个包” by itself or open **语音输入 → 猫猫背包** to inspect the list. Only the **剪贴板** button imports the current clipboard contents. To quote the command, say “原样输入，猫猫，打个包”.
 
 - Drop in text or regular local files, pick files, write a note or paste a screenshot, text or copied files. Each item is a snapshot. Later edits to the original leave it unchanged. The limits are 32 items, 64 MiB total and 2 MiB per text item. Koe rejects directories, symbolic links and clipboard data marked private.
-- Click an item to review the snapshot. Clearing the backpack removes only the stored copies. Choose **导出 ZIP** and a new filename. Duplicate attachment names get a number. Drag the exported archive into an app that accepts files or click to reveal it. Check for private data before sharing. The ZIP is unencrypted.
+- Choose **写说明** and press Ctrl+Enter to add a note. If it fails to save, you can edit the draft and try again. Click an item to review the snapshot. Clearing the backpack removes only the stored copies.
+- Choose **导出 ZIP** and a new filename. Duplicate attachment names get a number. Drag the exported archive into an app that accepts files or click to reveal it. Check for private data before sharing. The ZIP is unencrypted.
 - These features need no extra model or key. Your configured recognizer still processes the audio. Project hints, personal vocabulary and backpack files stay local. Project dictation, results corrected with personal terms and form answers are excluded from subsequent recognition context.
 
 ## Voice rewind and temporary notes
