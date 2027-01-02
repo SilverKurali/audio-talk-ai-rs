@@ -29,6 +29,7 @@ flate2 = "1"
 futures-util = "0.3"
 gtk4 = { version = "0.9", features = ["v4_12"] }
 hex = "0.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
 koe-copylite-core = { git = "https://github.com/SilverKurali/KOE-CopyLite.git", rev = "b802f4d9d1e0d0c1ec09e9ce5d708929e4f69f59" }
 koe-copylite-ui = { git = "https://github.com/SilverKurali/KOE-CopyLite.git", rev = "b802f4d9d1e0d0c1ec09e9ce5d708929e4f69f59" }
 ksni = "0.3"

@@ -335,15 +335,21 @@ mod action_art_tests {
             let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../../packaging/gnome-extension/koe@silverkurali.org/companions")
                 .join(format!("{actor}-actions.png"));
-            let image = gdk_pixbuf::Pixbuf::from_file_at_scale(path, 836, 836, true).unwrap();
+            // Fedora's GdkPixbuf loader needs a nested sandbox. Validate the
+            // actual artwork in headless builders without relaxing isolation.
+            let original = image::open(path).unwrap();
+            assert_eq!((original.width(), original.height()), (1254, 1254));
+            let sheet = original.resize_exact(836, 836, image::imageops::FilterType::Nearest);
             for pose in GuidePose::ALL {
                 let (x, y, w, h) = pose.bounds(actor).unwrap();
                 assert!(x >= 0 && y >= 0 && w > 230 && h > 230);
-                assert!(x + w <= image.width() && y + h <= image.height());
-                let frame = image.new_subpixbuf(x, y, w, h);
-                let rgba = frame.read_pixel_bytes();
-                assert!(rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 240));
-                assert!(seen.insert((x, y)));
+                assert!(x + w <= 836 && y + h <= 836);
+                let frame = sheet
+                    .crop_imm(x as u32, y as u32, w as u32, h as u32)
+                    .into_rgba8();
+                let opaque = frame.pixels().filter(|pixel| pixel[3] > 240).count();
+                assert!(opaque > (w * h / 10) as usize);
+                assert!(seen.insert(frame.into_raw()));
             }
         }
         assert!(GuidePose::Listen.bounds("cat").is_none());

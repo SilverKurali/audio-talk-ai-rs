@@ -198,6 +198,7 @@ dependencies = [
  "futures-util",
  "gtk4",
  "hex",
+ "image",
  "koe-copylite-core",
  "koe-copylite-ui",
  "ksni",
