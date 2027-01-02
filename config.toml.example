@@ -22,6 +22,7 @@ gain = 0                             # 软件增益（0..=10）
 stop_delay_ms = 0                    # 松开/停止后的延迟收尾毫秒数（0..=5000，推荐 200–350 避免截断尾字）
 enable_ddc = true                    # 豆包 2.0 云端语义顺滑（自动过滤口水词与口吃重复）
 tidy_text = true                     # 本地零延迟句子整洁（句首口水词清理、中英标点空格修正、热词大小写规范）
+resay = true                         # 同次录音重说技术词时纠错，仅在本次运行中记住相同用法
 recent_context_turns = 5             # 豆包 2.0 dialog_ctx 自动附带最近转写轮数（0..=10，0=关闭）
 context_prompt = "当前场景为软件开发与 Vibe Coding（与 AI 编程助手对话、编写与调试代码），高频涉及中英文混说、编程语言、框架、命令行工具、Linux / Fedora / GNOME / Wayland 与 Git/Docker 技术术语。"
 hotwords = ["Koe", "Fedora", "Wayland", "Libadwaita", "PipeWire", "Vibe Coding", "GitHub Actions"]

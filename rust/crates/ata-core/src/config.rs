@@ -82,6 +82,8 @@ pub struct VoiceConfig {
     pub enable_ddc: bool,
     #[serde(default = "default_true")]
     pub tidy_text: bool,
+    #[serde(default = "default_true")]
+    pub resay: bool,
     #[serde(default = "default_context_prompt")]
     pub context_prompt: String,
     #[serde(default = "default_recent_context_turns")]
@@ -109,6 +111,7 @@ impl Default for VoiceConfig {
             hotwords: Vec::new(),
             enable_ddc: true,
             tidy_text: true,
+            resay: true,
             context_prompt: default_context_prompt(),
             recent_context_turns: DEFAULT_RECENT_CONTEXT_TURNS,
             backup_provider: String::new(),

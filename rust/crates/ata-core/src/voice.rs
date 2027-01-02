@@ -1133,22 +1133,18 @@ impl VoiceCoordinator {
                 }
 
                 let is_canceled = ledger.lock().unwrap().is_canceled(session.session_id);
-                let text = if is_canceled {
-                    Draft::default()
+                let (text, evidence) = if is_canceled {
+                    Default::default()
                 } else {
                     let raw_text = client.last_text();
-                    let draft =
-                        format_transcription(&raw_text, tidy_text, &hotwords, &replacements);
-                    // Some engines keep the last partial even on a failed wait_final.
-                    // Preserve ordinary dictation recovery, but never act on a partial command.
-                    if !received_final
-                        && (draft.requires_shell()
-                            || crate::rewind::correct_times(&raw_text).1.is_some())
-                    {
-                        Draft::default()
-                    } else {
-                        draft
-                    }
+                    prepare_transcription(
+                        &state,
+                        &raw_text,
+                        received_final,
+                        tidy_text,
+                        &hotwords,
+                        &replacements,
+                    )
                 };
 
                 debug!(
@@ -1173,6 +1169,7 @@ impl VoiceCoordinator {
                             session.auto_submit,
                             session.stopped_us,
                             text,
+                            evidence,
                         );
                     } else if let Some(backup_cfg) = backup_cfg
                         && let Some(primary_reason) = primary_failure
@@ -1420,6 +1417,31 @@ fn now_us() -> u64 {
         .as_micros() as u64
 }
 
+fn prepare_transcription(
+    state: &AppState,
+    raw: &str,
+    received_final: bool,
+    tidy: bool,
+    words: &[String],
+    rules: &[TextReplacement],
+) -> (Draft, crate::resay::Evidence) {
+    // On a failed wait_final some engines retain a provisional hypothesis.
+    // Keep the existing recovery path, without acting on commands or learning.
+    if !received_final {
+        let draft = format_transcription(raw, tidy, words, rules);
+        if draft.requires_shell()
+            || crate::rewind::correct_times(raw).1.is_some()
+            || state.resay(raw).term.is_some()
+        {
+            return Default::default();
+        }
+        return (draft, Default::default());
+    }
+    let corrected = state.resay(raw);
+    let draft = format_transcription(&corrected.text, tidy, words, rules);
+    (draft, corrected.evidence)
+}
+
 fn format_transcription(
     raw_text: &str,
     tidy_text: bool,
@@ -1452,6 +1474,7 @@ fn deliver_transcription(
     auto_submit: bool,
     stopped_us: Option<u64>,
     draft: Draft,
+    evidence: crate::resay::Evidence,
 ) {
     if !draft.is_empty() && ledger.lock().unwrap().claim_output(session_id) {
         if draft.requires_shell() {
@@ -1510,6 +1533,7 @@ fn deliver_transcription(
             if auto_submit {
                 match out.paste_autotype(&text).await {
                     Ok(()) => {
+                        st.accept_resay(evidence);
                         st.push_log("📋 已复制到剪贴板".to_string());
                         st.push_log("✅ 已上屏".to_string());
                     }
@@ -1519,7 +1543,10 @@ fn deliver_transcription(
                 }
             } else {
                 match out.copy_clipboard(&text).await {
-                    Ok(()) => st.push_log("📋 已复制到剪贴板".to_string()),
+                    Ok(()) => {
+                        st.accept_resay(evidence);
+                        st.push_log("📋 已复制到剪贴板".to_string());
+                    }
                     Err(err) => st.push_log(format!("❌ 复制到剪贴板失败: {err}")),
                 }
             }
@@ -1693,7 +1720,14 @@ async fn run_backup_failover(
     }
 
     let raw_text = backup_client.last_text();
-    let text = format_transcription(&raw_text, ctx.tidy_text, &ctx.hotwords, &ctx.replacements);
+    let (text, evidence) = prepare_transcription(
+        &ctx.state,
+        &raw_text,
+        true,
+        ctx.tidy_text,
+        &ctx.hotwords,
+        &ctx.replacements,
+    );
     close_backup(backup_client).await;
 
     if text.is_empty() {
@@ -1710,6 +1744,7 @@ async fn run_backup_failover(
         ctx.auto_submit,
         ctx.stopped_us,
         text,
+        evidence,
     );
     Ok(())
 }
@@ -2016,6 +2051,7 @@ mod tests {
     #[derive(Default)]
     struct MockOutputDispatcher {
         accept_preview: bool,
+        fail_output: bool,
         preview_calls: AtomicUsize,
         pasted: Mutex<Vec<String>>,
         copied: Mutex<Vec<String>>,
@@ -2033,11 +2069,17 @@ mod tests {
         }
 
         async fn copy_clipboard(&self, text: &str) -> Result<(), String> {
+            if self.fail_output {
+                return Err("clipboard unavailable".into());
+            }
             self.copied.lock().unwrap().push(text.to_string());
             Ok(())
         }
 
         async fn paste_autotype(&self, text: &str) -> Result<(), String> {
+            if self.fail_output {
+                return Err("no paste target".into());
+            }
             self.pasted.lock().unwrap().push(text.to_string());
             Ok(())
         }
@@ -2076,6 +2118,207 @@ mod tests {
                 .unwrap()
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn resay_recognizes_only_a_matching_immediate_retake() {
+        let dir = tempdir().unwrap();
+        let state = AppState::new(Config::default(), dir.path().join("stats.json"));
+        for (raw, expected) in [
+            (
+                "切换到微蓝，Wayland，打开设置。",
+                "切换到 Wayland，打开设置。",
+            ),
+            ("请切换到微蓝，不对，是 way land。", "请切换到 Wayland。"),
+            (
+                "请切换到微蓝，切换到 WAYLAND 会话。",
+                "请切换到 Wayland 会话。",
+            ),
+            (
+                "使用派森，Python，再安装道客，Docker。",
+                "使用 Python，再安装 Docker。",
+            ),
+            ("用微蓝 Wayland测试", "用 Wayland 测试"),
+            ("切换到微蓝Wayland会话", "切换到 Wayland 会话"),
+            ("安装道客安装Docker。", "安装 Docker。"),
+            ("微蓝，不对，是 Wayland。", "Wayland。"),
+            ("微蓝，Wayland。", "Wayland。"),
+            ("使用派森，P Y T H O N。", "使用 Python。"),
+            ("打开吉特哈布，GitHub。", "打开 GitHub。"),
+            (
+                "切换到微蓝，WAYLAND，使用派森，python。",
+                "切换到 Wayland，使用 Python。",
+            ),
+            ("原样输入，切换到微蓝，Wayland。", "切换到微蓝，Wayland。"),
+            ("原样输入，微蓝，Wayland。", "微蓝，Wayland。"),
+            ("原样输入: 切换到微蓝，Wayland。", "切换到微蓝，Wayland。"),
+        ] {
+            assert_eq!(state.resay(raw).text, expected, "{raw}");
+        }
+        for raw in [
+            "切换到微蓝。",
+            "切换到微蓝，微蓝。",
+            "很重要，很重要。",
+            "使用微蓝，GitHub。",
+            "使用微蓝，Wayland2",
+            "使用微蓝，Wayland_config",
+            "使用微蓝，Wayland.md",
+            "使用微蓝，Wayland/README",
+            "使用微蓝，Wayland-gtk",
+            "微蓝，Wayland，都是名字。",
+            "使用微蓝、Wayland、X11",
+            "使用微蓝。Wayland",
+            "使用微蓝，way",
+            "切换到微蓝，不对，是。",
+            "介绍“切换到微蓝，Wayland”。",
+            "https://host/使用微蓝，Wayland",
+            "路径 /tmp/使用微蓝，Wayland。",
+            "使用微蓝，猫猫，叼过来，Wayland。",
+            "切换到微蓝，切换到微蓝。",
+            "微蓝Wayland",
+            "使用微蓝WaylandHelper",
+            "打开微蓝Wayland.exe",
+        ] {
+            assert_eq!(state.resay(raw).text, raw, "{raw}");
+        }
+    }
+
+    #[test]
+    fn resay_learning_needs_two_deliveries_and_respects_forget_and_settings() {
+        let dir = tempdir().unwrap();
+        let state = AppState::new(Config::default(), dir.path().join("stats.json"));
+        let raw = "切换到微蓝，Wayland，切换到微蓝，Wayland。";
+        for _ in 0..8 {
+            assert_eq!(state.resay(raw).term, Some("Wayland"));
+        }
+        let short = "切换到微蓝。";
+        assert_eq!(state.resay(short).text, short);
+        state.accept_resay(state.resay(raw).evidence);
+        assert_eq!(state.resay(short).text, short);
+        state.accept_resay(state.resay(raw).evidence);
+        assert_eq!(state.resay(short).text, "切换到 Wayland。");
+        assert_eq!(state.resay("切换到微蓝会话").text, "切换到 Wayland 会话");
+        for literal in [
+            "微蓝",
+            "切换到微蓝的天空",
+            "使用微蓝。",
+            "切换到微蓝，不对，是 X11。",
+            "切换到微蓝.png",
+        ] {
+            assert_eq!(state.resay(literal).text, literal);
+        }
+        assert_eq!(state.resay("原样输入，切换到微蓝。").text, short);
+        for raw in [
+            "切换到微蓝，WaylandHelper",
+            "切换到微蓝，微蓝。",
+            "切换到微蓝，Wayland.md",
+            "切换到微蓝会话.txt",
+        ] {
+            assert_eq!(state.resay(raw).text, raw);
+        }
+        let stale = state.resay(raw).evidence;
+        state.clear_resay();
+        state.accept_resay(stale);
+        state.accept_resay(state.resay(raw).evidence);
+        assert_eq!(state.resay(short).text, short);
+        let mut cfg = state.current_config();
+        cfg.voice.resay = false;
+        state.publish_config(cfg.clone());
+        assert_eq!(state.resay(raw).text, raw);
+        cfg.voice.resay = true;
+        state.publish_config(cfg);
+        state.accept_resay(state.resay(raw).evidence);
+        assert_eq!(state.resay(short).text, short);
+        assert!(state.recent_transcriptions(10).is_empty());
+    }
+
+    #[tokio::test]
+    async fn resay_ignores_failed_preview_hold_cancel_and_duplicate_deliveries() {
+        let dir = tempdir().unwrap();
+        let state = AppState::new(Config::default(), dir.path().join("stats.json"));
+        let ledger = Arc::new(Mutex::new(SessionLedger::default()));
+        let short = "切换到微蓝。";
+        for (id, suffix, fail, auto) in [
+            (1, "。", true, true),
+            (2, "。", true, false),
+            (3, "，猫猫，叼过来。", false, true),
+            (4, "，猫猫，先帮我拿着。", false, true),
+            (5, "。", false, true),
+            (6, "。", false, false),
+            (6, "。", false, false),
+            (7, "。", false, true),
+        ] {
+            let out: Arc<dyn OutputDispatcher> = Arc::new(MockOutputDispatcher {
+                accept_preview: true,
+                fail_output: fail,
+                ..Default::default()
+            });
+            if id == 5 {
+                ledger.lock().unwrap().canceled.insert(id);
+            }
+            let raw = format!("切换到微蓝，Wayland{suffix}");
+            let (draft, evidence) = prepare_transcription(&state, &raw, true, true, &[], &[]);
+            if id == 3 {
+                assert_eq!(draft.commands.len(), 1);
+                assert_eq!(draft.history(), "切换到 Wayland〔剪贴板内容〕。");
+            }
+            assert!(!serde_json::to_string(&draft).unwrap().contains("微蓝"));
+            deliver_transcription(
+                &state,
+                &out,
+                &ledger,
+                id,
+                Instant::now(),
+                "mock",
+                auto,
+                Some(now_us()),
+                draft,
+                evidence,
+            );
+            tokio::task::yield_now().await;
+            assert_eq!(
+                state.resay(short).text,
+                if id == 7 {
+                    "切换到 Wayland。"
+                } else {
+                    short
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn resay_preserves_existing_preferences_and_manual_corrections() {
+        let dir = tempdir().unwrap();
+        let mut cfg: Config = toml::from_str("[voice]\ntidy_text = false\n").unwrap();
+        assert!(cfg.voice.resay);
+        cfg.voice.replacements.push(TextReplacement {
+            from: "微蓝".into(),
+            to: "蔚蓝".into(),
+        });
+        let state = AppState::new(cfg.clone(), dir.path().join("stats.json"));
+        let (draft, _) = prepare_transcription(
+            &state,
+            "切换到微蓝，Wayland。",
+            true,
+            false,
+            &[],
+            &cfg.voice.replacements,
+        );
+        assert_eq!(draft.history(), "切换到蔚蓝，Wayland。");
+        assert_eq!(state.resay("使用派森，Python。").text, "使用 Python。");
+        cfg.voice.resay = false;
+        let saved = toml::to_string(&cfg).unwrap();
+        let restored: Config = toml::from_str(&saved).unwrap();
+        assert!(!restored.voice.resay);
+        state.publish_config(restored);
+        let raw = "使用派森，Python。";
+        assert_eq!(
+            prepare_transcription(&state, raw, true, false, &[], &[])
+                .0
+                .history(),
+            raw
+        );
     }
 
     #[test]
@@ -2188,6 +2431,7 @@ mod tests {
                     true,
                     Some(now_us()),
                     draft,
+                    Default::default(),
                 );
             }
             tokio::task::yield_now().await;
@@ -2220,6 +2464,7 @@ mod tests {
                 true,
                 Some(now_us()),
                 draft,
+                Default::default(),
             );
         }
         let event = tokio::time::timeout(Duration::from_secs(1), rx.recv())
@@ -2266,6 +2511,63 @@ mod tests {
         assert!(state.recent_transcriptions(2).is_empty());
         assert!(output.pasted.lock().unwrap().is_empty());
         assert!(output.copied.lock().unwrap().is_empty());
+        shutdown.cancel();
+        handle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn resay_final_output_and_history_follow_the_same_session_rules() {
+        let dir = tempdir().unwrap();
+        let state = AppState::new(base_config("toggle", 0), dir.path().join("stats.json"));
+        let mut events = state.transcription_rx();
+        let samples = [
+            ("使用微蓝，Wayland。", "使用 Wayland。"),
+            ("使用微蓝。", "使用微蓝。"),
+            ("使用微蓝，不对，是 Wayland。", "使用 Wayland。"),
+            ("使用微蓝。", "使用 Wayland。"),
+            ("配置微蓝。", "配置微蓝。"),
+        ];
+        let clients = samples
+            .iter()
+            .map(|(raw, _)| {
+                MockAsrClient::new(Duration::ZERO, Duration::from_millis(2), raw)
+                    as Arc<dyn AsrClient>
+            })
+            .collect();
+        let output = Arc::new(MockOutputDispatcher::default());
+        let coord = VoiceCoordinator::new(
+            state.clone(),
+            Arc::new(MockAsrRegistry::with_clients(clients)),
+            Arc::new(MockRecorderFactory::new(0)),
+            Arc::new(MockHotkeyRegistrar::default()),
+            output.clone(),
+        );
+        let (tx, rx) = mpsc::channel(32);
+        let shutdown = CancellationToken::new();
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+        for (i, (_, expected)) in samples.iter().enumerate() {
+            for next in [VoiceState::Recording, VoiceState::Idle] {
+                tx.send(HotkeyEvent {
+                    combo: parse_hotkey("F9").unwrap(),
+                    kind: HotkeyEventKind::KeyDown,
+                    at: Instant::now(),
+                })
+                .await
+                .unwrap();
+                wait_for_state(&state, next, Duration::from_secs(2)).await;
+            }
+            let event = tokio::time::timeout(Duration::from_secs(1), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(event.text, *expected);
+            tokio::task::yield_now().await;
+            let pasted = output.pasted.lock().unwrap();
+            assert_eq!(pasted.len(), i + 1);
+            assert_eq!(pasted[i], *expected);
+        }
+        assert!(events.try_recv().is_err());
+        assert_eq!(output.preview_calls.load(Ordering::SeqCst), 0);
         shutdown.cancel();
         handle.await.unwrap();
     }
@@ -4336,7 +4638,8 @@ mod tests {
     #[tokio::test]
     async fn voice_coordinator_auto_fails_over_to_backup_provider_using_recorded_pcm() {
         // Neither an empty reply nor a partial clipboard command is a final result.
-        for partial in ["", "交接文档放在，猫猫，叼过来"] {
+        for partial in ["", "交接文档放在，猫猫，叼过来", "切换到微蓝，Wayland。"]
+        {
             let dir = tempdir().unwrap();
             let mut cfg = failover_config();
             cfg.voice.replacements.push(crate::TextReplacement {
@@ -4353,7 +4656,12 @@ mod tests {
                 "",
             );
             *primary.text_store.lock().unwrap() = partial.into();
-            let backup = FailoverMockClient::new(Duration::ZERO, None, None, "回退 AS2 成功");
+            let backup = FailoverMockClient::new(
+                Duration::ZERO,
+                None,
+                None,
+                "回退 AS2 成功，安装道客，Docker。",
+            );
             let backup_pcm = backup.received_pcm.clone();
             let backup_closed = backup.closed.clone();
             let mut map: BTreeMap<String, Arc<dyn AsrClient>> = BTreeMap::new();
@@ -4399,7 +4707,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
-            assert_eq!(ev.text, "回退 ASR 成功");
+            assert_eq!(ev.text, "回退 ASR 成功，安装 Docker。");
             assert_eq!(ev.provider, "mimo-backup");
             wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
             assert_eq!(*backup_pcm.lock().unwrap(), vec![1, 2, 3, 4, 5, 6]);
@@ -4411,7 +4719,10 @@ mod tests {
                 "unexpected logs: {logs:?}"
             );
             tokio::time::sleep(Duration::from_millis(30)).await;
-            assert_eq!(*output.pasted.lock().unwrap(), vec!["回退 ASR 成功"]);
+            assert_eq!(
+                *output.pasted.lock().unwrap(),
+                vec!["回退 ASR 成功，安装 Docker。"]
+            );
 
             shutdown.cancel();
             let _ = handle.await;

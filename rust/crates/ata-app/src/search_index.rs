@@ -143,6 +143,14 @@ pub const SEARCH_ENTRIES: &[SearchEntry] = &[
         keywords: "tidy punctuation casing 句子 整洁 标点 空格 术语 大小写 校正",
     },
     SearchEntry {
+        id: "accuracy-resay",
+        title: "重说纠错",
+        path_label: "识别与词库 · 语义与文本优化",
+        page_id: "accuracy",
+        subpage_tag: None,
+        keywords: "resay 重说 改口 自动纠正 技术词 本地学习 清空纠错记忆",
+    },
+    SearchEntry {
         id: "accuracy-dialog-ctx",
         title: "上下文记忆轮数（dialog_ctx）",
         path_label: "识别与词库 · 语义与文本优化",
@@ -427,7 +435,18 @@ mod tests {
                 .iter()
                 .any(|e| e.page_id == "doubao" && e.id == "asr-backup-provider")
         );
+    }
 
+    #[test]
+    fn finds_local_resay_and_manual_replacements_separately() {
+        for query in ["重说", "清空纠错记忆", "resay"] {
+            assert!(
+                filter_search_entries(query).iter().any(|e| {
+                    e.id == "accuracy-resay" && e.page_id == "accuracy" && e.subpage_tag.is_none()
+                }),
+                "{query}"
+            );
+        }
         let repl_hits = filter_search_entries("纠错");
         assert!(repl_hits.iter().any(|e| {
             e.page_id == "accuracy" && e.subpage_tag == Some("accuracy-replacements")

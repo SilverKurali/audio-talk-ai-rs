@@ -57,6 +57,32 @@ impl Default for ShellSnapshot {
 }
 
 impl ShellSnapshot {
+    pub(crate) fn from_live(
+        doctor_healthy: bool,
+        status: &VoiceStatus,
+        partial: &str,
+        cfg: &Config,
+        app: &ata_core::AppState,
+    ) -> Self {
+        if !doctor_healthy
+            || !matches!(
+                status.state,
+                VoiceState::Recording | VoiceState::Stopping | VoiceState::StoppingDelayed
+            )
+        {
+            return Self::from_parts(doctor_healthy, status, partial, cfg);
+        }
+        let corrected = app.resay(partial);
+        let mut snapshot = Self::from_parts(true, status, &corrected.text, cfg);
+        if status.state == VoiceState::Recording
+            && let Some(term) = corrected.term
+            && !snapshot.detail.starts_with("已倒带 · ")
+        {
+            snapshot.detail = format!("已纠正 · {term}");
+        }
+        snapshot
+    }
+
     pub fn from_parts(
         doctor_healthy: bool,
         status: &VoiceStatus,
@@ -482,6 +508,38 @@ mod tests {
     use zbus::object_server::Interface;
 
     use super::*;
+
+    #[test]
+    fn resay_preview_recomputes_revisions_and_keeps_errors_and_time_feedback() {
+        let cfg = Config::default();
+        let dir = tempfile::tempdir().unwrap();
+        let app = ata_core::AppState::new(cfg.clone(), dir.path().join("stats.json"));
+        let mut rec = VoiceStatus {
+            state: VoiceState::Recording,
+            detail: "录音中".into(),
+            ..VoiceStatus::default()
+        };
+        let snapshot = |raw: &str, status: &VoiceStatus| {
+            ShellSnapshot::from_live(true, status, raw, &cfg, &app)
+        };
+        let raw = "切换到微蓝，Wayland。";
+        for _ in 0..4 {
+            let snap = snapshot(raw, &rec);
+            assert_eq!(snap.partial_text, "切换到 Wayland。");
+            assert_eq!(snap.detail, "已纠正 · Wayland");
+        }
+        for revised in ["切换到微蓝。", "切换到微蓝，WaylandHelper。"] {
+            let snap = snapshot(revised, &rec);
+            assert_eq!(snap.partial_text, revised);
+            assert_eq!(snap.detail, rec.detail);
+        }
+        let both = snapshot("切换到微蓝，Wayland。三点开会，倒带，四点", &rec);
+        assert_eq!(both.detail, "已倒带 · 四点");
+        assert_eq!(both.partial_text, "切换到 Wayland。四点开会");
+        rec.state = VoiceState::Error;
+        rec.detail = "连接断开".into();
+        assert_eq!(snapshot(raw, &rec).detail, "连接断开");
+    }
 
     #[test]
     fn rewind_streaming_correction_tracks_asr_revisions_without_changing_errors() {

@@ -181,6 +181,7 @@ pub struct AppState {
     log_tx: broadcast::Sender<String>,
     log_buf: Mutex<VecDeque<String>>,
     recent_transcriptions: Mutex<VecDeque<String>>,
+    resay: Mutex<crate::resay::Memory>,
     transcription_tx: broadcast::Sender<TranscriptionEvent>,
     stats_path: PathBuf,
 }
@@ -202,6 +203,7 @@ impl AppState {
             log_tx,
             log_buf: Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES)),
             recent_transcriptions: Mutex::new(VecDeque::with_capacity(MAX_RECENT_TRANSCRIPTIONS)),
+            resay: Mutex::default(),
             transcription_tx,
             stats_path,
         })
@@ -275,7 +277,33 @@ impl AppState {
     }
 
     pub fn publish_config(&self, cfg: Config) {
+        let reset = !cfg.voice.resay
+            || !cfg.voice.enabled
+            || self.config_tx.borrow().voice.replacements != cfg.voice.replacements;
         self.config_tx.send_replace(cfg);
+        if reset {
+            self.clear_resay();
+        }
+    }
+
+    /// Reading a streaming hypothesis never contributes a learning sample.
+    pub fn resay<'a>(&self, raw: &'a str) -> crate::resay::Retake<'a> {
+        let cfg = self.config_tx.borrow();
+        if !cfg.voice.enabled || !cfg.voice.resay {
+            return crate::resay::Retake::unchanged(raw);
+        }
+        self.resay
+            .lock()
+            .unwrap()
+            .rewrite(raw, &cfg.voice.replacements)
+    }
+
+    pub(crate) fn accept_resay(&self, evidence: crate::resay::Evidence) {
+        self.resay.lock().unwrap().accept(evidence);
+    }
+
+    pub fn clear_resay(&self) {
+        self.resay.lock().unwrap().clear();
     }
 
     pub fn log_rx(&self) -> broadcast::Receiver<String> {

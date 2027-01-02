@@ -26,6 +26,7 @@ pub(crate) struct AccuracyPage {
     pub replacements_subpage: adw::NavigationPage,
     enable_ddc_row: adw::SwitchRow,
     tidy_text_row: adw::SwitchRow,
+    resay_row: adw::SwitchRow,
     recent_context_row: adw::SpinRow,
     context_nav_row: adw::ActionRow,
     hotwords_nav_row: adw::ActionRow,
@@ -87,6 +88,17 @@ impl AccuracyPage {
             .title("本地句子整洁与术语校正")
             .subtitle("零延迟清理句首残留口水词、修正中英标点空格，并按热词表规范英文大小写")
             .build();
+        let resay_row = adw::SwitchRow::builder()
+            .title("重说纠错")
+            .subtitle("说「切换到微蓝，Wayland」可改成「切换到 Wayland」。两次听写中这样纠正后，记到退出 Koe。")
+            .build();
+        let forget_resay = gtk4::Button::builder()
+            .label("清空纠错记忆")
+            .tooltip_text("只清除重说学到的词，不影响手动替换表和语音上文")
+            .valign(gtk4::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        resay_row.add_suffix(&forget_resay);
         let recent_context_row = adw::SpinRow::builder()
             .title("上下文记忆轮数（dialog_ctx）")
             .subtitle("自动附带最近 N 条转写作为豆包 2.0 上文（0=关闭，推荐 5）")
@@ -109,6 +121,7 @@ impl AccuracyPage {
 
         opt_group.add(&enable_ddc_row);
         opt_group.add(&tidy_text_row);
+        opt_group.add(&resay_row);
         opt_group.add(&recent_context_row);
         root_content.append(&opt_group);
 
@@ -409,6 +422,7 @@ impl AccuracyPage {
             replacements_subpage,
             enable_ddc_row,
             tidy_text_row,
+            resay_row,
             recent_context_row,
             context_nav_row,
             hotwords_nav_row,
@@ -467,6 +481,30 @@ impl AccuracyPage {
                 if !p.suppress_signals.get() {
                     p.persist_accuracy_toggles();
                 }
+            });
+        }
+        {
+            let p = Rc::clone(&page);
+            page.resay_row.connect_active_notify(move |row| {
+                if !p.suppress_signals.get() {
+                    let active = row.is_active();
+                    p.persist_mutation(
+                        move |current| {
+                            let mut next = current.clone();
+                            next.voice.resay = active;
+                            Ok(next)
+                        },
+                        None,
+                    );
+                }
+            });
+        }
+        {
+            let state = page.state.clone();
+            let toast = page.toast_overlay.clone();
+            forget_resay.connect_clicked(move |_| {
+                state.clear_resay();
+                toast.add_toast(adw::Toast::new("已清空重说纠错记忆"));
             });
         }
         {
@@ -620,6 +658,7 @@ impl AccuracyPage {
         self.suppress_signals.set(true);
         self.enable_ddc_row.set_active(cfg.voice.enable_ddc);
         self.tidy_text_row.set_active(cfg.voice.tidy_text);
+        self.resay_row.set_active(cfg.voice.resay);
         let turns = f64::from(
             cfg.voice
                 .recent_context_turns

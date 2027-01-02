@@ -371,11 +371,12 @@ fn build_primary_ui(
     let initial_cfg = hooks.state.current_config();
     let initial_status = hooks.state.current_status();
     let initial_partial = hooks.state.current_partial_text();
-    let initial_snapshot = ShellSnapshot::from_parts(
+    let initial_snapshot = ShellSnapshot::from_live(
         initial_doctor.healthy(),
         &initial_status,
         &initial_partial,
         &initial_cfg,
+        &hooks.state,
     );
 
     let (snapshot_tx, snapshot_rx) = watch::channel(initial_snapshot);
@@ -1747,7 +1748,7 @@ fn spawn_snapshot_aggregator(
                        partial: &str,
                        cfg: &Config,
                        doctor: &DoctorReport| {
-            let next = ShellSnapshot::from_parts(doctor.healthy(), status, partial, cfg);
+            let next = ShellSnapshot::from_live(doctor.healthy(), status, partial, cfg, &state);
             if *snapshot_tx.borrow() != next {
                 snapshot_tx.send_replace(next);
             }

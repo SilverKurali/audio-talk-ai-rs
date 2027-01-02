@@ -177,3 +177,14 @@ test('action atlases have 9 measured, unclipped RGBA frames per character', asyn
         }
     }
 });
+
+test('only live time and term corrections get a temporary caption', async () => {
+    const {correctionLabel} = await reactions();
+    for (const detail of ['已纠正 · Wayland', '已倒带 · 四点']) {
+        assert.equal(correctionLabel({state: 'recording', detail}), detail);
+        assert.equal(correctionLabel({state: 'error', detail}), '');
+        assert.equal(correctionLabel({state: 'stopping', detail}), '');
+    }
+    assert.equal(correctionLabel({state: 'recording', detail: '录音中'}), '');
+    assert.equal(correctionLabel({state: 'recording'}), '');
+});

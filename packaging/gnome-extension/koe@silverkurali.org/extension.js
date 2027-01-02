@@ -10,6 +10,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {ClipboardBridge} from './clipboardBridge.js';
+import {correctionLabel} from './voiceReactions.js';
 import {VoiceBuddy} from './voiceBuddy.js';
 import {CompanionPicker} from './voiceDelivery.js';
 
@@ -165,8 +166,7 @@ class KoeCapsule {
             : 'bottom-center';
 
         this._dot.style_class = dotClass;
-        const correction = snapshot.state === 'recording' && snapshot.detail.startsWith('已倒带 · ')
-            ? snapshot.detail : '';
+        const correction = correctionLabel(snapshot);
         this._showCorrection(correction);
         this._stateLabel.text = this._rewindSourceId ? correction : primaryText;
         this._partialLabel.clutter_text.ellipsize = snapshot.state === 'error'

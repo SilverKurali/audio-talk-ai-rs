@@ -29,6 +29,14 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** **voice-to-text input 
 > - **Buffered Automatic Failover** (`voice.backup_provider`): seamlessly retries using already-recorded audio if the primary provider disconnects, times out, or returns an error.
 > - **Custom Correction Replacements** (`voice.replacements`): applies single-pass longest-match text corrections and developer snippet expansions across all 16 engines.
 
+## Correct a term by repeating it (development build)
+
+If the transcript shows “切换到微蓝”, keep recording and say “Wayland” again. When the engine recognizes the second attempt, Koe combines the two into “切换到 Wayland”. During streaming, the capsule briefly shows “已纠正 · Wayland”.
+
+- **Repeat less.** After two separate regular dictations with the same verb and correction are successfully pasted or copied, Koe can correct “切换到微蓝。” automatically. “使用微蓝。” stays unchanged. Clipboard previews, temporary notes and cancelled recordings do not count.
+- **Keep the wording.** Say “原样输入” before the phrase to skip the correction. This first version recognizes fixed Chinese phonetic variants of 19 technical terms including Wayland, Python and Docker. Hearing the same mistake twice does not teach a correction.
+- **Stay in control.** Disable the feature or clear its memory under **识别与词库 → 重说纠错**. It is enabled by default. Only counts for built-in verbs and term pairs are kept in memory until Koe exits. Your speech provider, history and context settings still apply. No additional key is needed.
+
 ## Voice rewind and temporary notes (development build)
 
 - **Correct a time** by saying “明天下午三点开会，倒带，四点。” The capsule briefly shows the correction, and the result is “明天下午四点开会。” Repeat the command to revise the time again. Only a single, clear time in the preceding short clause is supported, including `9:30` and “十点半”. Ambiguous speech stays intact. Say “原样输入，倒带，四点” to dictate the phrase literally.
