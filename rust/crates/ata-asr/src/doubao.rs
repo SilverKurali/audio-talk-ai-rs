@@ -544,10 +544,52 @@ pub fn create(
         resource_id,
         sink: AsyncMutex::new(None),
         last_text: Arc::new(Mutex::new(String::new())),
+        last_err: Arc::new(Mutex::new(None)),
         results_tx,
         latch: CompletionLatch::new(),
         bg_task: BackgroundTask::new(),
     }))
+}
+
+fn handle_server_frame(
+    data: &[u8],
+    last_text: &Mutex<String>,
+    last_err: &Mutex<Option<AsrError>>,
+    results_tx: &broadcast::Sender<AsrResult>,
+    latch: &CompletionLatch,
+) -> bool {
+    match parse_server_frame(data) {
+        Some(ServerFrame::Result { text, is_final }) => {
+            *last_text.lock().unwrap() = text.clone();
+            let _ = results_tx.send(AsrResult {
+                text,
+                is_final,
+                error: None,
+            });
+            if is_final {
+                latch.mark_done();
+            }
+            false
+        }
+        Some(ServerFrame::EmptyFinal) => {
+            debug!("doubao received empty final packet; completing wait_final");
+            latch.mark_done();
+            false
+        }
+        Some(ServerFrame::ServerError { code, message }) => {
+            warn!(code, %message, "doubao server protocol error frame");
+            let err = AsrError::Protocol(format!("豆包服务端错误 ({code}): {message}"));
+            *last_err.lock().unwrap() = Some(err.clone());
+            let _ = results_tx.send(AsrResult {
+                text: String::new(),
+                is_final: true,
+                error: Some(err.to_string()),
+            });
+            latch.mark_done();
+            true
+        }
+        None => false,
+    }
 }
 
 struct DoubaoClient {
@@ -556,6 +598,7 @@ struct DoubaoClient {
     resource_id: String,
     sink: AsyncMutex<Option<SplitSink<WsStream, Message>>>,
     last_text: Arc<Mutex<String>>,
+    last_err: Arc<Mutex<Option<AsrError>>>,
     results_tx: broadcast::Sender<AsrResult>,
     latch: CompletionLatch,
     bg_task: BackgroundTask,
@@ -587,6 +630,7 @@ impl AsrClient for DoubaoClient {
         *self.sink.lock().await = Some(sink);
 
         let last_text = self.last_text.clone();
+        let last_err = self.last_err.clone();
         let results_tx = self.results_tx.clone();
         let latch = self.latch.clone();
 
@@ -595,39 +639,20 @@ impl AsrClient for DoubaoClient {
                 let msg = match msg_res {
                     Ok(m) => m,
                     Err(err) => {
-                        debug!("doubao ws read ended: {err}");
+                        warn!("doubao ws read error: {err}");
+                        let mut err_guard = last_err.lock().unwrap();
+                        if err_guard.is_none() {
+                            *err_guard = Some(AsrError::Network(format!("doubao ws read: {err}")));
+                        }
                         break;
                     }
                 };
                 match msg {
-                    Message::Binary(data) => match parse_server_frame(&data) {
-                        Some(ServerFrame::Result { text, is_final }) => {
-                            *last_text.lock().unwrap() = text.clone();
-                            let _ = results_tx.send(AsrResult {
-                                text,
-                                is_final,
-                                error: None,
-                            });
-                            if is_final {
-                                latch.mark_done();
-                            }
-                        }
-                        Some(ServerFrame::EmptyFinal) => {
-                            debug!("doubao received empty final packet; completing wait_final");
-                            latch.mark_done();
-                        }
-                        Some(ServerFrame::ServerError { code, message }) => {
-                            warn!(code, %message, "doubao server protocol error frame");
-                            let _ = results_tx.send(AsrResult {
-                                text: String::new(),
-                                is_final: true,
-                                error: Some(format!("豆包服务端错误 ({code}): {message}")),
-                            });
-                            latch.mark_done();
+                    Message::Binary(data) => {
+                        if handle_server_frame(&data, &last_text, &last_err, &results_tx, &latch) {
                             break;
                         }
-                        None => {}
-                    },
+                    }
                     Message::Close(_) => break,
                     _ => {}
                 }
@@ -656,6 +681,9 @@ impl AsrClient for DoubaoClient {
 
     async fn wait_final(&self) -> Result<(), AsrError> {
         self.latch.wait().await;
+        if let Some(err) = self.last_err.lock().unwrap().clone() {
+            return Err(err);
+        }
         Ok(())
     }
 
@@ -893,6 +921,56 @@ mod tests {
             parse_server_response(&final_frame),
             Some(("第一句结束了。第二句。".to_string(), true))
         );
+    }
+
+    #[tokio::test]
+    async fn doubao_wait_final_propagates_server_error_frame() {
+        let mut cfg = BTreeMap::new();
+        cfg.insert("api_key".to_string(), "vk-test".to_string());
+        let (results_tx, mut results_rx) = broadcast::channel(8);
+        let last_text = Arc::new(Mutex::new(String::new()));
+        let last_err = Arc::new(Mutex::new(None));
+        let latch = CompletionLatch::new();
+
+        let client = DoubaoClient {
+            common: AsrCommon::default(),
+            auth: DoubaoAuth::ApiKey("vk-test".to_string()),
+            resource_id: DEFAULT_DOUBAO_RESOURCE_ID.to_string(),
+            sink: AsyncMutex::new(None),
+            last_text: last_text.clone(),
+            last_err: last_err.clone(),
+            results_tx: results_tx.clone(),
+            latch: latch.clone(),
+            bg_task: BackgroundTask::new(),
+        };
+
+        let err_json = br#"{"message":"quota exceeded"}"#;
+        let mut err_frame = vec![0x11, 0xF0, 0x10, 0x00];
+        err_frame.extend_from_slice(&45000001u32.to_be_bytes());
+        err_frame.extend_from_slice(&(err_json.len() as u32).to_be_bytes());
+        err_frame.extend_from_slice(err_json);
+
+        let should_break =
+            handle_server_frame(&err_frame, &last_text, &last_err, &results_tx, &latch);
+        assert!(should_break, "server error frame must stop reader loop");
+
+        let res = results_rx.try_recv().expect("should emit error AsrResult");
+        assert!(res.is_final);
+        assert!(res.error.as_deref().unwrap_or_default().contains("45000001"));
+
+        let err = client
+            .wait_final()
+            .await
+            .expect_err("wait_final must propagate ServerError");
+        match err {
+            AsrError::Protocol(msg) => {
+                assert!(
+                    msg.contains("45000001") && msg.contains("quota exceeded"),
+                    "unexpected error message: {msg}"
+                );
+            }
+            other => panic!("expected AsrError::Protocol, got {other:?}"),
+        }
     }
 
     #[tokio::test]

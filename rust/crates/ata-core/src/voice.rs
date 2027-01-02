@@ -29,6 +29,7 @@ const RETRY_COMBO: Combo = Combo {
 
 const MAX_PRE_CONNECT_AUDIO_BYTES: usize = 512 * 1024;
 const MAX_FAILOVER_AUDIO_BYTES: usize = 16 * 1024 * 1024;
+const FAILOVER_STREAM_CHUNK_BYTES: usize = 6400;
 const ASR_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 struct AudioPumpOutput {
@@ -579,13 +580,7 @@ impl VoiceCoordinator {
     }
 
     fn is_provider_streaming(&self, provider_cfg: &AsrProviderConfig) -> bool {
-        if provider_cfg.provider_type == "custom-command" {
-            return provider_cfg.mode.trim() == "pcm_stream";
-        }
-        self.asr_registry
-            .all_meta()
-            .get(&provider_cfg.provider_type)
-            .is_none_or(|meta| meta.is_streaming)
+        is_provider_streaming(self.asr_registry.as_ref(), provider_cfg)
     }
 
     async fn start_recording(&mut self, internal_tx: &mpsc::UnboundedSender<InternalEvent>) {
@@ -1424,10 +1419,20 @@ struct FailoverContext {
     auto_submit: bool,
 }
 
+fn is_provider_streaming(registry: &dyn AsrRegistry, provider_cfg: &AsrProviderConfig) -> bool {
+    if provider_cfg.provider_type == "custom-command" {
+        return provider_cfg.mode.trim() == "pcm_stream";
+    }
+    registry
+        .all_meta()
+        .get(&provider_cfg.provider_type)
+        .is_none_or(|meta| meta.is_streaming)
+}
+
 async fn run_backup_failover(
     ctx: FailoverContext,
     primary_reason: &str,
-    recorded_pcm: Vec<u8>,
+    mut recorded_pcm: Vec<u8>,
 ) -> Result<(), String> {
     if ctx.ledger.lock().unwrap().is_canceled(ctx.session_id) {
         return Ok(());
@@ -1442,6 +1447,15 @@ async fn run_backup_failover(
             short_error(backup_reason)
         )
     };
+
+    if recorded_pcm.len() % 2 == 1 {
+        recorded_pcm.pop();
+    }
+    if recorded_pcm.is_empty() {
+        return Err(combined_err("已录音频为空"));
+    }
+
+    let backup_is_streaming = is_provider_streaming(ctx.registry.as_ref(), &ctx.backup_cfg);
 
     ctx.state.push_log(format!(
         "主引擎 ({}) 失败，正在用已录音频自动回退到备用引擎 ({})...",
@@ -1481,15 +1495,48 @@ async fn run_backup_failover(
         return Err(combined_err(&reason));
     }
 
-    let send_outcome = tokio::select! {
-        res = tokio::time::timeout(ctx.timeouts.send_final, backup_client.send_audio(&recorded_pcm, true)) => match res {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(err)) => Err(format!("发送音频失败: {err}")),
-            Err(_) => Err(format!("发送音频超时 (>{}s)", ctx.timeouts.send_final.as_secs())),
-        },
-        _ = wait_until_canceled(&ctx.ledger, &ctx.cancel_notify, ctx.session_id) => {
-            close_backup(backup_client).await;
-            return Ok(());
+    let send_outcome = if backup_is_streaming {
+        let overall_timeout = ctx.timeouts.wait_final_batch.max(ctx.timeouts.send_final);
+        let deadline = tokio::time::Instant::now() + overall_timeout;
+        let chunks: Vec<&[u8]> = recorded_pcm.chunks(FAILOVER_STREAM_CHUNK_BYTES).collect();
+        let last_idx = chunks.len().saturating_sub(1);
+        let mut outcome = Ok(());
+        for (idx, chunk) in chunks.into_iter().enumerate() {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                outcome = Err(format!("发送音频总超时 (>{}s)", overall_timeout.as_secs()));
+                break;
+            }
+            let chunk_timeout = ctx.timeouts.send_final.min(remaining);
+            let is_last = idx == last_idx;
+            let res = tokio::select! {
+                res = tokio::time::timeout(chunk_timeout, backup_client.send_audio(chunk, is_last)) => match res {
+                    Ok(Ok(())) => Ok(()),
+                    Ok(Err(err)) => Err(format!("发送音频失败: {err}")),
+                    Err(_) => Err(format!("发送音频超时 (>{}s)", chunk_timeout.as_secs())),
+                },
+                _ = wait_until_canceled(&ctx.ledger, &ctx.cancel_notify, ctx.session_id) => {
+                    close_backup(backup_client).await;
+                    return Ok(());
+                }
+            };
+            if let Err(reason) = res {
+                outcome = Err(reason);
+                break;
+            }
+        }
+        outcome
+    } else {
+        tokio::select! {
+            res = tokio::time::timeout(ctx.timeouts.send_final, backup_client.send_audio(&recorded_pcm, true)) => match res {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(err)) => Err(format!("发送音频失败: {err}")),
+                Err(_) => Err(format!("发送音频超时 (>{}s)", ctx.timeouts.send_final.as_secs())),
+            },
+            _ = wait_until_canceled(&ctx.ledger, &ctx.cancel_notify, ctx.session_id) => {
+                close_backup(backup_client).await;
+                return Ok(());
+            }
         }
     };
     if let Err(reason) = send_outcome {
@@ -1522,7 +1569,7 @@ async fn run_backup_failover(
     let text = format_transcription(&raw_text, ctx.tidy_text, &ctx.hotwords, &ctx.replacements);
     close_backup(backup_client).await;
 
-    if text.is_empty() {
+    if text.trim().is_empty() {
         return Err(combined_err("返回空结果"));
     }
 
@@ -4275,6 +4322,196 @@ mod tests {
             "client.last_text() must not be called when canceled"
         );
         assert!(deferred.closed.load(Ordering::SeqCst));
+
+        shutdown.cancel();
+        let _ = handle.await;
+    }
+
+    #[tokio::test]
+    async fn voice_coordinator_chunks_streaming_backup_failover_audio() {
+        struct LargeRecorderFactory {
+            chunks: Mutex<VecDeque<Vec<u8>>>,
+            remaining: Mutex<Vec<u8>>,
+        }
+
+        impl AudioRecorderFactory for LargeRecorderFactory {
+            fn start(
+                &self,
+                _device: Option<&str>,
+                _gain: i32,
+            ) -> std::io::Result<Box<dyn AudioRecorder>> {
+                Ok(Box::new(MockRecorder {
+                    chunks: self.chunks.lock().unwrap().clone(),
+                    remaining: self.remaining.lock().unwrap().clone(),
+                }))
+            }
+
+            fn list_devices(&self) -> std::io::Result<Vec<String>> {
+                Ok(vec!["large-mock".to_string()])
+            }
+        }
+
+        struct ChunkRecordingClient {
+            frames: Arc<Mutex<Vec<(usize, bool)>>>,
+            pcm: Arc<Mutex<Vec<u8>>>,
+            text: Mutex<String>,
+            reply: String,
+            tx: broadcast::Sender<AsrResult>,
+        }
+
+        #[async_trait]
+        impl AsrClient for ChunkRecordingClient {
+            async fn connect(&self) -> Result<(), AsrError> {
+                Ok(())
+            }
+            async fn send_audio(&self, pcm: &[u8], is_last: bool) -> Result<(), AsrError> {
+                self.frames.lock().unwrap().push((pcm.len(), is_last));
+                self.pcm.lock().unwrap().extend_from_slice(pcm);
+                if is_last {
+                    *self.text.lock().unwrap() = self.reply.clone();
+                }
+                Ok(())
+            }
+            fn results(&self) -> broadcast::Receiver<AsrResult> {
+                self.tx.subscribe()
+            }
+            async fn wait_final(&self) -> Result<(), AsrError> {
+                Ok(())
+            }
+            fn last_text(&self) -> String {
+                self.text.lock().unwrap().clone()
+            }
+            async fn close(&self) -> Result<(), AsrError> {
+                Ok(())
+            }
+        }
+
+        let dir = tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.voice.mode = "toggle".to_string();
+        cfg.voice.push_to_talk = "F9".to_string();
+        cfg.voice.stop_delay_ms = 0;
+        cfg.voice.backup_provider = "doubao".to_string();
+        cfg.asr_providers.push(AsrProviderConfig {
+            name: "mimo-primary".to_string(),
+            provider_type: "xiaomi-mimo-asr".to_string(),
+            default: true,
+            ..Default::default()
+        });
+        cfg.asr_providers.push(AsrProviderConfig {
+            name: "doubao-backup".to_string(),
+            provider_type: "doubao".to_string(),
+            default: false,
+            ..Default::default()
+        });
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+        let mut tr_rx = state.transcription_rx();
+
+        let primary = FailoverMockClient::new(
+            Duration::ZERO,
+            None,
+            Some(AsrError::Protocol("primary error".to_string())),
+            "",
+        );
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let pcm = Arc::new(Mutex::new(Vec::new()));
+        let (tx_res, _) = broadcast::channel(8);
+        let backup = Arc::new(ChunkRecordingClient {
+            frames: frames.clone(),
+            pcm: pcm.clone(),
+            text: Mutex::new(String::new()),
+            reply: "流式分片回退成功".to_string(),
+            tx: tx_res,
+        });
+
+        let mut clients: BTreeMap<String, Arc<dyn AsrClient>> = BTreeMap::new();
+        clients.insert("xiaomi-mimo-asr".to_string(), primary);
+        clients.insert("doubao".to_string(), backup);
+        let registry = Arc::new(MetaAwareKeyedRegistry {
+            meta: batch_meta("xiaomi-mimo-asr"),
+            clients: Mutex::new(clients),
+        });
+
+        struct MetaAwareKeyedRegistry {
+            meta: BTreeMap<String, ProviderMeta>,
+            clients: Mutex<BTreeMap<String, Arc<dyn AsrClient>>>,
+        }
+        impl AsrRegistry for MetaAwareKeyedRegistry {
+            fn provider_types(&self) -> Vec<String> {
+                self.meta.keys().cloned().collect()
+            }
+            fn all_meta(&self) -> BTreeMap<String, ProviderMeta> {
+                self.meta.clone()
+            }
+            fn create(
+                &self,
+                provider_type: &str,
+                _common: AsrCommon,
+                _cfg: BTreeMap<String, String>,
+            ) -> Result<Arc<dyn AsrClient>, AsrError> {
+                self.clients
+                    .lock()
+                    .unwrap()
+                    .remove(provider_type)
+                    .ok_or_else(|| AsrError::Config(format!("missing {provider_type}")))
+            }
+        }
+
+        // Total 16001 bytes (odd trailing byte must be trimmed to 16000 bytes -> 6400, 6400, 3200).
+        let mut expected_pcm = Vec::with_capacity(16000);
+        expected_pcm.extend(vec![1u8; 5000]);
+        expected_pcm.extend(vec![2u8; 5000]);
+        expected_pcm.extend(vec![3u8; 5001]);
+        expected_pcm.extend(vec![4u8; 999]);
+        let rec_factory = Arc::new(LargeRecorderFactory {
+            chunks: Mutex::new(VecDeque::from([
+                vec![1u8; 5000],
+                vec![2u8; 5000],
+                vec![3u8; 5001],
+            ])),
+            remaining: Mutex::new(vec![4u8; 1000]),
+        });
+
+        let (tx, rx) = mpsc::channel(32);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::new(
+            state.clone(),
+            registry,
+            rec_factory,
+            Arc::new(MockHotkeyRegistrar::default()),
+            Arc::new(MockOutputDispatcher::default()),
+        );
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+        let f9 = parse_hotkey("F9").unwrap();
+
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+        wait_for_state(&state, VoiceState::Recording, Duration::from_secs(1)).await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        tx.send(HotkeyEvent {
+            combo: f9,
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        })
+        .await
+        .unwrap();
+
+        let ev = tokio::time::timeout(Duration::from_secs(2), tr_rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(ev.text, "流式分片回退成功");
+        assert_eq!(ev.provider, "doubao-backup");
+        wait_for_state(&state, VoiceState::Idle, Duration::from_secs(1)).await;
+
+        let got_frames = frames.lock().unwrap().clone();
+        assert_eq!(got_frames, vec![(6400, false), (6400, false), (3200, true)]);
+        assert_eq!(*pcm.lock().unwrap(), expected_pcm);
 
         shutdown.cancel();
         let _ = handle.await;
