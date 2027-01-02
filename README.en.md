@@ -48,6 +48,8 @@ If the transcript shows “切换到微蓝”, keep recording and say “Wayland
 - **Keep the wording.** Start a phrase with “原样输入” to skip correction. Hearing the same mistake twice teaches Koe nothing.
 - **Local memory.** Only successful insertions or copies count. A correction that you rewind or override with a replacement rule does not count. “长期记住纠错” is on by default. Turn it off to delete stored personal terms and candidates and keep learning only until exit. You can also clear the memory in **识别与词库**. Global replacement rules take priority. Editing those rules preserves your personal vocabulary.
 
+With auto-submit off, plain dictation updates the system clipboard and leaves selected text and middle-click paste intact. When a password manager provides a clipboard hint, history reads the content only if that hint explicitly says `public`.
+
 ## Teach Koe a project term
 
 1. In your editor, say “调用星河，不对，是 StarBridge。” The result is “调用 StarBridge。”
@@ -183,7 +185,7 @@ Automatically follows system light/dark themes, accent colors, and HiDPI scaling
 
 - **Integrated [SilverKurali/KOE-CopyLite](https://github.com/SilverKurali/KOE-CopyLite)**: Binds global shortcuts cleanly through **GNOME's official XDG Desktop Portal `GlobalShortcuts` v2** (recommended `Super+V`, synced with Settings → Keyboard). Persists text and images (PNG / JPEG / WebP / BMP) in SQLite WAL with pinning protection and fast auto-paste (`~20 ms` when the previous window is already focused, `70 ms` on focus switch; auto-sends `Ctrl+Shift+V` to terminals).
 - **Global Evdev Voice Hotkeys**: Supports `toggle` (press to start, press again to stop) and `hold` (press and hold to speak), `Esc` to cancel recording, and `R` to retry the last recognition error. Includes 2 ms multi-device deduplication, hotplug reconnection, and read-only non-blocking listeners (never calls `EVIOCGRAB`).
-- **PipeWire Audio + `/dev/uinput` Auto-Submit + Double-Layer Anti-Pollution**: Captures 16 kHz audio via PipeWire (`pw-record`, `wpctl` / `pactl`), copies recognized text via `wl-clipboard`, and submits it via direct `/dev/uinput` `Shift+Insert` while saving/restoring prior clipboard contents and applying a `750 ms` cooldown + `3 s` SHA-256 content-hash guard across both `paste_autotype` and `copy_clipboard` so voice dictations never pollute clipboard history.
+- **Recording and output**　PipeWire captures 16 kHz audio. Auto-submit uses `wl-clipboard` and `Shift+Insert` through `/dev/uinput`, then attempts to restore the previous clipboard text. Copy-only dictation uses the GNOME extension when available and falls back to `wl-copy` with older or disabled extensions. Both paths use a 750 ms cooldown and a three-second content hash check to keep dictation out of clipboard history.
 - **Background-First Lifecycle**: Enabling **General & Diagnostics → Silent Login Autostart (`开机静默到托盘`)** manages `~/.config/autostart/koe.desktop` (`Exec=koe --background`) so Koe starts silently in the top bar at login. Closing the window hides it back to the background; click bottom-left **Quit Koe (`退出 Koe`)** or top bar Quit to exit completely.
 
 ### 4. Encryption & Verified Auto-Updates

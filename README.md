@@ -48,6 +48,8 @@
 - **保留原话**　在这一段前说“原样输入”。同一个错词连续出现两次，不会让 Koe 记住新写法。
 - **长期记住纠错**　默认开启。只有最后成功粘贴或复制的改口才计数，倒带撤销、手动替换掉的纠正都不计数。关闭长期记忆会清掉已保存的个人词条和候选，之后只学到退出。也可以在 **识别与词库** 里清空。全局替换规则优先，编辑它们会保留个人词库。
 
+关闭自动上屏后，普通听写只写系统剪贴板。编辑器里选中的文字和鼠标中键粘贴的内容保持不变。历史剪贴板遇到密码管理器提示时，只有明确读到 `public` 才会继续读取正文。
+
 ## 让 Koe 记住项目术语
 
 1. 在编辑器里说“调用星河，不对，是 StarBridge。”这次就得到“调用 StarBridge。”
@@ -183,7 +185,7 @@ GNOME 扩展在开麦时从支持的编辑器标题识别项目短名和代码�
 
 - **集成 [SilverKurali/KOE-CopyLite](https://github.com/SilverKurali/KOE-CopyLite)**：通过 **GNOME 官方 XDG Desktop Portal `GlobalShortcuts` v2** 与「系统设置 → 键盘」联动绑定快捷键（推荐 `Super+V`），支持纯文本与图片（PNG / JPEG / WebP / BMP）SQLite WAL 本地持久化、置顶保护与智能粘贴（原窗已聚焦时约 `20 ms` 极速粘贴，切换焦点时 `70 ms`；终端自动发送 `Ctrl+Shift+V`）。
 - **全局 evdev 语音热键**：支持 `toggle`（按一下开始、再按一下停止）与 `hold`（按住说话、松开结束）模式，支持 `Esc` 取消当前录音、`R` 重试上次识别错误；2 ms 多设备去重与设备热插拔重连，只读非阻塞监听（从不调用 `EVIOCGRAB`）。
-- **PipeWire 音频 + `/dev/uinput` 自动上屏 + 双层防污染**：使用 PipeWire（`pw-record`、`wpctl` / `pactl`）采集 16 kHz 音频，通过 `wl-clipboard` 读写 Wayland 剪贴板并经 `/dev/uinput` 发送 `Shift+Insert` 自动上屏（前后备份恢复原剪贴板，并在 `paste_autotype` 与 `copy_clipboard` 两条输出路径同时启用 `750 ms` 冷却守卫 + `3 s` SHA-256 文本哈希双层抑制，确保语音转写结果绝不污染剪贴板历史）。
+- **录音和上屏**　PipeWire 采集 16 kHz 音频。普通听写自动上屏时，用 `wl-clipboard` 临时写入文字，经 `/dev/uinput` 发送 `Shift+Insert`，再尝试恢复原剪贴板文字。仅复制时优先直接交给 GNOME 扩展，旧版或未启用扩展时改用 `wl-copy`。两条路径都用 750 ms 冷却期和 3 秒文本哈希检查来减少听写内容进入剪贴板历史。
 - **后台静默驻留**：开启「常规与诊断 → 开机静默到托盘」后自动管理 `~/.config/autostart/koe.desktop`（`Exec=koe --background`），登录时静默进入顶栏不弹主窗口；关闭主窗口仅隐藏到后台，如需完全退出可点击侧边栏左下角 **「退出 Koe」** 或顶栏菜单「退出」。
 
 ### 4. 安全加密与验证更新
