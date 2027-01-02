@@ -25,9 +25,9 @@ use crate::clipboard_bridge::{
 use crate::dbus_shell::{ShellCommand, ShellSnapshot, spawn_shell_dbus_service};
 use crate::page_about::AboutPage;
 use crate::page_accuracy::AccuracyPage;
+use crate::page_asr::AsrPage;
 use crate::page_audio::AudioPage;
 use crate::page_clipboard::{ClipboardItemOp, ClipboardPage, spawn_clipboard_item_op};
-use crate::page_doubao::DoubaoPage;
 use crate::page_history::HistoryPage;
 use crate::page_system::SystemPage;
 use crate::page_voice::VoicePage;
@@ -72,6 +72,7 @@ const KNOWN_SUBPAGE_TAGS: &[&str] = &[
     "clipboard-settings",
     "accuracy-context",
     "accuracy-hotwords",
+    "accuracy-replacements",
     "system-logs",
 ];
 
@@ -91,7 +92,7 @@ pub fn page_index_and_title(name: &str) -> (i32, &'static str) {
         "history" => (2, "转写历史"),
         "audio" => (3, "音频采集"),
         "accuracy" => (4, "识别与词库"),
-        "doubao" => (5, "豆包 ASR"),
+        "doubao" => (5, "语音引擎"),
         "system" | "doctor" => (6, "常规与诊断"),
         "about" => (7, "关于"),
         _ => (0, "语音输入"),
@@ -104,7 +105,7 @@ pub fn page_name_and_title_for_index(idx: i32) -> (&'static str, &'static str) {
         2 => ("history", "转写历史"),
         3 => ("audio", "音频采集"),
         4 => ("accuracy", "识别与词库"),
-        5 => ("doubao", "豆包 ASR"),
+        5 => ("doubao", "语音引擎"),
         6 => ("system", "常规与诊断"),
         7 => ("about", "关于"),
         _ => ("voice", "语音输入"),
@@ -676,7 +677,7 @@ fn build_primary_ui(
         ("history", "document-open-recent-symbolic", "转写历史"),
         ("audio", "audio-card-symbolic", "音频采集"),
         ("accuracy", "accessories-dictionary-symbolic", "识别与词库"),
-        ("doubao", "network-server-symbolic", "豆包 ASR"),
+        ("doubao", "network-server-symbolic", "语音引擎"),
         ("system", "emblem-system-symbolic", "常规与诊断"),
         ("about", "help-about-symbolic", "关于"),
     ];
@@ -829,6 +830,15 @@ fn build_primary_ui(
         })
     };
 
+    let open_asr_cb: Rc<dyn Fn()> = {
+        let ui_slot = Rc::clone(&ui_weak_slot);
+        Rc::new(move || {
+            if let Some(ui) = ui_slot.borrow().as_ref().and_then(Weak::upgrade) {
+                ui.select_page("doubao");
+            }
+        })
+    };
+
     let voice_page = VoicePage::new(
         hooks.state.clone(),
         &initial_doctor,
@@ -840,6 +850,7 @@ fn build_primary_ui(
         toast_overlay.clone(),
         hooks.tokio_handle.clone(),
         open_diag_cb,
+        open_asr_cb,
     );
 
     let audio_page = AudioPage::new(
@@ -861,6 +872,10 @@ fn build_primary_ui(
         let nav_ref = nav_view.clone();
         Rc::new(move || push_subpage_by_tag_safe(&nav_ref, "accuracy-hotwords"))
     };
+    let on_open_replacements: Rc<dyn Fn()> = {
+        let nav_ref = nav_view.clone();
+        Rc::new(move || push_subpage_by_tag_safe(&nav_ref, "accuracy-replacements"))
+    };
     let accuracy_page = AccuracyPage::new(
         hooks.state.clone(),
         hooks.config_path.clone(),
@@ -871,13 +886,15 @@ fn build_primary_ui(
         hooks.tokio_handle.clone(),
         on_open_context,
         on_open_hotwords,
+        on_open_replacements,
     );
 
-    let doubao_page = DoubaoPage::new(
+    let asr_page = AsrPage::new(
         hooks.state.clone(),
         hooks.config_path.clone(),
         hooks.key_path.clone(),
         config_save_lock.clone(),
+        window.clone(),
         toast_overlay.clone(),
         hooks.tokio_handle.clone(),
     );
@@ -1092,7 +1109,7 @@ fn build_primary_ui(
         on_update_badge,
     );
 
-    // Register all 8 static root pages and 4 subpages once with Libadwaita NavigationView
+    // Register all 8 static root pages and 5 subpages once with Libadwaita NavigationView
     // so replace_with_tags / push_by_tag remain reliable even during active pop transitions.
     for page in [
         &voice_page.nav_page,
@@ -1100,12 +1117,13 @@ fn build_primary_ui(
         &history_page.nav_page,
         &audio_page.nav_page,
         &accuracy_page.nav_page,
-        &doubao_page.nav_page,
+        &asr_page.nav_page,
         &system_page.nav_page,
         &about_page.nav_page,
         &clipboard_page.settings_subpage,
         &accuracy_page.context_subpage,
         &accuracy_page.hotwords_subpage,
+        &accuracy_page.replacements_subpage,
         &system_page.logs_subpage,
     ] {
         nav_view.add(page);
@@ -1405,7 +1423,7 @@ fn build_primary_ui(
                         voice_page.apply_config_to_widgets(&cfg);
                         audio_page.apply_config_to_widgets(&cfg);
                         accuracy_page.apply_config_to_widgets(&cfg);
-                        doubao_page.apply_config_to_widgets(&cfg);
+                        asr_page.apply_config_to_widgets(&cfg);
                         system_page.apply_config_to_widgets(&cfg);
                         about_page.apply_config_to_widgets(&cfg);
                         clipboard_page.apply_config_to_widgets(&cfg);
@@ -1999,7 +2017,7 @@ mod tests {
         assert_eq!(page_index_and_title("history"), (2, "转写历史"));
         assert_eq!(page_index_and_title("audio"), (3, "音频采集"));
         assert_eq!(page_index_and_title("accuracy"), (4, "识别与词库"));
-        assert_eq!(page_index_and_title("doubao"), (5, "豆包 ASR"));
+        assert_eq!(page_index_and_title("doubao"), (5, "语音引擎"));
         assert_eq!(page_index_and_title("system"), (6, "常规与诊断"));
         assert_eq!(page_index_and_title("doctor"), (6, "常规与诊断"));
         assert_eq!(page_index_and_title("about"), (7, "关于"));
@@ -2010,7 +2028,7 @@ mod tests {
         assert_eq!(page_name_and_title_for_index(2), ("history", "转写历史"));
         assert_eq!(page_name_and_title_for_index(3), ("audio", "音频采集"));
         assert_eq!(page_name_and_title_for_index(4), ("accuracy", "识别与词库"));
-        assert_eq!(page_name_and_title_for_index(5), ("doubao", "豆包 ASR"));
+        assert_eq!(page_name_and_title_for_index(5), ("doubao", "语音引擎"));
         assert_eq!(page_name_and_title_for_index(6), ("system", "常规与诊断"));
         assert_eq!(page_name_and_title_for_index(7), ("about", "关于"));
         assert_eq!(page_name_and_title_for_index(99), ("voice", "语音输入"));
@@ -2100,6 +2118,10 @@ mod tests {
         assert_eq!(
             navigation_target_tags("accuracy", Some("accuracy-hotwords")),
             vec!["accuracy", "accuracy-hotwords"]
+        );
+        assert_eq!(
+            navigation_target_tags("accuracy", Some("accuracy-replacements")),
+            vec!["accuracy", "accuracy-replacements"]
         );
         assert_eq!(
             navigation_target_tags("clipboard", Some("clipboard-settings")),

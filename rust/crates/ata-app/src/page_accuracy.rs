@@ -9,8 +9,10 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 
 use crate::viewmodel::{
-    MAX_HOTWORDS, VIBE_CODING_HOTWORDS, apply_accuracy_patch, apply_context_prompt_patch,
-    apply_hotwords_patch, format_hotwords_multiline, merge_hotwords_text, parse_hotwords_text,
+    MAX_HOTWORDS, VIBE_CODING_HOTWORDS, VIBE_CODING_REPLACEMENTS, apply_accuracy_patch,
+    apply_context_prompt_patch, apply_hotwords_patch, apply_replacements_patch,
+    format_hotwords_multiline, format_replacements_text, merge_hotwords_text,
+    merge_replacements_text, parse_hotwords_text, parse_replacements_text,
 };
 use crate::window::persist_config_mutation_serialized;
 
@@ -20,17 +22,22 @@ pub(crate) struct AccuracyPage {
     pub nav_page: adw::NavigationPage,
     pub context_subpage: adw::NavigationPage,
     pub hotwords_subpage: adw::NavigationPage,
+    pub replacements_subpage: adw::NavigationPage,
     enable_ddc_row: adw::SwitchRow,
     tidy_text_row: adw::SwitchRow,
     recent_context_row: adw::SpinRow,
     context_nav_row: adw::ActionRow,
     hotwords_nav_row: adw::ActionRow,
+    replacements_nav_row: adw::ActionRow,
     context_prompt_view: gtk4::TextView,
     hotwords_view: gtk4::TextView,
     hotwords_count_label: gtk4::Label,
+    replacements_view: gtk4::TextView,
+    replacements_count_label: gtk4::Label,
     suppress_signals: Cell<bool>,
     last_saved_prompt: RefCell<String>,
     last_saved_hotwords: RefCell<String>,
+    last_saved_replacements: RefCell<String>,
 
     state: Arc<AppState>,
     config_path: PathBuf,
@@ -52,6 +59,7 @@ impl AccuracyPage {
         tokio_handle: tokio::runtime::Handle,
         on_open_context: Rc<dyn Fn()>,
         on_open_hotwords: Rc<dyn Fn()>,
+        on_open_replacements: Rc<dyn Fn()>,
     ) -> Rc<Self> {
         let initial_cfg = state.current_config();
 
@@ -120,8 +128,15 @@ impl AccuracyPage {
             .build();
         hotwords_nav_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
 
+        let replacements_nav_row = adw::ActionRow::builder()
+            .title("纠错替换表")
+            .activatable(true)
+            .build();
+        replacements_nav_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+
         editor_group.add(&context_nav_row);
         editor_group.add(&hotwords_nav_row);
+        editor_group.add(&replacements_nav_row);
         root_content.append(&editor_group);
 
         let root_clamp = adw::Clamp::builder()
@@ -304,22 +319,108 @@ impl AccuracyPage {
             .child(&hw_toolbar)
             .build();
 
+        // ── Subpage 3: 纠错替换表 ────────────────────────────────────────
+        let rp_box = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(12)
+            .margin_top(16)
+            .margin_bottom(24)
+            .margin_start(18)
+            .margin_end(18)
+            .vexpand(true)
+            .build();
+
+        let replacements_count_label = gtk4::Label::builder()
+            .label("已配置 0 条规则")
+            .xalign(0.0)
+            .css_classes(["heading"])
+            .build();
+        rp_box.append(&replacements_count_label);
+
+        let rp_actions = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Horizontal)
+            .spacing(8)
+            .build();
+        let import_dev_rp_btn = gtk4::Button::builder()
+            .label("导入常用开发纠错")
+            .build();
+        let dedup_rp_btn = gtk4::Button::builder()
+            .label("去重整理")
+            .css_classes(["flat"])
+            .build();
+        rp_actions.append(&import_dev_rp_btn);
+        rp_actions.append(&dedup_rp_btn);
+        rp_box.append(&rp_actions);
+
+        let rp_hint = gtk4::Label::builder()
+            .label("每行一条规则，格式为 原文 => 替换后（也支持 ->，# 注释与空行自动忽略）。按最长原文单遍替换，对所有 16 种语音引擎生效。")
+            .xalign(0.0)
+            .wrap(true)
+            .css_classes(["caption", "dim-label"])
+            .build();
+        rp_box.append(&rp_hint);
+
+        let replacements_view = gtk4::TextView::builder()
+            .wrap_mode(gtk4::WrapMode::WordChar)
+            .top_margin(10)
+            .bottom_margin(10)
+            .left_margin(12)
+            .right_margin(12)
+            .css_classes(["monospace"])
+            .build();
+        let rp_scroller = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .min_content_height(300)
+            .vexpand(true)
+            .css_classes(["card"])
+            .child(&replacements_view)
+            .build();
+        rp_box.append(&rp_scroller);
+
+        let rp_clamp = adw::Clamp::builder()
+            .maximum_size(820)
+            .vexpand(true)
+            .child(&rp_box)
+            .build();
+        let rp_header = adw::HeaderBar::new();
+        let save_rp_btn = gtk4::Button::builder()
+            .label("保存替换表")
+            .css_classes(["suggested-action"])
+            .build();
+        rp_header.pack_end(&save_rp_btn);
+        let rp_toolbar = adw::ToolbarView::new();
+        rp_toolbar.add_top_bar(&rp_header);
+        rp_toolbar.set_content(Some(&rp_clamp));
+
+        let replacements_subpage = adw::NavigationPage::builder()
+            .tag("accuracy-replacements")
+            .title("纠错替换表")
+            .child(&rp_toolbar)
+            .build();
+
         let initial_hotwords_text = format_hotwords_multiline(&initial_cfg.voice.hotwords);
+        let initial_replacements_text =
+            format_replacements_text(&initial_cfg.voice.replacements);
         let page = Rc::new(Self {
             nav_page,
             context_subpage,
             hotwords_subpage,
+            replacements_subpage,
             enable_ddc_row,
             tidy_text_row,
             recent_context_row,
             context_nav_row,
             hotwords_nav_row,
+            replacements_nav_row,
             context_prompt_view,
             hotwords_view,
             hotwords_count_label,
+            replacements_view,
+            replacements_count_label,
             suppress_signals: Cell::new(false),
             last_saved_prompt: RefCell::new(initial_cfg.voice.context_prompt.clone()),
             last_saved_hotwords: RefCell::new(initial_hotwords_text.clone()),
+            last_saved_replacements: RefCell::new(initial_replacements_text.clone()),
             state,
             config_path,
             key_path,
@@ -334,6 +435,9 @@ impl AccuracyPage {
         page.hotwords_view
             .buffer()
             .set_text(&initial_hotwords_text);
+        page.replacements_view
+            .buffer()
+            .set_text(&initial_replacements_text);
         page.apply_config_to_widgets(&initial_cfg);
 
         // Navigation row triggers.
@@ -342,6 +446,9 @@ impl AccuracyPage {
         });
         page.hotwords_nav_row.connect_activated(move |_| {
             (on_open_hotwords)();
+        });
+        page.replacements_nav_row.connect_activated(move |_| {
+            (on_open_replacements)();
         });
 
         // Root switches & spin auto-save.
@@ -450,6 +557,50 @@ impl AccuracyPage {
             });
         }
 
+        // Replacements subpage actions.
+        {
+            let p = Rc::clone(&page);
+            page.replacements_view.buffer().connect_changed(move |_| {
+                p.refresh_replacements_count();
+            });
+        }
+        {
+            let p = Rc::clone(&page);
+            import_dev_rp_btn.connect_clicked(move |_| {
+                let current = text_view_content(&p.replacements_view);
+                let (merged, added) = merge_replacements_text(&current, VIBE_CODING_REPLACEMENTS);
+                let total = parse_replacements_text(&merged).len();
+                p.replacements_view.buffer().set_text(&merged);
+                p.refresh_replacements_count();
+                let toast = if added > 0 {
+                    format!("已导入 {added} 条常用开发纠错（共 {total} 条）并生效")
+                } else {
+                    format!("常用开发纠错已在当前规则中（共 {total} 条）")
+                };
+                p.persist_replacements(&toast);
+            });
+        }
+        {
+            let p = Rc::clone(&page);
+            dedup_rp_btn.connect_clicked(move |_| {
+                let items = parse_replacements_text(&text_view_content(&p.replacements_view));
+                let formatted = format_replacements_text(&items);
+                p.replacements_view.buffer().set_text(&formatted);
+                p.refresh_replacements_count();
+                p.persist_replacements(&format!(
+                    "已去重整理纠错替换表（共 {} 条）并生效",
+                    items.len()
+                ));
+            });
+        }
+        {
+            let p = Rc::clone(&page);
+            save_rp_btn.connect_clicked(move |_| {
+                let count = parse_replacements_text(&text_view_content(&p.replacements_view)).len();
+                p.persist_replacements(&format!("纠错替换表已保存（共 {count} 条）"));
+            });
+        }
+
         page
     }
 
@@ -479,8 +630,15 @@ impl AccuracyPage {
             *self.last_saved_hotwords.borrow_mut() = formatted_hw;
         }
 
+        let formatted_rp = format_replacements_text(&cfg.voice.replacements);
+        if *self.last_saved_replacements.borrow() != formatted_rp {
+            self.replacements_view.buffer().set_text(&formatted_rp);
+            *self.last_saved_replacements.borrow_mut() = formatted_rp;
+        }
+
         self.refresh_summary_subtitles(cfg);
         self.refresh_hotwords_count();
+        self.refresh_replacements_count();
         self.suppress_signals.set(false);
     }
 
@@ -496,12 +654,27 @@ impl AccuracyPage {
         let hw_count = cfg.voice.hotwords.len();
         self.hotwords_nav_row
             .set_subtitle(&format!("已配置 {hw_count} / {MAX_HOTWORDS} 个热词"));
+
+        let rp_count = cfg.voice.replacements.len();
+        if rp_count == 0 {
+            self.replacements_nav_row
+                .set_subtitle("未配置，点击添加常见误识别纠错或快捷词组");
+        } else {
+            self.replacements_nav_row
+                .set_subtitle(&format!("已配置 {rp_count} 条自定义替换（如 AS2 -> ASR）"));
+        }
     }
 
     fn refresh_hotwords_count(&self) {
         let count = parse_hotwords_text(&text_view_content(&self.hotwords_view)).len();
         self.hotwords_count_label
             .set_text(&format!("已配置 {count} / {MAX_HOTWORDS} 词"));
+    }
+
+    fn refresh_replacements_count(&self) {
+        let count = parse_replacements_text(&text_view_content(&self.replacements_view)).len();
+        self.replacements_count_label
+            .set_text(&format!("已配置 {count} 条规则"));
     }
 
     fn persist_accuracy_toggles(self: &Rc<Self>) {
@@ -529,6 +702,16 @@ impl AccuracyPage {
         *self.last_saved_hotwords.borrow_mut() = normalized;
         self.persist_mutation(
             move |current| Ok(apply_hotwords_patch(current, &raw)),
+            Some(toast_msg.to_string()),
+        );
+    }
+
+    fn persist_replacements(self: &Rc<Self>, toast_msg: &str) {
+        let items = parse_replacements_text(&text_view_content(&self.replacements_view));
+        let normalized = format_replacements_text(&items);
+        *self.last_saved_replacements.borrow_mut() = normalized;
+        self.persist_mutation(
+            move |current| Ok(apply_replacements_patch(current, items)),
             Some(toast_msg.to_string()),
         );
     }

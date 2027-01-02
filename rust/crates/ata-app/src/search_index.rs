@@ -166,11 +166,35 @@ pub const SEARCH_ENTRIES: &[SearchEntry] = &[
         subpage_tag: Some("accuracy-hotwords"),
         keywords: "hotwords dictionary vibe coding import export 热词 词库 术语 导入 导出 去重",
     },
-    // ── 豆包 ASR (doubao) ────────────────────────────────────────────
+    SearchEntry {
+        id: "accuracy-replacements",
+        title: "纠错替换表",
+        path_label: "识别与词库 → 纠错替换表",
+        page_id: "accuracy",
+        subpage_tag: Some("accuracy-replacements"),
+        keywords: "replacement replace correction snippet AS2 ASR GTP GPL 替换 纠错 词组 箭头函数 双冒号",
+    },
+    // ── 语音引擎 (doubao tag preserved for compatibility) ────────────
+    SearchEntry {
+        id: "asr-primary-provider",
+        title: "主语音引擎",
+        path_label: "语音引擎 · 当前语音引擎",
+        page_id: "doubao",
+        subpage_tag: None,
+        keywords: "asr engine provider doubao 豆包 火山 讯飞 xfyun 星火 听写 moss 小米 mimo tokenplan 百炼 dashscope qwen 硅基流动 siliconflow gemini groq mistral voxtral deepgram whisper realtime 本地离线 插件 custom-command 语音引擎",
+    },
+    SearchEntry {
+        id: "asr-backup-provider",
+        title: "备用故障转移引擎",
+        path_label: "语音引擎 · 当前语音引擎",
+        page_id: "doubao",
+        subpage_tag: None,
+        keywords: "backup failover fallback 备用 故障转移 容灾 回退 自动切换",
+    },
     SearchEntry {
         id: "doubao-app-key",
         title: "App Key（火山 APP ID）",
-        path_label: "豆包 ASR · 火山引擎认证",
+        path_label: "语音引擎 · 豆包流式 ASR",
         page_id: "doubao",
         subpage_tag: None,
         keywords: "doubao asr app key id volcengine 豆包 火山 引擎 认证 密钥",
@@ -178,23 +202,23 @@ pub const SEARCH_ENTRIES: &[SearchEntry] = &[
     SearchEntry {
         id: "doubao-access-key",
         title: "Access Key（火山 Access Token）",
-        path_label: "豆包 ASR · 火山引擎认证",
+        path_label: "语音引擎 · 豆包流式 ASR",
         page_id: "doubao",
         subpage_tag: None,
         keywords: "doubao asr access key token 豆包 火山 令牌 密钥",
     },
     SearchEntry {
         id: "doubao-api-key",
-        title: "API Key（X-Api-Key 单密钥）",
-        path_label: "豆包 ASR · 火山引擎认证",
+        title: "API Key（X-Api-Key / 通用令牌）",
+        path_label: "语音引擎 · 认证与连接",
         page_id: "doubao",
         subpage_tag: None,
-        keywords: "doubao asr api key x-api-key 豆包 火山 单密钥 认证",
+        keywords: "doubao asr api key x-api-key bearer token 豆包 火山 单密钥 认证 密钥",
     },
     SearchEntry {
         id: "doubao-resource-id",
         title: "服务版本预设与 Resource ID",
-        path_label: "豆包 ASR · 模型与连接",
+        path_label: "语音引擎 · 豆包流式 ASR",
         page_id: "doubao",
         subpage_tag: None,
         keywords: "doubao resource id preset 2.0 1.0 test connection 豆包 模型 版本 预设 测试 连接",
@@ -371,5 +395,42 @@ mod tests {
         assert!(updates.iter().any(|e| e.page_id == "about"));
 
         assert!(filter_search_entries("不存在的设置项xyz123").is_empty());
+    }
+
+    #[test]
+    fn finds_moss_mimo_whisper_and_custom_plugin_entries() {
+        for q in [
+            "moss",
+            "mimo",
+            "whisper",
+            "custom-command",
+            "插件",
+            "xfyun",
+            "讯飞",
+            "gemini",
+            "groq",
+            "mistral",
+            "deepgram",
+            "siliconflow",
+            "qwen",
+        ] {
+            let hits = filter_search_entries(q);
+            assert!(
+                hits.iter().any(|e| e.page_id == "doubao"),
+                "expected query {q:?} to match voice engine page"
+            );
+        }
+
+        let backup_hits = filter_search_entries("备用");
+        assert!(
+            backup_hits
+                .iter()
+                .any(|e| e.page_id == "doubao" && e.id == "asr-backup-provider")
+        );
+
+        let repl_hits = filter_search_entries("纠错");
+        assert!(repl_hits.iter().any(|e| {
+            e.page_id == "accuracy" && e.subpage_tag == Some("accuracy-replacements")
+        }));
     }
 }

@@ -1,19 +1,21 @@
 # Koe 配置文件示例（Fedora Linux 44–45 GNOME 50/51 Wayland）
 # 默认路径：~/.config/koe/config.toml
-# 首次启动后，敏感凭据（app_key / access_key / api_key）会自动以 AES-256-GCM 加密为 enc:<base64>
-# 密钥文件保存在 ~/.config/koe/key（权限 0600），也可直接在 Koe 图形界面中修改所有设置。
+# 首次启动后，敏感凭据（app_key / access_key / api_key / app_id / api_secret / extra_env 等）
+# 会自动以 AES-256-GCM 加密为 enc:<base64>；密钥文件保存在 ~/.config/koe/key（权限 0600）。
+# 也可直接在 Koe 图形界面「语音引擎」与「识别与词库」中管理所有设置。
 
 [app]
 autostart = false                    # 开机静默启动到顶栏托盘（~/.config/autostart/koe.desktop）
 notify_on_error = true               # 识别或设备异常时发送桌面通知
 capsule_enabled = true               # 是否启用原生 GNOME Shell OSD 语音胶囊
 capsule_position = "bottom-center"   # 胶囊位置："bottom-center" | "top-center"
+auto_check_updates = true            # 启动时每 24 小时静默检查一次新版本
 
 [voice]
 enabled = true
 mode = "toggle"                      # 触发模式："toggle"（按一下开/关） | "hold"（按住说话松开结束）
 push_to_talk = "F9"                  # 全局热键，例如 F9 / Alt+F8 / Alt+Super / CapsLock
-language = "zh-CN"                   # 识别语言，例如 "zh-CN" / "en-US"
+language = "zh-CN"                   # 识别语言，例如 "zh-CN" / "en-US" / "auto"
 auto_submit = true                   # true：通过 /dev/uinput Shift+Insert 自动上屏；false：仅复制到剪贴板
 device = ""                          # PipeWire 录音源名称，留空使用系统默认输入设备
 gain = 0                             # 软件增益（0..=10）
@@ -23,18 +25,29 @@ tidy_text = true                     # 本地零延迟句子整洁（句首口�
 recent_context_turns = 5             # 豆包 2.0 dialog_ctx 自动附带最近转写轮数（0..=10，0=关闭）
 context_prompt = "当前场景为软件开发与 Vibe Coding（与 AI 编程助手对话、编写与调试代码），高频涉及中英文混说、编程语言、框架、命令行工具、Linux / Fedora / GNOME / Wayland 与 Git/Docker 技术术语。"
 hotwords = ["Koe", "Fedora", "Wayland", "Libadwaita", "PipeWire", "Vibe Coding", "GitHub Actions"]
+# backup_provider = "moss"           # 可选：主引擎断网/超时/报错时自动用已录音频无缝切换到该备用引擎
+
+# 可选：全局纠错替换表（对所有 16 种语音引擎生效，按最长原文单遍替换）
+# [[voice.replacements]]
+# from = "AS2"
+# to = "ASR"
+# [[voice.replacements]]
+# from = "箭头函数"
+# to = "=>"
 
 [clipboard]
-enabled = true                       # 是否启用 KOE-CopyLite 剪贴板历史集成（全局快捷键通过 GNOME GlobalShortcuts v2 Portal 在界面或系统设置 → 键盘中配置）
+enabled = true                       # 是否启用 KOE-CopyLite 剪贴板历史集成（全局快捷键通过 GNOME GlobalShortcuts v2 Portal 配置）
 auto_paste = true                    # 选中历史条目后自动通过 /dev/uinput 粘贴
 # takeover_super_v = true            # 已弃用，仅为兼容旧配置保留（现已改用 GNOME 官方 GlobalShortcuts v2 Portal）
 max_items = 50                       # 最多保留的非置顶历史条目数（1..=500）
 
-# 当前版本仅支持字节跳动火山引擎豆包流式 ASR（doubao）
-# 获取凭据：https://console.volcengine.com/speech/app
-# 鉴权方式二选一：
-#   1) 经典控制台：填写 app_key（火山 APP ID）+ access_key（火山 Access Token，注意不是 Secret Key）
-#   2) 新版控制台单密钥：填写 api_key（X-Api-Key），此时 app_key 与 access_key 可留空
+# 内置 16 种语音引擎（四大分组，切换主引擎不会覆盖其他引擎已保存的密钥）：
+# - 实时流式：doubao | xfyun-spark | xfyun-iat | openai-realtime
+# - 国内云端：moss | xiaomi-mimo-asr | xiaomi-mimo-asr-TokenPlan | dashscope-qwen-asr | siliconflow
+# - 国际云端：gemini-asr | openai-whisper | groq | mistral-voxtral | deepgram
+# - 本地/扩展：local-whisper | custom-command（外部插件协议 v1，详见 docs/CUSTOM_ASR_PROTOCOL.md）
+
+# ── 示例 1：火山引擎豆包流式 ASR（默认推荐，实时出字） ─────────────────────────
 [[asr_providers]]
 name = "doubao"
 type = "doubao"
@@ -43,3 +56,53 @@ app_key = "your_volcengine_app_id"
 access_key = "your_volcengine_access_token"
 # api_key = "your_volcengine_x_api_key"
 # resource_id = "volc.seedasr.sauc.duration"  # 默认豆包 2.0 小时版；1.0 小时版可改为 "volc.bigasr.sauc.duration"
+
+# ── 示例 2：MOSS 语音转写（录完转写，自动清理说话人与时间戳标记） ──────────────
+# [[asr_providers]]
+# name = "moss"
+# type = "moss"
+# default = false
+# api_key = "your_moss_api_key"
+# base_url = "https://api.mosi.cn/v1/audio/transcriptions"
+# model = "moss-transcribe-diarize-pro"
+# strip_diarization_tags = true
+
+# ── 示例 3：小米 MiMo ASR（标准节点 / Token Plan） ────────────────────────────
+# [[asr_providers]]
+# name = "xiaomi-mimo-asr"
+# type = "xiaomi-mimo-asr" # 或 "xiaomi-mimo-asr-TokenPlan"
+# default = false
+# api_key = "your_mimo_api_key"
+# base_url = "https://api.xiaomimimo.com/v1/chat/completions"
+# model = "mimo-v2.5-asr"
+
+# ── 示例 4：OpenAI Whisper / 本地离线服务（whisper.cpp / vLLM） ───────────────
+# [[asr_providers]]
+# name = "local-whisper"
+# type = "local-whisper" # 或 "openai-whisper"
+# default = false
+# base_url = "http://127.0.0.1:8000/v1/audio/transcriptions"  # 本地回环可留空 api_key
+# model = "whisper-1"
+# api_key = ""
+# allow_empty_key = false
+
+# ── 示例 5：科大讯飞星火 / 语音听写（实时流式） ──────────────────────────────
+# [[asr_providers]]
+# name = "xfyun-spark"
+# type = "xfyun-spark" # 或 "xfyun-iat"
+# default = false
+# app_id = "your_xfyun_app_id"
+# api_key = "your_xfyun_api_key"
+# api_secret = "your_xfyun_api_secret"
+# dwa = "wpgs"
+
+# ── 示例 6：外部插件命令（Koe External ASR Protocol v1） ──────────────────────
+# 详见 docs/CUSTOM_ASR_PROTOCOL.md
+# [[asr_providers]]
+# name = "custom-command"
+# type = "custom-command"
+# default = false
+# command = '"/home/user/bin/koe-asr-plugin.py" {wav}'
+# mode = "wav_file" # 或 "pcm_stream"
+# timeout_ms = 30000
+# extra_env = "MODEL_NAME=large-v3-turbo"

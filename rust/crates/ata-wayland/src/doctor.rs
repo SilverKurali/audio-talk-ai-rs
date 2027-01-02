@@ -531,7 +531,7 @@ fn check_secret_encryption_resolved(
                         "配置中已有加密密钥，但解密钥匙文件 {} 不存在，密钥将无法解密。",
                         key_path.display()
                     )],
-                    fix: "恢复该钥匙文件，或在 Koe 设置中重新保存豆包 ASR 凭据。".to_string(),
+                    fix: "恢复该钥匙文件，或在 Koe 设置的「语音引擎」页面重新保存凭据。".to_string(),
                 };
             }
         };
@@ -569,57 +569,304 @@ fn check_secret_encryption_resolved(
     }
 }
 
-pub fn check_asr_config(cfg: &Config) -> Check {
-    let Some(doubao) = cfg.resolve_doubao_provider() else {
-        return Check {
-            name: "豆包流式 ASR 配置".to_string(),
-            ok: false,
-            severity: Severity::Warning,
-            detail: "未配置豆包流式 ASR (doubao) 凭据".to_string(),
-            notes: Vec::new(),
-            fix: "请在 Koe 窗口的“语音与豆包 ASR”页面填写火山 APP ID + Access Token（或新版单密钥 API Key），2.0 小时版 Resource ID 为 volc.seedasr.sauc.duration。"
-                .to_string(),
+fn is_loopback_endpoint(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let after_scheme = trimmed
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(trimmed);
+    let authority = after_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let host_port = authority
+        .rsplit_once('@')
+        .map(|(_, hp)| hp)
+        .unwrap_or(authority);
+    let host = if let Some(rest) = host_port.strip_prefix('[') {
+        let Some((v6, _)) = rest.split_once(']') else {
+            return false;
         };
+        v6
+    } else if host_port.matches(':').count() == 1 {
+        host_port.split_once(':').map(|(h, _)| h).unwrap_or(host_port)
+    } else {
+        host_port
     };
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost" || lower.ends_with(".localhost") {
+        return true;
+    }
+    if host
+        .parse::<std::net::Ipv4Addr>()
+        .is_ok_and(|ip| ip.is_loopback())
+    {
+        return true;
+    }
+    host.parse::<std::net::Ipv6Addr>()
+        .is_ok_and(|ip| ip.is_loopback())
+}
 
-    let has_api_key = !doubao.api_key.trim().is_empty();
-    let has_pair = !doubao.app_key.trim().is_empty() && !doubao.access_key.trim().is_empty();
+fn split_command_executable(raw: &str) -> Result<String, String> {
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut chars = raw.chars();
 
-    if !has_api_key && !has_pair {
-        let mut missing = Vec::new();
-        if doubao.app_key.trim().is_empty() {
-            missing.push("app_key (火山 APP ID)");
+    while let Some(ch) = chars.next() {
+        match ch {
+            c if c.is_ascii_whitespace() => {
+                if in_token {
+                    return Ok(current);
+                }
+            }
+            '\'' => {
+                in_token = true;
+                let mut closed = false;
+                for inner in chars.by_ref() {
+                    if inner == '\'' {
+                        closed = true;
+                        break;
+                    }
+                    current.push(inner);
+                }
+                if !closed {
+                    return Err("命令中存在未闭合的单引号".to_string());
+                }
+            }
+            '"' => {
+                in_token = true;
+                let mut closed = false;
+                while let Some(inner) = chars.next() {
+                    match inner {
+                        '"' => {
+                            closed = true;
+                            break;
+                        }
+                        '\\' => match chars.next() {
+                            Some(esc @ ('"' | '\\' | '$' | '`' | '\n')) => {
+                                if esc != '\n' {
+                                    current.push(esc);
+                                }
+                            }
+                            Some(other) => {
+                                current.push('\\');
+                                current.push(other);
+                            }
+                            None => {
+                                return Err("命令中存在未闭合的双引号".to_string());
+                            }
+                        },
+                        other => current.push(other),
+                    }
+                }
+                if !closed {
+                    return Err("命令中存在未闭合的双引号".to_string());
+                }
+            }
+            '\\' => {
+                in_token = true;
+                match chars.next() {
+                    Some('\n') => {}
+                    Some(esc) => current.push(esc),
+                    None => return Err("命令末尾存在悬空的反斜杠转义".to_string()),
+                }
+            }
+            other => {
+                in_token = true;
+                current.push(other);
+            }
         }
-        if doubao.access_key.trim().is_empty() {
-            missing.push("access_key (火山 Access Token)");
-        }
-        return Check {
-            name: "豆包流式 ASR 配置".to_string(),
-            ok: false,
-            severity: Severity::Warning,
-            detail: format!(
-                "豆包流式 ASR (doubao) 缺少必填字段：{}（或填写新版 api_key）",
-                missing.join(", ")
-            ),
-            notes: Vec::new(),
-            fix: "请在 Koe 窗口的“语音与豆包 ASR”页面补全火山 APP ID 与 Access Token（不是 Secret Key），或填写新版单密钥 API Key。"
-                .to_string(),
-        };
     }
 
-    let auth_mode = if has_api_key {
-        "X-Api-Key"
+    if in_token && !current.is_empty() {
+        Ok(current)
     } else {
-        "APP ID + Access Token"
+        Err("执行命令为空".to_string())
+    }
+}
+
+fn provider_default_endpoint(provider_type: &str) -> &'static str {
+    match provider_type {
+        "moss" => "https://api.mosi.cn/v1/audio/transcriptions",
+        "xiaomi-mimo-asr" => "https://api.xiaomimimo.com/v1/chat/completions",
+        "xiaomi-mimo-asr-TokenPlan" => "https://token-plan-cn.xiaomimimo.com/v1/chat/completions",
+        "dashscope-qwen-asr" => "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions",
+        "siliconflow" => "https://api.siliconflow.cn/v1/audio/transcriptions",
+        "gemini-asr" => "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        "openai-whisper" => "https://api.openai.com/v1/audio/transcriptions",
+        "groq" => "https://api.groq.com/openai/v1/audio/transcriptions",
+        "mistral-voxtral" => "https://api.mistral.ai/v1/audio/transcriptions",
+        "deepgram" => "https://api.deepgram.com/v1/listen",
+        "openai-realtime" => "wss://api.openai.com/v1/realtime?intent=transcription",
+        "local-whisper" => "http://127.0.0.1:8000/v1/audio/transcriptions",
+        _ => "",
+    }
+}
+
+pub fn check_asr_config(cfg: &Config) -> Check {
+    const CHECK_NAME: &str = "语音引擎 (ASR) 配置";
+    const OPEN_PAGE_FIX: &str = "请在 Koe 窗口的「语音引擎」页面选择并补全当前引擎凭据或连接参数。";
+
+    let Some(active) = cfg.resolve_active_asr_provider() else {
+        return Check {
+            name: CHECK_NAME.to_string(),
+            ok: false,
+            severity: Severity::Warning,
+            detail: "未配置语音引擎 (ASR) 凭据".to_string(),
+            notes: Vec::new(),
+            fix: "请在 Koe 窗口的「语音引擎」页面选择并配置语音引擎（豆包、讯飞、MOSS、小米 MiMo、OpenAI Whisper、本地离线服务或外部插件命令）。"
+                .to_string(),
+        };
     };
-    let resource_id = doubao.resource_id.trim();
-    Check {
-        name: "豆包流式 ASR 配置".to_string(),
+
+    let ptype = active.provider_type.trim();
+    let backup_suffix = cfg
+        .resolve_backup_asr_provider()
+        .map(|b| format!("，备用引擎={}", b.provider_type))
+        .unwrap_or_default();
+
+    let ok_check = |detail: String| Check {
+        name: CHECK_NAME.to_string(),
         ok: true,
         severity: Severity::Warning,
-        detail: format!("豆包流式 ASR (doubao) 已配置（鉴权={auth_mode}, resource_id={resource_id}）"),
+        detail: format!("{detail}{backup_suffix}"),
         notes: Vec::new(),
         fix: String::new(),
+    };
+    let warn_check = |detail: String, fix: &str| Check {
+        name: CHECK_NAME.to_string(),
+        ok: false,
+        severity: Severity::Warning,
+        detail,
+        notes: Vec::new(),
+        fix: fix.to_string(),
+    };
+
+    match ptype {
+        "doubao" => {
+            let has_api_key = !active.api_key.trim().is_empty();
+            let has_pair =
+                !active.app_key.trim().is_empty() && !active.access_key.trim().is_empty();
+            if !has_api_key && !has_pair {
+                let mut missing = Vec::new();
+                if active.app_key.trim().is_empty() {
+                    missing.push("app_key (火山 APP ID)");
+                }
+                if active.access_key.trim().is_empty() {
+                    missing.push("access_key (火山 Access Token)");
+                }
+                return warn_check(
+                    format!(
+                        "豆包流式 ASR (doubao) 缺少必填字段：{}（或填写新版 api_key）",
+                        missing.join(", ")
+                    ),
+                    "请在 Koe 窗口的「语音引擎」页面补全火山 APP ID 与 Access Token（不是 Secret Key），或填写新版单密钥 API Key。",
+                );
+            }
+            let auth_mode = if has_api_key {
+                "X-Api-Key"
+            } else {
+                "APP ID + Access Token"
+            };
+            ok_check(format!(
+                "豆包流式 ASR (doubao) 已配置（鉴权={auth_mode}, resource_id={}）",
+                active.resource_id.trim()
+            ))
+        }
+        "xfyun-spark" | "xfyun-iat" => {
+            let mut missing = Vec::new();
+            if active.app_id.trim().is_empty() {
+                missing.push("app_id");
+            }
+            if active.api_key.trim().is_empty() {
+                missing.push("api_key");
+            }
+            if active.api_secret.trim().is_empty() {
+                missing.push("api_secret");
+            }
+            if !missing.is_empty() {
+                return warn_check(
+                    format!("{ptype} 缺少必填字段：{}", missing.join(", ")),
+                    "请在 Koe 窗口的「语音引擎」页面补全讯飞 App ID、API Key 与 API Secret。",
+                );
+            }
+            ok_check(format!("{ptype} 已配置（HMAC-SHA256 鉴权就绪）"))
+        }
+        "custom-command" => {
+            let raw_cmd = active.command.trim();
+            if raw_cmd.is_empty() {
+                return warn_check(
+                    "外部插件命令 (custom-command) 未填写执行命令".to_string(),
+                    "请在 Koe 窗口的「语音引擎」页面填写可执行命令路径或脚本（详见 docs/CUSTOM_ASR_PROTOCOL.md）。",
+                );
+            }
+            let exe = match split_command_executable(raw_cmd) {
+                Ok(e) => e,
+                Err(err) => {
+                    return warn_check(
+                        format!("外部插件命令 (custom-command) 命令格式无效：{err}"),
+                        OPEN_PAGE_FIX,
+                    );
+                }
+            };
+            if find_in_path(&exe).is_none() {
+                return warn_check(
+                    format!("外部插件命令 (custom-command) 找不到可执行文件：{exe}"),
+                    "请确认命令路径存在且具备可执行权限 (chmod +x)，或位于 PATH 中。",
+                );
+            }
+            let mode = if active.mode.trim().is_empty() {
+                "wav_file"
+            } else {
+                active.mode.trim()
+            };
+            ok_check(format!(
+                "外部插件命令 (custom-command) 已配置（命令={exe}, 模式={mode}）"
+            ))
+        }
+        "moss"
+        | "xiaomi-mimo-asr"
+        | "xiaomi-mimo-asr-TokenPlan"
+        | "dashscope-qwen-asr"
+        | "siliconflow"
+        | "gemini-asr"
+        | "openai-whisper"
+        | "groq"
+        | "mistral-voxtral"
+        | "deepgram"
+        | "openai-realtime"
+        | "local-whisper" => {
+            let effective_url = if active.base_url.trim().is_empty() {
+                provider_default_endpoint(ptype)
+            } else {
+                active.base_url.trim()
+            };
+            let has_key = !active.api_key.trim().is_empty();
+            let loopback = is_loopback_endpoint(effective_url);
+            if !has_key && !loopback && !active.allow_empty_key {
+                return warn_check(
+                    format!(
+                        "{ptype} 缺少必填字段：api_key（非回环地址需要 API Key，或开启允许留空）"
+                    ),
+                    OPEN_PAGE_FIX,
+                );
+            }
+            let auth_desc = if has_key {
+                "API Key"
+            } else if loopback {
+                "本地回环免密钥"
+            } else {
+                "允许留空密钥"
+            };
+            ok_check(format!("{ptype} 已配置（鉴权={auth_desc}）"))
+        }
+        other => warn_check(
+            format!("未知语音引擎类型：{other}"),
+            "请在 Koe 窗口的「语音引擎」页面重新选择受支持的语音引擎。",
+        ),
     }
 }
 
@@ -714,25 +961,37 @@ mod tests {
     }
 
     #[test]
-    fn asr_check_validates_doubao_credentials_only() {
-        // Empty config -> warning failure
+    fn check_asr_config_validates_moss_mimo_localhost_whisper_and_custom_command() {
+        let assert_no_emoji = |chk: &Check| {
+            for s in [&chk.name, &chk.detail, &chk.fix] {
+                assert!(
+                    !s.chars().any(|c| {
+                        matches!(c as u32, 0x1F300..=0x1FAFF | 0x2600..=0x27BF | 0xFE0F)
+                    }),
+                    "doctor check must not contain emoji: {s:?}"
+                );
+            }
+            for note in &chk.notes {
+                assert!(
+                    !note.chars().any(|c| {
+                        matches!(c as u32, 0x1F300..=0x1FAFF | 0x2600..=0x27BF | 0xFE0F)
+                    }),
+                    "doctor check note must not contain emoji: {note:?}"
+                );
+            }
+            assert!(
+                !chk.fix.contains("语音与豆包 ASR") && !chk.detail.contains("语音与豆包 ASR"),
+                "stale page reference in doctor check: {chk:?}"
+            );
+        };
+
+        // Empty config -> warning failure pointing to 语音引擎
         let empty_cfg = Config::default();
         let chk_empty = check_asr_config(&empty_cfg);
         assert!(!chk_empty.ok);
         assert_eq!(chk_empty.severity, Severity::Warning);
-
-        // Legacy non-Doubao entry only -> still fails Doubao check
-        let mut legacy_only = Config::default();
-        legacy_only.asr_providers.push(AsrProviderConfig {
-            name: "legacy-oai".to_string(),
-            provider_type: "openai-whisper".to_string(),
-            default: true,
-            api_key: "sk-legacy".to_string(),
-            ..Default::default()
-        });
-        let chk_legacy_only = check_asr_config(&legacy_only);
-        assert!(!chk_legacy_only.ok);
-        assert_eq!(chk_legacy_only.severity, Severity::Warning);
+        assert!(chk_empty.fix.contains("语音引擎"));
+        assert_no_emoji(&chk_empty);
 
         // Doubao missing access_key -> flags access_key
         let mut missing_access = Config::default();
@@ -747,55 +1006,18 @@ mod tests {
         assert!(!chk_missing_access.ok);
         assert_eq!(chk_missing_access.severity, Severity::Warning);
         assert!(chk_missing_access.detail.contains("access_key"));
+        assert!(chk_missing_access.fix.contains("语音引擎"));
+        assert_no_emoji(&chk_missing_access);
 
-        // Doubao missing app_key -> flags app_key
-        let mut missing_app = Config::default();
-        missing_app.asr_providers.push(AsrProviderConfig {
-            name: "doubao".to_string(),
-            provider_type: "doubao".to_string(),
-            default: true,
-            access_key: "acc-456".to_string(),
-            ..Default::default()
-        });
-        let chk_missing_app = check_asr_config(&missing_app);
-        assert!(!chk_missing_app.ok);
-        assert_eq!(chk_missing_app.severity, Severity::Warning);
-        assert!(chk_missing_app.detail.contains("app_key"));
-
-        // Valid Doubao credentials pass even when a legacy non-Doubao entry exists as default=true
-        let mut mixed = Config::default();
-        mixed.asr_providers.push(AsrProviderConfig {
-            name: "legacy-oai".to_string(),
-            provider_type: "openai-whisper".to_string(),
-            default: true,
-            api_key: "sk-legacy".to_string(),
-            ..Default::default()
-        });
-        mixed.asr_providers.push(AsrProviderConfig {
-            name: "doubao".to_string(),
-            provider_type: "doubao".to_string(),
-            default: false,
-            app_key: "app-123".to_string(),
-            access_key: "acc-456".to_string(),
-            ..Default::default()
-        });
-        let chk_mixed = check_asr_config(&mixed);
-        assert!(
-            chk_mixed.ok,
-            "expected valid Doubao credentials to pass alongside legacy entry, got: {}",
-            chk_mixed.detail
-        );
-        assert_eq!(chk_mixed.severity, Severity::Warning);
-
-        // Legacy [voice] app_key/access_key fallback resolves via resolve_doubao_provider()
+        // Doubao legacy [voice] fallback passes
         let mut legacy_voice = Config::default();
         legacy_voice.voice.app_key = "app-legacy".to_string();
         legacy_voice.voice.access_key = "acc-legacy".to_string();
         let chk_legacy_voice = check_asr_config(&legacy_voice);
         assert!(chk_legacy_voice.ok);
-        assert_eq!(chk_legacy_voice.severity, Severity::Warning);
+        assert_no_emoji(&chk_legacy_voice);
 
-        // New console single X-Api-Key auth passes without app_key/access_key
+        // Doubao single X-Api-Key auth passes
         let mut api_key_cfg = Config::default();
         api_key_cfg.asr_providers.push(AsrProviderConfig {
             name: "doubao".to_string(),
@@ -809,6 +1031,159 @@ mod tests {
         assert!(chk_api_key.ok);
         assert!(chk_api_key.detail.contains("X-Api-Key"));
         assert!(chk_api_key.detail.contains("volc.seedasr.sauc.duration"));
+        assert_no_emoji(&chk_api_key);
+
+        // MOSS: missing key on default cloud fails; present key passes; localhost empty key passes
+        let mut moss_missing = Config::default();
+        moss_missing.asr_providers.push(AsrProviderConfig {
+            name: "moss".to_string(),
+            provider_type: "moss".to_string(),
+            default: true,
+            ..Default::default()
+        });
+        let chk_moss_missing = check_asr_config(&moss_missing);
+        assert!(!chk_moss_missing.ok);
+        assert!(chk_moss_missing.fix.contains("语音引擎"));
+        assert_no_emoji(&chk_moss_missing);
+
+        let mut moss_key = moss_missing.clone();
+        moss_key.asr_providers[0].api_key = "sk-moss".to_string();
+        let chk_moss_key = check_asr_config(&moss_key);
+        assert!(chk_moss_key.ok);
+        assert_no_emoji(&chk_moss_key);
+
+        let mut moss_local = moss_missing;
+        moss_local.asr_providers[0].base_url = "http://127.0.0.1:8080/v1".to_string();
+        let chk_moss_local = check_asr_config(&moss_local);
+        assert!(chk_moss_local.ok);
+        assert_no_emoji(&chk_moss_local);
+
+        // MiMo: missing key fails; present key passes; backup failover appended
+        let mut mimo_missing = Config::default();
+        mimo_missing.asr_providers.push(AsrProviderConfig {
+            name: "mimo".to_string(),
+            provider_type: "xiaomi-mimo-asr".to_string(),
+            default: true,
+            ..Default::default()
+        });
+        let chk_mimo_missing = check_asr_config(&mimo_missing);
+        assert!(!chk_mimo_missing.ok);
+        assert_no_emoji(&chk_mimo_missing);
+
+        let mut mimo_ok = mimo_missing;
+        mimo_ok.asr_providers[0].api_key = "sk-mimo".to_string();
+        mimo_ok.asr_providers.push(AsrProviderConfig {
+            name: "doubao".to_string(),
+            provider_type: "doubao".to_string(),
+            default: false,
+            api_key: "vk-backup".to_string(),
+            ..Default::default()
+        });
+        mimo_ok.voice.backup_provider = "doubao".to_string();
+        let chk_mimo_ok = check_asr_config(&mimo_ok);
+        assert!(chk_mimo_ok.ok);
+        assert!(
+            chk_mimo_ok.detail.contains("，备用引擎=doubao"),
+            "expected backup suffix in detail, got: {}",
+            chk_mimo_ok.detail
+        );
+        assert_no_emoji(&chk_mimo_ok);
+
+        // xfyun-spark: requires app_id, api_key, api_secret
+        let mut xfyun_missing = Config::default();
+        xfyun_missing.asr_providers.push(AsrProviderConfig {
+            name: "xfyun-spark".to_string(),
+            provider_type: "xfyun-spark".to_string(),
+            default: true,
+            app_id: "1234".to_string(),
+            api_key: "key".to_string(),
+            ..Default::default()
+        });
+        let chk_xfyun_missing = check_asr_config(&xfyun_missing);
+        assert!(!chk_xfyun_missing.ok);
+        assert!(chk_xfyun_missing.detail.contains("api_secret"));
+        assert_no_emoji(&chk_xfyun_missing);
+
+        xfyun_missing.asr_providers[0].api_secret = "secret".to_string();
+        let chk_xfyun_ok = check_asr_config(&xfyun_missing);
+        assert!(chk_xfyun_ok.ok);
+        assert_no_emoji(&chk_xfyun_ok);
+
+        // local-whisper: empty URL defaults to loopback so empty key passes; remote requires key unless allow_empty_key
+        let mut local_default = Config::default();
+        local_default.asr_providers.push(AsrProviderConfig {
+            name: "local-whisper".to_string(),
+            provider_type: "local-whisper".to_string(),
+            default: true,
+            ..Default::default()
+        });
+        let chk_local_default = check_asr_config(&local_default);
+        assert!(chk_local_default.ok, "got: {}", chk_local_default.detail);
+        assert_no_emoji(&chk_local_default);
+
+        let mut local_remote = local_default.clone();
+        local_remote.asr_providers[0].base_url = "https://asr.example.com/v1".to_string();
+        assert!(!check_asr_config(&local_remote).ok);
+        local_remote.asr_providers[0].allow_empty_key = true;
+        assert!(check_asr_config(&local_remote).ok);
+
+        // openai-whisper: localhost and [::1] allow empty key; remote and spoofing hosts require key
+        for ok_url in [
+            "http://localhost:8000/v1/audio/transcriptions",
+            "http://[::1]:8000/v1",
+            "http://127.0.0.1:8080/v1",
+        ] {
+            let mut cfg = Config::default();
+            cfg.asr_providers.push(AsrProviderConfig {
+                name: "oai".to_string(),
+                provider_type: "openai-whisper".to_string(),
+                default: true,
+                base_url: ok_url.to_string(),
+                ..Default::default()
+            });
+            let chk = check_asr_config(&cfg);
+            assert!(chk.ok, "expected loopback URL {ok_url} to pass, got: {}", chk.detail);
+            assert_no_emoji(&chk);
+        }
+        for bad_url in [
+            "https://api.openai.com/v1/audio/transcriptions",
+            "https://localhost.evil.example/v1",
+        ] {
+            let mut cfg = Config::default();
+            cfg.asr_providers.push(AsrProviderConfig {
+                name: "oai".to_string(),
+                provider_type: "openai-whisper".to_string(),
+                default: true,
+                base_url: bad_url.to_string(),
+                ..Default::default()
+            });
+            assert!(!check_asr_config(&cfg).ok, "expected {bad_url} without key to fail");
+        }
+
+        // custom-command: missing command fails, missing binary fails, valid executable passes
+        let mut cc_empty = Config::default();
+        cc_empty.asr_providers.push(AsrProviderConfig {
+            name: "plugin".to_string(),
+            provider_type: "custom-command".to_string(),
+            default: true,
+            ..Default::default()
+        });
+        assert!(!check_asr_config(&cc_empty).ok);
+
+        let mut cc_missing_bin = cc_empty.clone();
+        cc_missing_bin.asr_providers[0].command =
+            "definitely-nonexistent-koe-asr-bin-xyz --flag".to_string();
+        assert!(!check_asr_config(&cc_missing_bin).ok);
+
+        let mut cc_unclosed = cc_empty.clone();
+        cc_unclosed.asr_providers[0].command = "\"/bin/sh".to_string();
+        assert!(!check_asr_config(&cc_unclosed).ok);
+
+        let mut cc_ok = cc_empty;
+        cc_ok.asr_providers[0].command = "/bin/sh -c 'echo ok'".to_string();
+        let chk_cc_ok = check_asr_config(&cc_ok);
+        assert!(chk_cc_ok.ok, "expected /bin/sh to pass, got: {}", chk_cc_ok.detail);
+        assert_no_emoji(&chk_cc_ok);
     }
 
     #[test]

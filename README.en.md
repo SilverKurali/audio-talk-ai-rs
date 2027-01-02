@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/Fedora-44%20%7C%2045-51a2da?style=flat-square&logo=fedora&logoColor=white" alt="Fedora 44 | 45">
   <img src="https://img.shields.io/badge/GNOME-50%20%7C%2051%20Wayland-4a86cf?style=flat-square&logo=gnome&logoColor=white" alt="GNOME 50 | 51 Wayland">
   <img src="https://img.shields.io/badge/Rust-GTK4%20%2B%20Libadwaita-de5833?style=flat-square&logo=rust&logoColor=white" alt="Rust GTK4 + Libadwaita">
-  <img src="https://img.shields.io/badge/ASR-Doubao%20Streaming%202.0-1c71d8?style=flat-square" alt="Doubao Streaming ASR 2.0">
+  <img src="https://img.shields.io/badge/ASR-16%20Providers%20%2B%20Plugin%20v1-1c71d8?style=flat-square" alt="16 Built-in ASR Providers">
   <img src="https://img.shields.io/badge/Package-Fedora%20RPM-cc0000?style=flat-square" alt="Fedora RPM">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Koe--Strict--NC--2.0%20(Strict%20Non--Commercial)-6e40c9?style=flat-square" alt="LicenseRef-Koe-Strict-NC-2.0"></a>
 </p>
@@ -22,9 +22,12 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** **voice-to-text input 
 > **Koe ONLY supports Fedora Linux 44 (GNOME 50) and Fedora Linux 45 (GNOME 51) on Wayland.**
 > All other Linux distributions, desktop environments / compositors (X11, KDE Plasma, Sway, Hyprland, etc.), macOS, and Windows are **NOT supported**.
 
-> **🎙️ ASR Provider**
+> **Multi-Provider ASR & Automatic Failover**
 >
-> Koe currently supports **Doubao Streaming ASR (`doubao`, ByteDance Volcengine)** only — delivering low-latency real-time streaming recognition with live partial text preview directly inside the native GNOME OSD capsule, plus Doubao 2.0 semantic smoothing, multi-turn context memory, and custom hotwords tailored for Vibe Coding terminology.
+> Koe ships with **16 built-in ASR engines** across four categories: **4 streaming** (Doubao Streaming 2.0/1.0, iFlytek Spark, iFlytek IAT, OpenAI Realtime), **5 China Cloud** (MOSS, Xiaomi MiMo, Xiaomi MiMo Token Plan, DashScope Qwen3-ASR, SiliconFlow), **5 Global Cloud** (Google Gemini, OpenAI Whisper, Groq Whisper, Mistral Voxtral, Deepgram Nova-3), and **2 Local/Extensible** (`local-whisper` for whisper.cpp / vLLM and `custom-command` plugins via [docs/CUSTOM_ASR_PROTOCOL.md](docs/CUSTOM_ASR_PROTOCOL.md)).
+> - Streaming providers display live partial transcripts directly inside the native GNOME OSD capsule; batch HTTP providers upload/transcribe immediately when recording finishes and auto-submit cleanly.
+> - **Buffered Automatic Failover** (`voice.backup_provider`): seamlessly retries using already-recorded audio if the primary provider disconnects, times out, or returns an error.
+> - **Custom Correction Replacements** (`voice.replacements`): applies single-pass longest-match text corrections and developer snippet expansions across all 16 engines.
 
 ## Screenshots & Previews
 
@@ -43,13 +46,13 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** **voice-to-text input 
 | ![Koe Accuracy & Vocabulary page](docs/assets/koe-vibe-coding-accuracy.png) | ![Koe About & Updater page](docs/assets/koe-about-page.png) |
 
 <details>
-<summary>Expand to view the other 5 pages (Clipboard Settings / Audio Capture / Doubao ASR / General & Diagnostics / Transcription History)</summary>
+<summary>Expand to view the other 5 pages (Clipboard Settings / Audio Capture / Voice Engine / General & Diagnostics / Transcription History)</summary>
 
 <br>
 
-| Audio Capture (PipeWire Device, Gain & Stop Delay) | Doubao ASR (Encrypted Auth, Presets & Live Test) |
+| Audio Capture (PipeWire Device, Gain & Stop Delay) | Voice Engine (16 Providers, Failover & Live Test) |
 | :---: | :---: |
-| ![Koe Audio Capture page](docs/assets/koe-audio-page.png) | ![Koe Doubao ASR page](docs/assets/koe-doubao-page.png) |
+| ![Koe Audio Capture page](docs/assets/koe-audio-page.png) | ![Koe Voice Engine page](docs/assets/koe-doubao-page.png) |
 | **General & Diagnostics (Capsule, 9-Check Doctor & Logs)** | **Transcription History (Search, Cleanup, Export & FAB)** |
 | ![Koe General & Diagnostics page](docs/assets/koe-doctor-page.png) | ![Koe Transcription History page](docs/assets/koe-history-page.png) |
 
@@ -65,13 +68,13 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** **voice-to-text input 
 
 Automatically follows system light/dark themes, accent colors, and HiDPI scaling, featuring an 8-item 3-group sidebar, live `Ctrl+F` settings search, bottom-left **Quit Koe (`退出 Koe`)**, and native `adw::NavigationView` subpages:
 
-- **Voice Input**: Live status banner and streaming partial transcript preview, usage metrics (total sessions, total characters, average & recent CPM), enable/auto-submit toggles, interactive hotkey capture, and `toggle` / `hold` modes.
+- **Voice Input**: Live status banner and streaming partial transcript preview, usage metrics (total sessions, total characters, average & recent CPM), active-engine status shortcut row, enable/auto-submit toggles, interactive hotkey capture, and `toggle` / `hold` modes.
 - **Clipboard History**: Full-height text and large-image history browser (with a bottom-right scroll-to-top FAB after scrolling past one viewport) plus a top-right gear button that pushes the dedicated **Clipboard Settings** subpage.
 - **Transcription History**: Live search, one-click copy, multi-select and delete-by-date cleanup, scroll-to-top FAB, and `.txt` / `.json` export via native file dialog.
 - **Audio Capture**: Async PipeWire / ALSA source enumeration, custom device name, software gain (`0..=10`), and stop delay (`0..=5000 ms`) with instant save.
-- **Accuracy & Vocabulary**: **Doubao 2.0 / Vibe Coding accuracy suite** (`enable_ddc` semantic smoothing, local zero-latency tidier, `dialog_ctx` recent context turns) plus dedicated subpages for domain prompt and hotword dictionary (one-click Vibe Coding pack, dedup, `.txt` import/export).
-- **Doubao ASR**: Doubao 2.0 / 1.0 presets, `APP ID + Access Token` & `X-Api-Key` auth (AES-256-GCM encrypted at rest), and live **Test Connection**.
-- **General & Diagnostics**: Native voice capsule toggle/position, **Silent Login Autostart (`开机静默到托盘`)**, error notifications, 9-check Fedora 44–45 environment doctor (with one-click GNOME extension enable), and a dedicated **Live Logs** subpage.
+- **Accuracy & Vocabulary**: **Doubao 2.0 / Vibe Coding accuracy suite** (`enable_ddc` semantic smoothing, local zero-latency tidier, `dialog_ctx` recent context turns) plus dedicated subpages for domain prompt, hotword dictionary (one-click Vibe Coding pack, dedup, `.txt` import/export), and **Custom Correction Replacements** (`from => to`, starter developer rules, applied across all 16 engines).
+- **Voice Engine**: Categorized selector for all 16 built-in providers (Streaming, China Cloud, Global Cloud, Local & Custom), direct provider console links, **Backup Failover Engine**, provider-specific forms (including `custom-command` `extra_env` editor, loopback keyless mode, and custom auth headers/prefixes), AES-256-GCM encryption at rest, and live **Test Connection** latency checks. Switching engines never overwrites another provider's saved secrets.
+- **General & Diagnostics**: Native voice capsule toggle/position, **Silent Login Autostart (`开机静默到托盘`)**, error notifications, provider-aware 9-check Fedora 44–45 environment doctor (with backup failover reporting and one-click GNOME extension enable), and a dedicated **Live Logs** subpage.
 - **About**: Pyramid-centered About page with one-click **Copy System Info** (Markdown) and built-in verified software updates.
 
 ### 2. Native GNOME Shell 50 / 51 Companion Extension (`koe@silverkurali.org`)
@@ -197,12 +200,21 @@ tidy_text = true                     # local sentence tidying & hotword canonica
 recent_context_turns = 5             # recent turns sent in Doubao 2.0 dialog_ctx (0..=10)
 context_prompt = "Software engineering and Vibe Coding with AI coding assistants (mixed Chinese/English technical terms, Rust, Fedora, GNOME, Wayland, Git, Docker)."
 hotwords = ["Koe", "Libadwaita", "PipeWire", "Vibe Coding", "GitHub Actions"]
+# backup_provider = "moss"           # automatic failover using buffered audio when primary fails
+
+# [[voice.replacements]]
+# from = "AS2"
+# to = "ASR"
 
 [clipboard]
 enabled = true                       # enable KOE-CopyLite clipboard history integration (shortcut configured via GNOME GlobalShortcuts v2 portal)
 auto_paste = true                    # auto-paste selected history items via GNOME Shell virtual keyboard (with /dev/uinput fallback)
 max_items = 50                       # max unpinned history items to keep (1..=500)
 
+# Supports all 16 built-in engines (doubao, xfyun-spark, xfyun-iat, openai-realtime, moss,
+# xiaomi-mimo-asr, xiaomi-mimo-asr-TokenPlan, dashscope-qwen-asr, siliconflow, gemini-asr,
+# openai-whisper, groq, mistral-voxtral, deepgram, local-whisper, custom-command).
+# See docs/CUSTOM_ASR_PROTOCOL.md for the external plugin protocol v1.
 [[asr_providers]]
 name = "doubao"
 type = "doubao"
@@ -215,6 +227,8 @@ access_key = "your_volcengine_access_token"
 # Default Doubao 2.0 hourly (for 1.0 hourly, set "volc.bigasr.sauc.duration")
 resource_id = "volc.seedasr.sauc.duration"
 ```
+
+See [config.toml.example](config.toml.example) and [docs/CUSTOM_ASR_PROTOCOL.md](docs/CUSTOM_ASR_PROTOCOL.md) for full templates covering MOSS, Xiaomi MiMo, OpenAI Whisper/Realtime, iFlytek, local whisper.cpp/vLLM, and `custom-command` plugins.
 
 ### Secret Encryption & Local Paths
 
@@ -262,8 +276,8 @@ You are helping a user install and configure Koe (native Fedora Linux 44–45 GN
        koe --doctor
    - Fix any remaining issues reported by `koe --doctor`.
 
-4. CONFIGURE DOUBAO STREAMING ASR & CLIPBOARD SHORTCUT:
-   - Launch `koe` and configure ByteDance Volcengine Doubao Streaming ASR on the "Doubao ASR" (`豆包 ASR`) page: enter `APP ID` (`App Key`) + `Access Token` (`Access Key`, NOT Secret Key), or a new-console single `API Key` (`X-Api-Key`). Pick the matching service preset (default Doubao 2.0 hourly: `volc.seedasr.sauc.duration`; 1.0 hourly: `volc.bigasr.sauc.duration`), click "Test Connection" to verify live connectivity, and save (Koe encrypts secrets automatically using AES-256-GCM with `~/.config/koe/key`).
+4. CONFIGURE VOICE ENGINE & CLIPBOARD SHORTCUT:
+   - Launch `koe` and configure your preferred ASR provider on the "Voice Engine" (`语音引擎`) page (16 built-in engines including Doubao Streaming 2.0, iFlytek Spark/IAT, OpenAI Realtime, MOSS, Xiaomi MiMo, DashScope Qwen3-ASR, SiliconFlow, Gemini, OpenAI Whisper, Groq, Mistral Voxtral, Deepgram, local whisper.cpp/vLLM, and `custom-command` plugins per docs/CUSTOM_ASR_PROTOCOL.md). Optionally pick a backup failover engine, click "Test Connection" to verify latency/auth, and save (Koe encrypts secrets automatically using AES-256-GCM with `~/.config/koe/key`).
    - Guide the user to optionally bind the clipboard popup shortcut (recommended `Super+V`) via Clipboard History (`历史剪贴板`) → top-right gear (Clipboard Settings) → Configure Shortcut (uses GNOME official `GlobalShortcuts` v2 portal).
    - Mention optional login autostart ("General & Diagnostics → Silent Login Autostart / 开机静默到托盘", which manages `~/.config/autostart/koe.desktop` with `Exec=koe --background`), built-in verified updates ("About → Check for Updates"), default voice hotkey `F9`, `Esc` to cancel, `R` to retry, and `Ctrl+F` to search settings.
 

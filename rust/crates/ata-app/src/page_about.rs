@@ -34,6 +34,21 @@ fn ensure_about_css() {
                 border-radius: 999px; \
                 padding: 4px 12px; \
                 font-weight: 600; \
+            } \
+            @keyframes koe-antigravity-bob { \
+                0% { transform: translateY(0px); } \
+                50% { transform: translateY(-8px); } \
+                100% { transform: translateY(0px); } \
+            } \
+            .koe-antigravity-float { \
+                animation: koe-antigravity-bob 2.8s ease-in-out infinite; \
+            } \
+            .koe-antigravity-pill { \
+                background-color: alpha(@accent_bg_color, 0.12); \
+                color: @accent_color; \
+                border-radius: 999px; \
+                padding: 4px 12px; \
+                font-weight: 600; \
             }",
         );
         gtk4::style_context_add_provider_for_display(
@@ -153,6 +168,14 @@ impl AboutPage {
             .margin_top(2)
             .build();
 
+        let antigravity_pill = gtk4::Label::builder()
+            .label("反重力猫猫守护中 · Antigravity x SilverKurali")
+            .css_classes(["caption", "koe-antigravity-pill"])
+            .halign(gtk4::Align::Center)
+            .margin_top(2)
+            .visible(false)
+            .build();
+
         let copy_sys_content = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
             .spacing(6)
@@ -171,8 +194,41 @@ impl AboutPage {
         hero.append(&app_title);
         hero.append(&version_pill);
         hero.append(&app_desc);
+        hero.append(&antigravity_pill);
         hero.append(&copy_sys_btn);
         outer.append(&hero);
+
+        // Subtle hidden Easter egg: clicking the 96px icon 5 times toggles Antigravity mode.
+        {
+            let click_ctrl = gtk4::GestureClick::new();
+            let click_count = Rc::new(Cell::new(0u8));
+            let active = Rc::new(Cell::new(false));
+            let icon_ref = app_icon.clone();
+            let pill_ref = antigravity_pill.clone();
+            let toasts_ref = toast_overlay.clone();
+            click_ctrl.connect_pressed(move |_, _, _, _| {
+                let next = click_count.get().saturating_add(1);
+                if next < 5 {
+                    click_count.set(next);
+                    return;
+                }
+                click_count.set(0);
+                let next_active = !active.get();
+                active.set(next_active);
+                if next_active {
+                    icon_ref.add_css_class("koe-antigravity-float");
+                    pill_ref.set_visible(true);
+                    toasts_ref.add_toast(adw::Toast::new(
+                        "喵~ 已激活反重力猫猫彩蛋（再点 5 次关闭）",
+                    ));
+                } else {
+                    icon_ref.remove_css_class("koe-antigravity-float");
+                    pill_ref.set_visible(false);
+                    toasts_ref.add_toast(adw::Toast::new("反重力模式已收起"));
+                }
+            });
+            app_icon.add_controller(click_ctrl);
+        }
 
         // ── Group 1: 软件更新 ────────────────────────────────────────────
         let update_group = adw::PreferencesGroup::builder()

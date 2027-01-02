@@ -14,7 +14,10 @@ use libadwaita::prelude::*;
 use tokio::sync::mpsc;
 
 use crate::BackendCommand;
-use crate::viewmodel::{GdkCaptureOutcome, apply_voice_control_patch, capture_gdk_hotkey};
+use crate::viewmodel::{
+    GdkCaptureOutcome, active_engine_display_subtitle, apply_voice_control_patch,
+    capture_gdk_hotkey,
+};
 use crate::window::persist_config_mutation_serialized;
 
 pub(crate) struct VoicePage {
@@ -30,6 +33,7 @@ pub(crate) struct VoicePage {
     chars_value: gtk4::Label,
     avg_cpm_value: gtk4::Label,
     recent_cpm_value: gtk4::Label,
+    active_engine_row: adw::ActionRow,
 
     enabled_row: adw::SwitchRow,
     auto_submit_row: adw::SwitchRow,
@@ -62,6 +66,7 @@ impl VoicePage {
         toast_overlay: adw::ToastOverlay,
         tokio_handle: tokio::runtime::Handle,
         on_open_diagnostics: Rc<dyn Fn()>,
+        on_open_asr: Rc<dyn Fn()>,
     ) -> Rc<Self> {
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -184,6 +189,17 @@ impl VoicePage {
         stats_grid.append(&recent_box);
         content.append(&stats_grid);
 
+        // ── Active ASR Engine status row ─────────────────────────────────
+        let engine_group = adw::PreferencesGroup::new();
+        let active_engine_row = adw::ActionRow::builder()
+            .title("当前语音引擎")
+            .use_markup(false)
+            .activatable(true)
+            .build();
+        active_engine_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+        engine_group.add(&active_engine_row);
+        content.append(&engine_group);
+
         // ── Voice Control PreferencesGroup (4 clean rows) ────────────────
         let control_group = adw::PreferencesGroup::builder()
             .title("语音控制")
@@ -270,6 +286,7 @@ impl VoicePage {
             chars_value,
             avg_cpm_value,
             recent_cpm_value,
+            active_engine_row,
             enabled_row,
             auto_submit_row,
             hotkey_value,
@@ -290,6 +307,10 @@ impl VoicePage {
         page.update_status(&state.current_status());
         page.update_partial_text(&state.current_partial_text());
         page.update_stats(*state.stats_rx().borrow());
+
+        page.active_engine_row.connect_activated(move |_| {
+            (on_open_asr)();
+        });
 
         for switch in [&page.enabled_row, &page.auto_submit_row] {
             let p = Rc::clone(&page);
@@ -388,6 +409,8 @@ impl VoicePage {
 
     pub fn apply_config_to_widgets(&self, cfg: &Config) {
         self.suppress_signals.set(true);
+        self.active_engine_row
+            .set_subtitle(&active_engine_display_subtitle(cfg));
         self.enabled_row.set_active(cfg.voice.enabled);
         self.auto_submit_row.set_active(cfg.voice.auto_submit);
         let ptt = if cfg.voice.push_to_talk.trim().is_empty() {

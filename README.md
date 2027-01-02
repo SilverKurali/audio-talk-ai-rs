@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/Fedora-44%20%7C%2045-51a2da?style=flat-square&logo=fedora&logoColor=white" alt="Fedora 44 | 45">
   <img src="https://img.shields.io/badge/GNOME-50%20%7C%2051%20Wayland-4a86cf?style=flat-square&logo=gnome&logoColor=white" alt="GNOME 50 | 51 Wayland">
   <img src="https://img.shields.io/badge/Rust-GTK4%20%2B%20Libadwaita-de5833?style=flat-square&logo=rust&logoColor=white" alt="Rust GTK4 + Libadwaita">
-  <img src="https://img.shields.io/badge/ASR-%E8%B1%86%E5%8C%85%E6%B5%81%E5%BC%8F%202.0-1c71d8?style=flat-square" alt="豆包流式 ASR 2.0">
+  <img src="https://img.shields.io/badge/ASR-16%20Providers%20%2B%20Plugin%20v1-1c71d8?style=flat-square" alt="16 Built-in ASR Providers">
   <img src="https://img.shields.io/badge/Package-Fedora%20RPM-cc0000?style=flat-square" alt="Fedora RPM">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Koe--Strict--NC--2.0%20(%E4%B8%A5%E6%A0%BC%E9%9D%9E%E5%95%86%E7%94%A8)-6e40c9?style=flat-square" alt="LicenseRef-Koe-Strict-NC-2.0"></a>
 </p>
@@ -22,9 +22,12 @@
 > **Koe 仅支持运行在 Wayland 会话下的 Fedora Linux 44（GNOME 50）与 Fedora Linux 45（GNOME 51）。**
 > 其他 Linux 发行版、其他桌面环境或合成器（X11、KDE Plasma、Sway、Hyprland 等）、macOS 与 Windows **均不支持**。
 
-> **🎙️ ASR 服务说明**
+> **ASR 多引擎与容灾说明**
 >
-> 当前版本**仅支持字节跳动火山引擎豆包流式 ASR（`doubao`）**：低延迟实时流式识别，录音过程中可在原生 GNOME OSD 胶囊中实时预览出字，并支持豆包 2.0 语义顺滑、连续上文记忆与自定义热词，显著提升 Vibe Coding 场景下的项目名、框架名与英文技术术语识别准确率。
+> Koe 内置 **16 种语音识别引擎**，涵盖 **4 种实时流式**（豆包流式 2.0/1.0、科大讯飞星火大模型、科大讯飞语音听写、OpenAI Realtime）、**5 种国内云端**（MOSS、小米 MiMo、小米 MiMo Token Plan、阿里云百炼 Qwen3-ASR、硅基流动 SiliconFlow）、**5 种国际云端**（Google Gemini、OpenAI Whisper、Groq Whisper、Mistral Voxtral、Deepgram Nova-3）以及 **2 种本地/扩展**（本地离线服务 whisper.cpp / vLLM 与外部插件命令 `custom-command`，详见 [docs/CUSTOM_ASR_PROTOCOL.md](docs/CUSTOM_ASR_PROTOCOL.md)）。
+> - 实时流式引擎可在录音过程中于原生 GNOME OSD 胶囊中实时预览出字；非流式引擎会在录完后立即上传/转写并无缝上屏。
+> - 支持**备用故障转移引擎**（`voice.backup_provider`）：主引擎断网、超时或报错时，自动使用已录缓冲音频切换至备用引擎。
+> - 支持**自定义纠错替换表**（`voice.replacements`）：对所有 16 种引擎生效，一键导入常见开发纠错与快捷符号规则。
 
 ## 界面与效果预览
 
@@ -43,13 +46,13 @@
 | ![Koe 识别与词库页面](docs/assets/koe-vibe-coding-accuracy.png) | ![Koe 关于与自动更新页面](docs/assets/koe-about-page.png) |
 
 <details>
-<summary>展开查看其余 5 个页面截图（剪贴板设置子页 / 音频采集 / 豆包 ASR / 常规与诊断 / 转写历史）</summary>
+<summary>展开查看其余 5 个页面截图（剪贴板设置子页 / 音频采集 / 语音引擎 / 常规与诊断 / 转写历史）</summary>
 
 <br>
 
-| 音频采集（PipeWire 设备 / 增益 / 停止延迟） | 豆包 ASR（加密凭据 / 2.0 预设 / 连接测试） |
+| 音频采集（PipeWire 设备 / 增益 / 停止延迟） | 语音引擎（16 厂商 / 备用容灾 / 连接测试） |
 | :---: | :---: |
-| ![Koe 音频采集页面](docs/assets/koe-audio-page.png) | ![Koe 豆包 ASR 页面](docs/assets/koe-doubao-page.png) |
+| ![Koe 音频采集页面](docs/assets/koe-audio-page.png) | ![Koe 语音引擎页面](docs/assets/koe-doubao-page.png) |
 | **常规与诊断（原生胶囊 / 9 项健康检查 / 实时日志）** | **转写历史（搜索 / 按日期清理 / 导出 / 悬浮回顶）** |
 | ![Koe 常规与诊断页面](docs/assets/koe-doctor-page.png) | ![Koe 转写历史页面](docs/assets/koe-history-page.png) |
 
@@ -65,13 +68,13 @@
 
 自动跟随系统浅色/深色主题、强调色与 HiDPI 缩放；左侧采用 8 项 3 组细分隔线导航，配备左上角 `Ctrl+F` 实时全局设置搜索与左下角 **「退出 Koe」** 完全退出按钮，右侧通过原生 `adw::NavigationView` 滑入二级子页：
 
-- **语音输入**：实时状态与流式预览、用量统计（总次数、总字数、平均/最近语速）、启用开关、自动上屏、按键捕获与录音模式（`toggle` / `hold`）。
+- **语音输入**：实时状态与流式预览、用量统计（总次数、总字数、平均/最近语速）、当前语音引擎速览入口、启用开关、自动上屏、按键捕获与录音模式（`toggle` / `hold`）。
 - **历史剪贴板**：主屏 100% 释放给纯文本与大图历史浏览（滚动超出一屏自动浮现右下角一键回顶圆球），右上角齿轮滑入独立「剪贴板设置」二级子页管理开关与全局快捷键。
 - **转写历史**：实时搜索、一键复制、多选删除或按日期清理、悬浮一键回顶，以及通过原生文件对话框导出 `.txt` / `.json`。
 - **音频采集**：PipeWire / ALSA 麦克风源异步枚举与自定义设备名、软件增益（`0..=10`）与停止延迟（`0..=5000 ms`），改动即时生效。
-- **识别与词库**：**豆包 2.0 / Vibe Coding 准确率优化**（云端语义顺滑 `enable_ddc`、本地零延迟口水词/标点/术语大小写整洁、`dialog_ctx` 上下文记忆轮数），并通过二级子页独立编辑「领域提示词」与「热词词库」（含一键 Vibe Coding 词包、去重整理、`.txt` 导入导出）。
-- **豆包 ASR**：2.0 / 1.0 服务版本预设、`APP ID + Access Token` / 新版 `X-Api-Key` 双鉴权（AES-256-GCM 加密落盘）与实时「测试连接」。
-- **常规与诊断**：原生语音胶囊开关与位置、「开机静默到托盘」、出错通知、9 项 Fedora 44–45 健康体检（含一键启用 GNOME 原生扩展）以及「实时日志」独立子页。
+- **识别与词库**：**豆包 2.0 / Vibe Coding 准确率优化**（云端语义顺滑 `enable_ddc`、本地零延迟口水词/标点/术语大小写整洁、`dialog_ctx` 上下文记忆轮数），并通过二级子页独立编辑「领域提示词」、「热词词库」（含一键 Vibe Coding 词包、去重整理、`.txt` 导入导出）与「**纠错替换表**」（支持 `原文 => 替换后`、一键导入常用开发纠错，对所有 16 种引擎生效）。
+- **语音引擎**：16 种内置引擎分类下拉选择（实时流式 / 国内云端 / 国际云端 / 本地与扩展）、官方控制台「获取密钥」直达、**备用故障转移引擎**自动容灾、各厂商专属表单（含 `custom-command` 附加环境变量编辑器、本地回环免密钥与自定义认证头）、AES-256-GCM 加密落盘及实时「测试连接」延迟检测。切换主引擎不会覆盖其他引擎已保存的密钥。
+- **常规与诊断**：原生语音胶囊开关与位置、「开机静默到托盘」、出错通知、9 项 Fedora 44–45 健康体检（含按当前主/备引擎动态校验与一键启用 GNOME 原生扩展）以及「实时日志」独立子页。
 - **关于**：金字塔居中关于页，支持一键「复制系统信息」（Markdown）及应用内安全检查更新与升级。
 
 ### 2. 原生 GNOME Shell 50 / 51 伴生扩展（`koe@silverkurali.org`）
@@ -197,12 +200,21 @@ tidy_text = true                     # 本地句子整洁与热词英文大小�
 recent_context_turns = 5             # 豆包 2.0 dialog_ctx 附带最近上文轮数（0..=10）
 context_prompt = "当前场景为软件开发与 Vibe Coding（与 AI 编程助手对话、编写与调试代码），高频涉及中英文混说、编程语言、框架、命令行工具、Linux / Fedora / GNOME / Wayland 与 Git/Docker 技术术语。"
 hotwords = ["Koe", "Libadwaita", "PipeWire", "Vibe Coding", "GitHub Actions"]
+# backup_provider = "moss"           # 主引擎断网/超时/报错时自动用已录音频无缝切换
+
+# [[voice.replacements]]
+# from = "AS2"
+# to = "ASR"
 
 [clipboard]
 enabled = true                       # 启用 KOE-CopyLite 历史剪贴板集成（快捷键通过 GNOME GlobalShortcuts v2 Portal 配置）
 auto_paste = true                    # 选中历史条目后优先经 GNOME Shell 虚拟键盘极速粘贴（必要时回退 /dev/uinput）
 max_items = 50                       # 最多保留的非置顶历史条目数（1..=500）
 
+# 支持全部 16 种引擎（doubao / xfyun-spark / xfyun-iat / openai-realtime / moss /
+# xiaomi-mimo-asr / xiaomi-mimo-asr-TokenPlan / dashscope-qwen-asr / siliconflow /
+# gemini-asr / openai-whisper / groq / mistral-voxtral / deepgram / local-whisper /
+# custom-command）。自定义插件协议见 docs/CUSTOM_ASR_PROTOCOL.md。
 [[asr_providers]]
 name = "doubao"
 type = "doubao"
@@ -215,6 +227,8 @@ access_key = "your_volcengine_access_token"
 # 默认豆包 2.0 小时版（如需 1.0 小时版请改为 "volc.bigasr.sauc.duration"）
 resource_id = "volc.seedasr.sauc.duration"
 ```
+
+更多引擎（MOSS、小米 MiMo、OpenAI Whisper / Realtime、讯飞、本地离线 `local-whisper` 与外部插件命令 `custom-command`）的完整配置模板见 [config.toml.example](config.toml.example) 与 [docs/CUSTOM_ASR_PROTOCOL.md](docs/CUSTOM_ASR_PROTOCOL.md)。
 
 ### 密钥加密与数据路径
 
@@ -262,8 +276,8 @@ You are helping a user install and configure Koe (native Fedora Linux 44–45 GN
        koe --doctor
    - Fix any remaining issues reported by `koe --doctor`.
 
-4. CONFIGURE DOUBAO STREAMING ASR & CLIPBOARD SHORTCUT:
-   - Launch `koe` and configure ByteDance Volcengine Doubao Streaming ASR on the "豆包 ASR" page: enter `APP ID` (`App Key`) + `Access Token` (`Access Key`, NOT Secret Key), or a new-console single `API Key` (`X-Api-Key`). Pick the matching service preset (default Doubao 2.0 hourly: `volc.seedasr.sauc.duration`; 1.0 hourly: `volc.bigasr.sauc.duration`), click "测试连接" to verify live connectivity, and save (Koe encrypts secrets automatically using AES-256-GCM with `~/.config/koe/key`).
+4. CONFIGURE VOICE ENGINE & CLIPBOARD SHORTCUT:
+   - Launch `koe` and configure your preferred ASR provider on the "语音引擎" page (16 built-in engines including Doubao Streaming 2.0, iFlytek Spark/IAT, OpenAI Realtime, MOSS, Xiaomi MiMo, DashScope Qwen3-ASR, SiliconFlow, Gemini, OpenAI Whisper, Groq, Mistral Voxtral, Deepgram, local whisper.cpp/vLLM, and `custom-command` plugins per docs/CUSTOM_ASR_PROTOCOL.md). Optionally pick a backup failover engine, click "测试连接" to verify latency/auth, and save (Koe encrypts secrets automatically using AES-256-GCM with `~/.config/koe/key`).
    - Guide the user to optionally bind the clipboard popup shortcut (recommended `Super+V`) via "历史剪贴板 → 右上角齿轮（剪贴板设置）→ 配置快捷键" (uses GNOME official `GlobalShortcuts` v2 portal).
    - Mention optional login autostart ("常规与诊断 → 开机静默到托盘", which manages `~/.config/autostart/koe.desktop` with `Exec=koe --background`), built-in verified updates ("关于 → 检查更新"), default voice hotkey `F9`, `Esc` to cancel, `R` to retry, and `Ctrl+F` to search settings.
 

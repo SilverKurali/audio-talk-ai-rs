@@ -3,10 +3,10 @@ pub mod clipboard_bridge;
 pub mod dbus_shell;
 pub mod page_about;
 pub mod page_accuracy;
+pub mod page_asr;
 pub mod page_audio;
 pub mod page_clipboard;
 pub mod page_doctor;
-pub mod page_doubao;
 pub mod page_history;
 pub mod page_system;
 pub mod page_voice;
@@ -50,13 +50,19 @@ pub use tray::{
 };
 pub use tray_icon::{CompositeTrayState, render_tray_icon_argb32};
 pub use viewmodel::{
-    DoctorSummary, GdkCaptureOutcome, MAX_HOTWORDS, VIBE_CODING_HOTWORDS, VoiceDoubaoForm,
-    apply_about_update_patch, apply_accuracy_patch, apply_audio_patch, apply_context_prompt_patch,
-    apply_doubao_patch, apply_hotwords_patch, apply_system_appearance_patch,
-    apply_voice_and_doubao_form, apply_voice_control_patch, can_offer_enable_extension,
-    capture_gdk_hotkey, doubao_resource_preset_index, filter_history, format_history_export_json,
-    format_history_export_txt, format_hotwords_multiline, gdk_key_to_combo, merge_hotwords_text,
-    parse_hotwords_text, summarize_doctor_report, truncate_capsule_text,
+    ASR_PROVIDER_ORDER, AsrEngineForm, DEFAULT_CUSTOM_COMMAND_TIMEOUT_MS, DoctorSummary,
+    GdkCaptureOutcome, MAX_CUSTOM_COMMAND_TIMEOUT_MS, MAX_HOTWORDS,
+    MIN_CUSTOM_COMMAND_TIMEOUT_MS, VIBE_CODING_HOTWORDS, VIBE_CODING_REPLACEMENTS,
+    VoiceDoubaoForm, active_engine_display_subtitle, apply_about_update_patch,
+    apply_accuracy_patch, apply_asr_provider_patch, apply_audio_patch, apply_context_prompt_patch,
+    apply_doubao_patch, apply_hotwords_patch, apply_replacements_patch,
+    apply_system_appearance_patch, apply_voice_and_doubao_form, apply_voice_control_patch,
+    can_offer_enable_extension, capture_gdk_hotkey, doubao_resource_preset_index, filter_history,
+    format_history_export_json, format_history_export_txt, format_hotwords_multiline,
+    format_replacements_text, gdk_key_to_combo, merge_hotwords_text, merge_replacements_text,
+    parse_hotwords_text, parse_replacements_text, provider_category_label, provider_combo_label,
+    provider_default_strip_diarization, provider_default_url_and_model, summarize_doctor_report,
+    truncate_capsule_text,
 };
 pub use window::{
     page_index_and_title, page_name_and_title_for_index, run_gtk_app,

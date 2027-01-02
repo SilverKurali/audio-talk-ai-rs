@@ -1,14 +1,459 @@
 use std::collections::HashSet;
 
+use ata_asr::BuiltinAsrRegistry;
+use ata_asr::deepgram::{DEEPGRAM_DEFAULT_MODEL, DEEPGRAM_DEFAULT_URL};
 use ata_asr::doubao::DOUBAO_RESOURCE_PRESETS;
+use ata_asr::mimo::{
+    DASHSCOPE_QWEN_ASR_DEFAULT_MODEL, DASHSCOPE_QWEN_ASR_DEFAULT_URL, GEMINI_ASR_DEFAULT_MODEL,
+    GEMINI_ASR_DEFAULT_URL, MIMO_DEFAULT_MODEL, MIMO_DEFAULT_URL, MIMO_TOKEN_PLAN_URL,
+};
+use ata_asr::openai_audio::{
+    GROQ_DEFAULT_MODEL, GROQ_DEFAULT_URL, LOCAL_WHISPER_DEFAULT_MODEL, LOCAL_WHISPER_DEFAULT_URL,
+    MISTRAL_VOXTRAL_DEFAULT_MODEL, MISTRAL_VOXTRAL_DEFAULT_URL, MOSS_DEFAULT_MODEL,
+    MOSS_DEFAULT_URL, OPENAI_WHISPER_DEFAULT_MODEL, OPENAI_WHISPER_DEFAULT_URL,
+    SILICONFLOW_DEFAULT_MODEL, SILICONFLOW_DEFAULT_URL,
+};
+use ata_asr::openai_realtime::{OPENAI_REALTIME_DEFAULT_MODEL, OPENAI_REALTIME_DEFAULT_URL};
 use ata_core::{
-    Combo, Config, DEFAULT_DOUBAO_RESOURCE_ID, MAX_RECENT_CONTEXT_TURNS, HistoryEntry, KeyCode,
-    Modifier, parse_hotkey, validate_voice_hotkey,
+    AsrProviderConfig, AsrRegistry, Combo, Config, DEFAULT_DOUBAO_RESOURCE_ID, HistoryEntry,
+    KeyCode, MAX_RECENT_CONTEXT_TURNS, Modifier, ProviderCategory, ProviderMeta, TextReplacement,
+    parse_hotkey, validate_voice_hotkey,
 };
 use ata_wayland::{DoctorReport, GnomeExtensionStatus, Severity};
 use chrono::SecondsFormat;
 
 pub const MAX_HOTWORDS: usize = 5000;
+
+/// Canonical ordered list of all 16 built-in ASR provider types grouped by category.
+pub const ASR_PROVIDER_ORDER: &[&str] = &[
+    // Streaming
+    "doubao",
+    "xfyun-spark",
+    "xfyun-iat",
+    "openai-realtime",
+    // ChinaCloud
+    "moss",
+    "xiaomi-mimo-asr",
+    "xiaomi-mimo-asr-TokenPlan",
+    "dashscope-qwen-asr",
+    "siliconflow",
+    // GlobalCloud
+    "gemini-asr",
+    "openai-whisper",
+    "groq",
+    "mistral-voxtral",
+    "deepgram",
+    // LocalAndCustom
+    "local-whisper",
+    "custom-command",
+];
+
+pub const DEFAULT_CUSTOM_COMMAND_TIMEOUT_MS: u64 = 30_000;
+pub const MIN_CUSTOM_COMMAND_TIMEOUT_MS: u64 = 3_000;
+pub const MAX_CUSTOM_COMMAND_TIMEOUT_MS: u64 = 120_000;
+
+/// Curated starter correction & snippet replacement rules for Vibe Coding dictation.
+pub const VIBE_CODING_REPLACEMENTS: &[(&str, &str)] = &[
+    ("AS2", "ASR"),
+    ("GTP", "GPL"),
+    ("箭头函数", "=>"),
+    ("双冒号", "::"),
+    ("反引号", "`"),
+];
+
+pub fn provider_category_label(category: ProviderCategory) -> &'static str {
+    match category {
+        ProviderCategory::Streaming => "实时流式",
+        ProviderCategory::ChinaCloud => "国内云端",
+        ProviderCategory::GlobalCloud => "国际云端",
+        ProviderCategory::LocalAndCustom => "本地/扩展",
+    }
+}
+
+pub fn provider_combo_label(meta: &ProviderMeta) -> String {
+    format!(
+        "[{}] {}",
+        provider_category_label(meta.category),
+        meta.display_name
+    )
+}
+
+pub fn provider_default_url_and_model(provider_type: &str) -> (&'static str, &'static str) {
+    match provider_type {
+        "moss" => (MOSS_DEFAULT_URL, MOSS_DEFAULT_MODEL),
+        "xiaomi-mimo-asr" => (MIMO_DEFAULT_URL, MIMO_DEFAULT_MODEL),
+        "xiaomi-mimo-asr-TokenPlan" => (MIMO_TOKEN_PLAN_URL, MIMO_DEFAULT_MODEL),
+        "dashscope-qwen-asr" => (
+            DASHSCOPE_QWEN_ASR_DEFAULT_URL,
+            DASHSCOPE_QWEN_ASR_DEFAULT_MODEL,
+        ),
+        "siliconflow" => (SILICONFLOW_DEFAULT_URL, SILICONFLOW_DEFAULT_MODEL),
+        "gemini-asr" => (GEMINI_ASR_DEFAULT_URL, GEMINI_ASR_DEFAULT_MODEL),
+        "openai-whisper" => (OPENAI_WHISPER_DEFAULT_URL, OPENAI_WHISPER_DEFAULT_MODEL),
+        "groq" => (GROQ_DEFAULT_URL, GROQ_DEFAULT_MODEL),
+        "mistral-voxtral" => (MISTRAL_VOXTRAL_DEFAULT_URL, MISTRAL_VOXTRAL_DEFAULT_MODEL),
+        "deepgram" => (DEEPGRAM_DEFAULT_URL, DEEPGRAM_DEFAULT_MODEL),
+        "openai-realtime" => (OPENAI_REALTIME_DEFAULT_URL, OPENAI_REALTIME_DEFAULT_MODEL),
+        "local-whisper" => (LOCAL_WHISPER_DEFAULT_URL, LOCAL_WHISPER_DEFAULT_MODEL),
+        _ => ("", ""),
+    }
+}
+
+pub fn provider_default_strip_diarization(provider_type: &str) -> bool {
+    provider_type == "moss"
+}
+
+pub fn active_engine_display_subtitle(cfg: &Config) -> String {
+    let Some(active) = cfg.resolve_active_asr_provider() else {
+        return "尚未配置，点击前往设置语音引擎".to_string();
+    };
+    let metas = BuiltinAsrRegistry::new().all_meta();
+    let display = |ptype: &str| {
+        metas
+            .get(ptype)
+            .map(|m| m.display_name.as_str())
+            .unwrap_or(ptype)
+            .to_string()
+    };
+    let primary = display(&active.provider_type);
+    if let Some(backup) = cfg.resolve_backup_asr_provider() {
+        format!("{primary} · 备用：{}", display(&backup.provider_type))
+    } else {
+        primary
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsrEngineForm {
+    pub name: String,
+    pub provider_type: String,
+    pub backup_provider: String,
+    // Doubao
+    pub app_key: String,
+    pub access_key: String,
+    pub resource_id: String,
+    // Shared auth / connection
+    pub api_key: String,
+    pub model: String,
+    pub base_url: String,
+    // iFlytek
+    pub app_id: String,
+    pub api_secret: String,
+    pub dwa: String,
+    pub domain: String,
+    pub accent: String,
+    // OpenAI / MOSS / local-whisper tuning
+    pub strip_diarization_tags: bool,
+    pub auth_header: String,
+    pub auth_prefix: Option<String>,
+    pub allow_empty_key: bool,
+    // Custom command plugin
+    pub command: String,
+    pub mode: String,
+    pub timeout_ms: u64,
+    pub extra_env: String,
+}
+
+impl AsrEngineForm {
+    pub fn from_config(cfg: &Config, provider_type: &str) -> Self {
+        let ptype = provider_type.trim();
+        let providers = cfg.resolve_asr_providers();
+        let existing = providers
+            .iter()
+            .find(|p| p.provider_type == ptype && p.default)
+            .or_else(|| providers.iter().find(|p| p.provider_type == ptype));
+        let (default_url, default_model) = provider_default_url_and_model(ptype);
+        let default_strip = provider_default_strip_diarization(ptype);
+
+        let backup_provider = cfg.voice.backup_provider.trim().to_string();
+
+        let Some(p) = existing else {
+            return Self {
+                name: ptype.to_string(),
+                provider_type: ptype.to_string(),
+                backup_provider,
+                app_key: String::new(),
+                access_key: String::new(),
+                resource_id: if ptype == "doubao" {
+                    DEFAULT_DOUBAO_RESOURCE_ID.to_string()
+                } else {
+                    String::new()
+                },
+                api_key: String::new(),
+                model: default_model.to_string(),
+                base_url: default_url.to_string(),
+                app_id: String::new(),
+                api_secret: String::new(),
+                dwa: String::new(),
+                domain: if ptype == "xfyun-iat" {
+                    "iat".to_string()
+                } else {
+                    String::new()
+                },
+                accent: if ptype == "xfyun-iat" {
+                    "mandarin".to_string()
+                } else {
+                    String::new()
+                },
+                strip_diarization_tags: default_strip,
+                auth_header: String::new(),
+                auth_prefix: None,
+                allow_empty_key: false,
+                command: String::new(),
+                mode: if ptype == "custom-command" {
+                    "wav_file".to_string()
+                } else {
+                    String::new()
+                },
+                timeout_ms: DEFAULT_CUSTOM_COMMAND_TIMEOUT_MS,
+                extra_env: String::new(),
+            };
+        };
+
+        let model = if p.model.trim().is_empty() && !default_model.is_empty() {
+            default_model.to_string()
+        } else {
+            p.model.clone()
+        };
+        let base_url = if p.base_url.trim().is_empty() && !default_url.is_empty() {
+            default_url.to_string()
+        } else {
+            p.base_url.clone()
+        };
+        let resource_id = if ptype == "doubao" && p.resource_id.trim().is_empty() {
+            DEFAULT_DOUBAO_RESOURCE_ID.to_string()
+        } else {
+            p.resource_id.clone()
+        };
+        let domain = if ptype == "xfyun-iat" && p.domain.trim().is_empty() {
+            "iat".to_string()
+        } else {
+            p.domain.clone()
+        };
+        let accent = if ptype == "xfyun-iat" && p.accent.trim().is_empty() {
+            "mandarin".to_string()
+        } else {
+            p.accent.clone()
+        };
+        let mode = if ptype == "custom-command" && p.mode.trim().is_empty() {
+            "wav_file".to_string()
+        } else {
+            p.mode.clone()
+        };
+        let timeout_ms = if p.timeout_ms == 0 {
+            DEFAULT_CUSTOM_COMMAND_TIMEOUT_MS
+        } else {
+            p.timeout_ms
+                .clamp(MIN_CUSTOM_COMMAND_TIMEOUT_MS, MAX_CUSTOM_COMMAND_TIMEOUT_MS)
+        };
+
+        Self {
+            name: if p.name.trim().is_empty() {
+                ptype.to_string()
+            } else {
+                p.name.clone()
+            },
+            provider_type: ptype.to_string(),
+            backup_provider,
+            app_key: p.app_key.clone(),
+            access_key: p.access_key.clone(),
+            resource_id,
+            api_key: p.api_key.clone(),
+            model,
+            base_url,
+            app_id: p.app_id.clone(),
+            api_secret: p.api_secret.clone(),
+            dwa: p.dwa.clone(),
+            domain,
+            accent,
+            strip_diarization_tags: p.strip_diarization_tags.unwrap_or(default_strip),
+            auth_header: p.auth_header.clone(),
+            auth_prefix: p.auth_prefix.clone(),
+            allow_empty_key: p.allow_empty_key,
+            command: p.command.clone(),
+            mode,
+            timeout_ms,
+            extra_env: p.extra_env.clone(),
+        }
+    }
+
+    pub fn to_provider_config(&self) -> AsrProviderConfig {
+        let ptype = self.provider_type.trim();
+        let name = if self.name.trim().is_empty() {
+            ptype.to_string()
+        } else {
+            self.name.trim().to_string()
+        };
+
+        let mut cfg = AsrProviderConfig {
+            name,
+            provider_type: ptype.to_string(),
+            default: true,
+            ..Default::default()
+        };
+
+        match ptype {
+            "doubao" => {
+                cfg.app_key = self.app_key.trim().to_string();
+                cfg.access_key = self.access_key.trim().to_string();
+                cfg.api_key = self.api_key.trim().to_string();
+                cfg.resource_id = if self.resource_id.trim().is_empty() {
+                    DEFAULT_DOUBAO_RESOURCE_ID.to_string()
+                } else {
+                    self.resource_id.trim().to_string()
+                };
+            }
+            "xfyun-spark" | "xfyun-iat" => {
+                cfg.app_id = self.app_id.trim().to_string();
+                cfg.api_key = self.api_key.trim().to_string();
+                cfg.api_secret = self.api_secret.trim().to_string();
+                cfg.dwa = self.dwa.trim().to_string();
+                cfg.base_url = self.base_url.trim().to_string();
+                if ptype == "xfyun-iat" {
+                    cfg.domain = if self.domain.trim().is_empty() {
+                        "iat".to_string()
+                    } else {
+                        self.domain.trim().to_string()
+                    };
+                    cfg.accent = if self.accent.trim().is_empty() {
+                        "mandarin".to_string()
+                    } else {
+                        self.accent.trim().to_string()
+                    };
+                }
+            }
+            "custom-command" => {
+                cfg.command = self.command.trim().to_string();
+                cfg.mode = match self.mode.trim() {
+                    "pcm_stream" => "pcm_stream".to_string(),
+                    _ => "wav_file".to_string(),
+                };
+                cfg.api_key = self.api_key.trim().to_string();
+                cfg.timeout_ms = self
+                    .timeout_ms
+                    .clamp(MIN_CUSTOM_COMMAND_TIMEOUT_MS, MAX_CUSTOM_COMMAND_TIMEOUT_MS);
+                cfg.extra_env = self.extra_env.trim().to_string();
+            }
+            _ => {
+                cfg.api_key = self.api_key.trim().to_string();
+                cfg.model = self.model.trim().to_string();
+                cfg.base_url = self.base_url.trim().to_string();
+                if matches!(ptype, "moss" | "openai-whisper" | "local-whisper") {
+                    cfg.strip_diarization_tags = Some(self.strip_diarization_tags);
+                }
+                if matches!(ptype, "openai-whisper" | "local-whisper") {
+                    cfg.allow_empty_key = self.allow_empty_key;
+                    cfg.auth_header = self.auth_header.trim().to_string();
+                    // Preserve tri-state `Option<String>` verbatim (including `Some("")` and trailing space).
+                    cfg.auth_prefix = self.auth_prefix.clone();
+                }
+            }
+        }
+
+        cfg
+    }
+}
+
+pub fn apply_asr_provider_patch(cfg: &Config, form: &AsrEngineForm) -> Result<Config, String> {
+    let ptype = form.provider_type.trim();
+    if ptype.is_empty() || !ASR_PROVIDER_ORDER.contains(&ptype) {
+        return Err(format!("不支持的语音引擎类型：{ptype}"));
+    }
+
+    let mut next = cfg.clone();
+    let mut entry = form.to_provider_config();
+
+    if let Some(prev) = next
+        .asr_providers
+        .iter()
+        .find(|p| p.provider_type == ptype && p.default)
+        .or_else(|| next.asr_providers.iter().find(|p| p.provider_type == ptype))
+    {
+        entry.extra = prev.extra.clone();
+    }
+
+    next.upsert_asr_provider(entry, true);
+    if ptype == "doubao" {
+        next.voice.app_key.clear();
+        next.voice.access_key.clear();
+        next.voice.resource_id.clear();
+    }
+
+    let backup = form.backup_provider.trim();
+    next.voice.backup_provider = if backup.is_empty() || backup == ptype {
+        String::new()
+    } else {
+        backup.to_string()
+    };
+
+    Ok(next)
+}
+
+/// Parses multi-line replacement rules (`from => to` or `from -> to`), ignoring blank lines
+/// and `#` comments, deduplicating by `from` while preserving first occurrence order.
+pub fn parse_replacements_text(raw: &str) -> Vec<TextReplacement> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let Some((lhs, rhs)) = trimmed
+            .split_once("=>")
+            .or_else(|| trimmed.split_once("->"))
+        else {
+            continue;
+        };
+        let from = lhs.trim();
+        if from.is_empty() {
+            continue;
+        }
+        if seen.insert(from.to_string()) {
+            out.push(TextReplacement {
+                from: from.to_string(),
+                to: rhs.trim().to_string(),
+            });
+        }
+    }
+    out
+}
+
+pub fn format_replacements_text(items: &[TextReplacement]) -> String {
+    items
+        .iter()
+        .map(|r| format!("{} => {}", r.from, r.to))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Merges additional `(from, to)` pairs into an existing replacement text without overriding
+/// or duplicating existing `from` keys. Returns `(normalized_text, newly_added_count)`.
+pub fn merge_replacements_text(existing: &str, additions: &[(&str, &str)]) -> (String, usize) {
+    let mut items = parse_replacements_text(existing);
+    let mut seen: HashSet<String> = items.iter().map(|r| r.from.clone()).collect();
+    let mut added = 0usize;
+    for &(from_raw, to_raw) in additions {
+        let from = from_raw.trim();
+        if from.is_empty() {
+            continue;
+        }
+        if seen.insert(from.to_string()) {
+            items.push(TextReplacement {
+                from: from.to_string(),
+                to: to_raw.trim().to_string(),
+            });
+            added += 1;
+        }
+    }
+    (format_replacements_text(&items), added)
+}
+
+pub fn apply_replacements_patch(cfg: &Config, items: Vec<TextReplacement>) -> Config {
+    let mut next = cfg.clone();
+    next.voice.replacements = items;
+    next
+}
 
 /// Curated Vibe Coding hotword pack (AI coding agents, languages, Linux/Fedora/GNOME/Wayland,
 /// Git/DevOps & web stack terms) for one-click import into Doubao 2.0 `corpus.context`.
@@ -1069,5 +1514,99 @@ mod tests {
         assert!(!sys_next.app.notify_on_error);
         assert_eq!(sys_next.voice.gain, 6);
         assert!(apply_system_appearance_patch(&base, true, "left", false, true).is_err());
+    }
+
+    #[test]
+    fn asr_engine_form_switches_providers_and_preserves_doubao_credentials() {
+        assert_eq!(ASR_PROVIDER_ORDER.len(), 16);
+
+        let mut cfg = Config::default();
+        cfg.set_doubao_auth(
+            "doubao-app-id".to_string(),
+            "doubao-access-token".to_string(),
+            String::new(),
+            "volc.seedasr.sauc.concurrent".to_string(),
+        );
+
+        // Switch to MOSS with Doubao set as backup failover.
+        let mut moss_form = AsrEngineForm::from_config(&cfg, "moss");
+        assert_eq!(moss_form.provider_type, "moss");
+        assert!(!moss_form.model.is_empty());
+        assert!(!moss_form.base_url.is_empty());
+        assert!(moss_form.strip_diarization_tags);
+        moss_form.api_key = "sk-moss-123".to_string();
+        moss_form.backup_provider = "doubao".to_string();
+
+        let with_moss = apply_asr_provider_patch(&cfg, &moss_form).expect("save moss");
+        assert_eq!(
+            with_moss.resolve_active_asr_provider().unwrap().provider_type,
+            "moss"
+        );
+        assert_eq!(with_moss.voice.backup_provider, "doubao");
+        assert_eq!(
+            with_moss.resolve_backup_asr_provider().unwrap().provider_type,
+            "doubao"
+        );
+
+        // Doubao secrets must remain completely intact inside cfg.asr_providers.
+        let doubao_form = AsrEngineForm::from_config(&with_moss, "doubao");
+        assert_eq!(doubao_form.app_key, "doubao-app-id");
+        assert_eq!(doubao_form.access_key, "doubao-access-token");
+        assert_eq!(doubao_form.resource_id, "volc.seedasr.sauc.concurrent");
+
+        // Saving Doubao as primary when backup_provider == "doubao" clears backup_provider.
+        let back_to_doubao =
+            apply_asr_provider_patch(&with_moss, &doubao_form).expect("switch back to doubao");
+        assert_eq!(
+            back_to_doubao
+                .resolve_active_asr_provider()
+                .unwrap()
+                .provider_type,
+            "doubao"
+        );
+        assert!(back_to_doubao.voice.backup_provider.is_empty());
+
+        // Lossless tri-state auth_prefix round-trip (None vs Some("") vs Some("Token ")).
+        let mut oai_form = AsrEngineForm::from_config(&back_to_doubao, "openai-whisper");
+        assert_eq!(oai_form.auth_prefix, None);
+        oai_form.auth_prefix = Some(String::new());
+        let with_raw_prefix = apply_asr_provider_patch(&back_to_doubao, &oai_form).unwrap();
+        assert_eq!(
+            with_raw_prefix
+                .resolve_active_asr_provider()
+                .unwrap()
+                .auth_prefix,
+            Some(String::new())
+        );
+        assert_eq!(
+            AsrEngineForm::from_config(&with_raw_prefix, "openai-whisper").auth_prefix,
+            Some(String::new())
+        );
+    }
+
+    #[test]
+    fn parse_and_format_replacements_roundtrip_and_dedup() {
+        let raw = "# 纠错规则\n\nAS2 => ASR\nGTP -> GPL\nAS2 => DUPLICATE\n箭头函数 => =>\n无箭头无效行\n双冒号 => ::\n";
+        let parsed = parse_replacements_text(raw);
+        assert_eq!(parsed.len(), 4);
+        assert_eq!(parsed[0].from, "AS2");
+        assert_eq!(parsed[0].to, "ASR");
+        assert_eq!(parsed[1].from, "GTP");
+        assert_eq!(parsed[1].to, "GPL");
+        assert_eq!(parsed[2].from, "箭头函数");
+        assert_eq!(parsed[2].to, "=>");
+        assert_eq!(parsed[3].from, "双冒号");
+        assert_eq!(parsed[3].to, "::");
+
+        let formatted = format_replacements_text(&parsed);
+        assert_eq!(formatted, "AS2 => ASR\nGTP => GPL\n箭头函数 => =>\n双冒号 => ::");
+        assert_eq!(parse_replacements_text(&formatted), parsed);
+
+        let (merged, added) = merge_replacements_text(&formatted, VIBE_CODING_REPLACEMENTS);
+        assert_eq!(added, 1, "only 反引号 should be newly added");
+        assert!(merged.contains("反引号 => `"));
+
+        let patched = apply_replacements_patch(&Config::default(), parsed.clone());
+        assert_eq!(patched.voice.replacements, parsed);
     }
 }
