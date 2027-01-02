@@ -4,20 +4,22 @@ use libadwaita as adw;
 const CAT: &[u8] =
     include_bytes!("../../../../packaging/gnome-extension/koe@silverkurali.org/companions/koe.png");
 
-pub(crate) fn mascot(size: i32) -> gtk4::Image {
+pub(crate) fn mascot_texture() -> gdk::Texture {
     // Decode once for all app surfaces. The Shell also uses this asset directly.
     thread_local! {
         static TEXTURE: gdk::Texture = gdk::Texture::from_bytes(
             &glib::Bytes::from_static(CAT)
         ).expect("bundled Koe artwork");
     }
-    TEXTURE.with(|texture| {
-        gtk4::Image::builder()
-            .paintable(texture)
-            .pixel_size(size)
-            .accessible_role(gtk4::AccessibleRole::Presentation)
-            .build()
-    })
+    TEXTURE.with(Clone::clone)
+}
+
+pub(crate) fn mascot(size: i32) -> gtk4::Image {
+    gtk4::Image::builder()
+        .paintable(&mascot_texture())
+        .pixel_size(size)
+        .accessible_role(gtk4::AccessibleRole::Presentation)
+        .build()
 }
 
 pub(crate) fn style(window: &adw::ApplicationWindow) {

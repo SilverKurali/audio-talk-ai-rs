@@ -12,12 +12,24 @@ use crate::page_doctor::copy_text_to_clipboard;
 use crate::scroll_top_fab::wrap_with_scroll_top_fab;
 use crate::viewmodel::{filter_history, format_history_export_json, format_history_export_txt};
 
+fn history_view(has_entries: bool, has_matches: bool) -> &'static str {
+    if !has_entries {
+        "welcome"
+    } else if has_matches {
+        "entries"
+    } else {
+        "no-results"
+    }
+}
+
 pub(crate) struct HistoryPage {
     pub nav_page: adw::NavigationPage,
     summary_label: gtk4::Label,
     search_entry: gtk4::SearchEntry,
     list_box: gtk4::ListBox,
-    empty_label: gtk4::Label,
+    results: gtk4::Stack,
+    tools: gtk4::Box,
+    delete_selected: gtk4::Button,
     selected_ids: Rc<RefCell<HashSet<u64>>>,
     history: Arc<HistoryStore>,
     toast_overlay: adw::ToastOverlay,
@@ -72,13 +84,31 @@ impl HistoryPage {
         toolbar.append(&export_json_btn);
         root.append(&toolbar);
 
-        let empty_label = gtk4::Label::builder()
-            .label("暂无转写记录")
-            .margin_top(32)
-            .css_classes(["dim-label"])
-            .visible(false)
+        let welcome = adw::StatusPage::builder()
+            .title("还没有转写记录")
+            .description("完成一次语音输入后，就能在这里查找和复制文字。")
+            .paintable(&crate::appearance::mascot_texture())
             .build();
-        root.append(&empty_label);
+        crate::companions::history_portrait(&welcome);
+
+        let clear = gtk4::Button::builder()
+            .label("清空搜索")
+            .css_classes(["pill"])
+            .halign(gtk4::Align::Center)
+            .build();
+        let entry = search_entry.downgrade();
+        clear.connect_clicked(move |_| {
+            if let Some(entry) = entry.upgrade() {
+                entry.set_text("");
+                entry.grab_focus();
+            }
+        });
+        let no_results = adw::StatusPage::builder()
+            .title("没找到匹配的转写")
+            .description("试试更短的关键词，或清空搜索查看全部记录。")
+            .icon_name("system-search-symbolic")
+            .child(&clear)
+            .build();
 
         let list_box = gtk4::ListBox::builder()
             .selection_mode(gtk4::SelectionMode::None)
@@ -91,7 +121,12 @@ impl HistoryPage {
             .child(&list_box)
             .build();
         let scroller_overlay = wrap_with_scroll_top_fab(&scroller);
-        root.append(&scroller_overlay);
+        let results = gtk4::Stack::builder().vexpand(true).build();
+        results.add_named(&welcome, Some("welcome"));
+        results.add_named(&no_results, Some("no-results"));
+        results.add_named(&scroller_overlay, Some("entries"));
+        root.append(&results);
+        let tools = toolbar;
 
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&adw::HeaderBar::new());
@@ -108,7 +143,9 @@ impl HistoryPage {
             summary_label,
             search_entry: search_entry.clone(),
             list_box,
-            empty_label,
+            results,
+            tools,
+            delete_selected: delete_selected_btn.clone(),
             selected_ids: Rc::new(RefCell::new(HashSet::new())),
             history: history.clone(),
             toast_overlay: toast_overlay.clone(),
@@ -268,7 +305,17 @@ impl HistoryPage {
         let visible = filter_history(&all_entries, &query);
 
         self.list_box.remove_all();
-        self.empty_label.set_visible(visible.is_empty());
+        self.results
+            .set_visible_child_name(history_view(!all_entries.is_empty(), !visible.is_empty()));
+        self.summary_label.set_visible(!all_entries.is_empty());
+        self.tools.set_visible(!all_entries.is_empty());
+        // A hidden result must never be part of a bulk delete.
+        let visible_ids: HashSet<_> = visible.iter().map(|entry| entry.id).collect();
+        self.selected_ids
+            .borrow_mut()
+            .retain(|id| visible_ids.contains(id));
+        self.delete_selected
+            .set_sensitive(!self.selected_ids.borrow().is_empty());
 
         for entry in visible {
             let row_box = gtk4::Box::builder()
@@ -287,6 +334,7 @@ impl HistoryPage {
                 .build();
             {
                 let selected_ref = self.selected_ids.clone();
+                let delete = self.delete_selected.clone();
                 let id = entry.id;
                 check.connect_toggled(move |btn| {
                     let mut set = selected_ref.borrow_mut();
@@ -295,6 +343,7 @@ impl HistoryPage {
                     } else {
                         set.remove(&id);
                     }
+                    delete.set_sensitive(!set.is_empty());
                 });
             }
 
@@ -429,6 +478,13 @@ fn parse_utc_date_range(from_str: &str, to_str: &str) -> Option<(DateTime<Utc>, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_distinguishes_onboarding_from_no_search_results() {
+        assert_eq!(history_view(false, false), "welcome");
+        assert_eq!(history_view(true, false), "no-results");
+        assert_eq!(history_view(true, true), "entries");
+    }
 
     #[test]
     fn parse_utc_date_range_validates_format_and_order() {

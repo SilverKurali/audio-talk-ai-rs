@@ -1,6 +1,8 @@
 //! The Shell owns the choice. Older or disabled extensions keep the static mascot.
 use std::rc::Rc;
 
+use libadwaita as adw;
+
 use gtk4::{gdk, gdk_pixbuf, gio, glib, prelude::*};
 
 use crate::clipboard_bridge::{
@@ -32,6 +34,20 @@ async fn portrait(id: &str, w: i32, h: i32) -> Option<gdk::Texture> {
     }
     let frame = sheet.new_subpixbuf(0, 0, w * 2 / 3, h * 2 / 3);
     Some(gdk::Texture::for_pixbuf(&frame))
+}
+
+/// Claude's open book marks the space for future transcripts. Keep the bundled
+/// cat as a fallback for a desktop app installed without the extension.
+pub(crate) fn history_portrait(page: &adw::StatusPage) {
+    let page = page.downgrade();
+    glib::spawn_future_local(async move {
+        if let Some((id, _, w, h)) = CAST.into_iter().find(|role| role.0 == "claude")
+            && let Some(texture) = portrait(id, w, h).await
+            && let Some(page) = page.upgrade()
+        {
+            page.set_paintable(Some(&texture));
+        }
+    });
 }
 
 pub(crate) fn picker() -> gtk4::MenuButton {
