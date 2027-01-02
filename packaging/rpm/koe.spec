@@ -86,6 +86,8 @@ install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceFiles.js \
     %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceFiles.js
 install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceSources.js \
     %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceSources.js
+install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/projectHint.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/projectHint.js
 
 install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceCat.js \
     %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceCat.js
@@ -171,6 +173,7 @@ update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/fileSummary.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceFiles.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceSources.js
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/projectHint.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceCat.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceCatMotion.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/companions/

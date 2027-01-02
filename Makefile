@@ -37,6 +37,7 @@ check: test clippy
 	node --check packaging/gnome-extension/koe@silverkurali.org/clipboardPopup.js
 	node --check packaging/gnome-extension/koe@silverkurali.org/voiceClip.js
 	node --check packaging/gnome-extension/koe@silverkurali.org/voiceSources.js
+	node --check packaging/gnome-extension/koe@silverkurali.org/projectHint.js
 	node --check packaging/gnome-extension/koe@silverkurali.org/voiceFiles.js
 	node --check packaging/gnome-extension/koe@silverkurali.org/fileSummary.js
 	node --check packaging/gnome-extension/koe@silverkurali.org/voiceCat.js
@@ -50,7 +51,7 @@ check: test clippy
 	node --check packaging/gnome-extension/koe@silverkurali.org/voiceReactions.js
 	node --check packaging/gnome-extension/koe@silverkurali.org/voiceBuddy.js
 	node --check packaging/gnome-extension/koe@silverkurali.org/voicePreview.js
-	node --test tests/voiceClip.test.mjs tests/voiceSources.test.mjs tests/voiceFiles.test.mjs tests/voiceCatMotion.test.mjs tests/voiceCompanions.test.mjs
+	node --test tests/voiceClip.test.mjs tests/voiceSources.test.mjs tests/projectHint.test.mjs tests/voiceFiles.test.mjs tests/voiceCatMotion.test.mjs tests/voiceCompanions.test.mjs
 	! rg -q 'async\s+disable\b' packaging/gnome-extension/koe@silverkurali.org/
 	! rg -q 'vertical:\s*true' packaging/gnome-extension/koe@silverkurali.org/
 	! rg -q 'global\.stage\.connect\(' packaging/gnome-extension/koe@silverkurali.org/

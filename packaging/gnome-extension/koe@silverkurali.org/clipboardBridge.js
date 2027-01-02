@@ -4,6 +4,7 @@ import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 
 import {canRestore, textMime} from './voiceClip.js';
+import {projectHint} from './projectHint.js';
 import {FileShelf, fileMime, restoreFile} from './voiceFiles.js';
 import {VoicePreview} from './voicePreview.js';
 import {VoiceNotes} from './voiceNotes.js';
@@ -50,6 +51,10 @@ function buildInterfaceXml(interfaceName) {
     return `
 <node>
   <interface name="${interfaceName}">
+    <method name="CurrentProject">
+      <arg type="s" direction="out" name="project"/>
+      <arg type="s" direction="out" name="module"/>
+    </method>
     <method name="SelectVoiceCompanion">
       <arg type="s" direction="in" name="id"/>
       <arg type="b" direction="out" name="accepted"/>
@@ -922,6 +927,15 @@ export class ClipboardBridge {
         const handler = {
             get VoiceCompanion() {
                 return self.picker.selected.id;
+            },
+            CurrentProjectAsync(_args, invocation) {
+                const win = global.display.focus_window;
+                const reply = hint => invocation.return_value(new GLib.Variant('(ss)', hint));
+                self._fromKoe(invocation).then(ok => {
+                    if (!ok || self._destroyed || !win || win !== global.display.focus_window)
+                        return reply(['', '']);
+                    return reply(projectHint(win.get_wm_class(), win.get_title()));
+                }).catch(() => reply(['', '']));
             },
             SelectVoiceCompanionAsync([id], invocation) {
                 self._fromKoe(invocation).then(ok => {

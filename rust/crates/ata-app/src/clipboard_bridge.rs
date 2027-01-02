@@ -37,6 +37,10 @@ type PlacementSnapshotTuple = (i32, i32, i32, i32, bool, i32, i32, i32, i32, i32
 pub const BRIDGE_INTROSPECT_XML: &str = r#"
 <node>
   <interface name="org.silverkurali.Koe.ClipboardBridge">
+    <method name="CurrentProject">
+      <arg type="s" direction="out" name="project"/>
+      <arg type="s" direction="out" name="module"/>
+    </method>
     <method name="SelectVoiceCompanion">
       <arg type="s" direction="in" name="id"/>
       <arg type="b" direction="out" name="accepted"/>
