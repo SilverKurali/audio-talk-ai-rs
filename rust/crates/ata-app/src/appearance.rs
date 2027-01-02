@@ -4,19 +4,24 @@ use libadwaita as adw;
 const CAT: &[u8] =
     include_bytes!("../../../../packaging/gnome-extension/koe@silverkurali.org/companions/koe.png");
 
-pub(crate) fn mascot_texture() -> gdk::Texture {
-    // Decode once for all app surfaces. The Shell also uses this asset directly.
+pub(crate) fn mascot_paintable() -> gdk::Paintable {
+    // RPM installs the 512px app icon, enough for the largest 126px view at 4x.
+    // Standalone builds keep the artwork even on a machine without the RPM.
     thread_local! {
-        static TEXTURE: gdk::Texture = gdk::Texture::from_bytes(
-            &glib::Bytes::from_static(CAT)
-        ).expect("bundled Koe artwork");
+        static MASCOT: gdk::Paintable = match option_env!("KOE_PACKAGED_ICON") {
+            Some(path) => gtk4::IconPaintable::for_file(&gtk4::gio::File::for_path(path), 512, 1)
+                .upcast(),
+            None => gdk::Texture::from_bytes(&glib::Bytes::from_static(CAT))
+                .expect("bundled Koe artwork")
+                .upcast(),
+        };
     }
-    TEXTURE.with(Clone::clone)
+    MASCOT.with(Clone::clone)
 }
 
 pub(crate) fn mascot(size: i32) -> gtk4::Image {
     gtk4::Image::builder()
-        .paintable(&mascot_texture())
+        .paintable(&mascot_paintable())
         .pixel_size(size)
         .accessible_role(gtk4::AccessibleRole::Presentation)
         .build()

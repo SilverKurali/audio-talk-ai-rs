@@ -242,6 +242,8 @@ sudo dnf install ./build/rpmbuild/RPMS/$(uname -m)/koe-*.rpm
 
 > **说明**：`build-rpm.sh` 默认将产物输出至 `./build/rpmbuild/RPMS/<arch>/`（可通过环境变量 `RPMBUILD_TOPDIR` 自定义目录，例如 `RPMBUILD_TOPDIR=~/rpmbuild ./packaging/rpm/build-rpm.sh`）。安装完成后同样需要加入 `input` 组、重新登录并执行 `gnome-extensions enable koe@silverkurali.org` 与 `koe --doctor`。
 
+RPM 复用已安装的 KOE 猫图标，将五位 AI 搭档的 PNG 动作图以无损 WebP 打包。构建时会核对每张图的像素和透明度。源码目录仍使用原图。
+
 在装有 GNOME Shell 和 Bubblewrap 的 Fedora 工作站上，可运行 `make check-shell`。它在隔离桌面中测试录音动画、减少动态效果、隐藏后的文字清理和注销。测试使用模拟转写，不访问麦克风或个人桌面。
 
 ## 命令行用法

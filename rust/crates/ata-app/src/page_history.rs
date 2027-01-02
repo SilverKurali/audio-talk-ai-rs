@@ -87,7 +87,7 @@ impl HistoryPage {
         let welcome = adw::StatusPage::builder()
             .title("还没有转写记录")
             .description("完成一次语音输入后，就能在这里查找和复制文字。")
-            .paintable(&crate::appearance::mascot_texture())
+            .paintable(&crate::appearance::mascot_paintable())
             .build();
         crate::companions::history_portrait(&welcome);
 

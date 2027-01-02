@@ -9,7 +9,7 @@ import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
 import {label, safeText} from './voiceClip.js';
-import {companionFor} from './voiceCompanions.js';
+import {companionFor, companionSheet} from './voiceCompanions.js';
 
 GLib.set_prgname('koe-note');
 GLib.set_application_name('Koe');
@@ -109,7 +109,7 @@ function show(note) {
     current = note;
     const id = companionFor(note.companion).id;
     const cat = id === 'cat';
-    const file = directory.get_child(cat ? 'koe.png' : id + '.png');
+    const file = companionSheet(directory, id);
     avatarCss.load_from_string(`.avatar box {
         background-image: url("${file.get_uri()}");
         background-repeat: no-repeat; background-size: ${cat ? 36 : 114}px;

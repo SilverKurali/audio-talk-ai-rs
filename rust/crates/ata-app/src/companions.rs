@@ -20,12 +20,15 @@ const CAST: [(&str, &str, i32, i32); 6] = [
 ];
 
 async fn artwork(id: &str) -> Option<gdk_pixbuf::Pixbuf> {
-    let path =
-        format!("/usr/share/gnome-shell/extensions/koe@silverkurali.org/companions/{id}.png");
-    let stream = gio::File::for_path(path)
-        .read_future(glib::Priority::LOW)
-        .await
-        .ok()?;
+    let base = format!("/usr/share/gnome-shell/extensions/koe@silverkurali.org/companions/{id}");
+    let open = |suffix: &str| {
+        gio::File::for_path(format!("{base}.{suffix}")).read_future(glib::Priority::LOW)
+    };
+    let stream = match open("webp").await {
+        Ok(file) => file,
+        Err(err) if err.matches(gio::IOErrorEnum::NotFound) => open("png").await.ok()?,
+        Err(_) => return None,
+    };
     let sheet = gdk_pixbuf::Pixbuf::from_stream_at_scale_future(&stream, 836, 836, true)
         .await
         .ok()?;

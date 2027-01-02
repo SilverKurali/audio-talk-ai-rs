@@ -177,6 +177,16 @@ jobs:
               echo "==> Verifying RPM payload includes %doc config.toml.example"
               rpm -qpl "${RPM_FILE}" | grep -qx "/usr/share/doc/koe/config.toml.example"
 
+              echo "==> Checking installed companion sheets"
+              assets=/usr/share/gnome-shell/extensions/koe@silverkurali.org/companions
+              for actor in gemini chatgpt deepseek claude grok; do
+                for sheet in "$actor" "$actor-actions"; do
+                  test -s "$assets/$sheet.webp"
+                  test ! -f "$assets/$sheet.png"
+                done
+              done
+              du -h /usr/bin/koe "$assets" "$RPM_FILE"
+
               echo "==> Verifying installed system assets"
               for f in \
                 /usr/share/icons/hicolor/128x128/apps/org.silverkurali.Koe.png \

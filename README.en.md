@@ -242,6 +242,8 @@ sudo dnf install ./build/rpmbuild/RPMS/$(uname -m)/koe-*.rpm
 
 > **Note**: `build-rpm.sh` outputs RPM packages under `./build/rpmbuild/RPMS/<arch>/` by default (you can override this with `RPMBUILD_TOPDIR`, e.g., `RPMBUILD_TOPDIR=~/rpmbuild ./packaging/rpm/build-rpm.sh`). After installing, add your user to the `input` group, log out and log back in, enable `koe@silverkurali.org`, and run `koe --doctor`.
 
+The RPM reuses the installed KOE cat icon and packs the five AI companions’ sprite sheets as lossless WebP. The build compares every decoded RGBA pixel with the original PNGs, which remain in the source tree.
+
 On a Fedora workstation with GNOME Shell and Bubblewrap, run `make check-shell` to exercise recording animations, reduced motion, hidden caption cleanup and logout. The test uses simulated transcripts in an isolated desktop without access to your microphone or personal session.
 
 ## CLI Usage

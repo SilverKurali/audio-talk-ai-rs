@@ -240,3 +240,19 @@ test('Koe packages native launcher artwork and a compact symbolic waveform', () 
     assert.match(symbolic,/viewBox="0 0 16 16"/);
     assert.match(symbolic,/koe-wave/);
 });
+
+test('all AI companions use lossless packaged sheets and can still load PNG checkouts', async () => {
+    const {companionSheet} = await import('../packaging/gnome-extension/koe@silverkurali.org/voiceCompanions.js');
+    for (const packaged of [false, true]) {
+        const directory = {
+            get_child: name => ({name, query_exists: () => name.endsWith(packaged ? '.webp' : '.png')}),
+        };
+        for (const id of cast.slice(1)) {
+            for (const suffix of ['', '-actions']) {
+                const file = companionSheet(directory, id, suffix);
+                assert.equal(file.name, id + suffix + (packaged ? '.webp' : '.png'));
+            }
+        }
+        assert.equal(companionSheet(directory, 'cat').name, 'koe.png');
+    }
+});

@@ -43,6 +43,8 @@ voice-to-text output.
 %autosetup -n %{name}-%{version}
 
 %build
+# The GTK app reuses the installed icon. A regular cargo build remains standalone.
+export KOE_PACKAGED_ICON="%{_datadir}/icons/hicolor/512x512/apps/org.silverkurali.Koe.png"
 cargo build --manifest-path rust/Cargo.toml --release --locked --target-dir rust/target
 
 %install
@@ -95,9 +97,26 @@ install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceCat.js \
 install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceCatMotion.js \
     %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceCatMotion.js
 
-install -d %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/companions
-install -pm 0644 packaging/gnome-extension/koe@silverkurali.org/companions/*.png \
-    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/companions/
+# Keep one lossless copy of each sheet. Check decoded RGBA, including the
+# color of fully transparent pixels, so the packer cannot discard detail.
+dest="%{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/companions"
+install -d "$dest"
+set -o pipefail
+for src in packaging/gnome-extension/koe@silverkurali.org/companions/*.png; do
+    name=$(basename "$src" .png)
+    if [ "$name" = koe ]; then
+        install -pm 0644 "$src" "$dest/koe.png"
+        continue
+    fi
+    out="$dest/$name.webp"
+    magick "$src" -define webp:lossless=true -define webp:exact=true -quality 100 "$out"
+    before=$(magick "$src" -depth 8 rgba:- | sha256sum)
+    after=$(magick "$out" -depth 8 rgba:- | sha256sum)
+    if [ "$before" != "$after" ]; then
+        echo "Companion pixels changed during packaging: $name" >&2
+        exit 1
+    fi
+done
 
 install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceActors.js \
     %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceActors.js

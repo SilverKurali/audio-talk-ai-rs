@@ -5,7 +5,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {companions, companionFor, selectableCompanion, companionMotion} from './voiceCompanions.js';
+import {companions, companionFor, selectableCompanion, companionMotion, companionSheet} from './voiceCompanions.js';
 import {drawCat, drawLanding} from './voiceCat.js';
 import {drawEffects, sheets, spritePose} from './voiceActors.js';
 
@@ -47,8 +47,8 @@ export function watchMotion(onChange) {
 
 // Decode off the Shell thread. Only the selected actor needs the full sheet.
 export function loadSheet(id, limit = -1, source = sheets, suffix = '') {
-    const file = Gio.File.new_for_uri(import.meta.url).get_parent()
-        .get_child('companions').get_child(id + suffix + '.png');
+    const directory = Gio.File.new_for_uri(import.meta.url).get_parent().get_child('companions');
+    const file = companionSheet(directory, id, suffix);
     const sprite = St.TextureCache.get_default().load_file_async(file, limit, limit, 1, 1);
     sprite.reactive = false;
     const [width, height] = source[id].size;

@@ -315,7 +315,7 @@ impl ClipboardPage {
             .build();
         setup.connect_clicked(move |_| settings_btn.emit_clicked());
         let empty_history = adw::StatusPage::builder()
-            .paintable(&crate::appearance::mascot_texture())
+            .paintable(&crate::appearance::mascot_paintable())
             .child(&setup)
             .build();
         let history_stack = gtk4::Stack::new();

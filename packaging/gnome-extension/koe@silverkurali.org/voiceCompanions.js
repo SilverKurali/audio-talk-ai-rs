@@ -9,6 +9,15 @@ export const companions = [
     {id: 'grok', name: 'Grok', action: '一锤定音'},
 ];
 
+// Installed sprite sheets are lossless WebP. Loose checkouts and older
+// installations have PNGs. Resolve this only when opening a sheet, never per frame.
+export function companionSheet(directory, id, suffix = '') {
+    if (id === 'cat')
+        return directory.get_child('koe.png');
+    const packaged = directory.get_child(id + suffix + '.webp');
+    return packaged.query_exists(null) ? packaged : directory.get_child(id + suffix + '.png');
+}
+
 export const selectableCompanion = id => companions.find(c => c.id === id);
 export const companionFor = id => selectableCompanion(id) ?? companions[0];
 // New clients send the intent separately, regardless of nickname or wording.
