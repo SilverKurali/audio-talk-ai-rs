@@ -646,6 +646,9 @@ impl VoiceCoordinator {
             return;
         };
         let is_streaming = self.is_provider_streaming(&provider_cfg);
+        // A clear or edit while waiting on the recorder or the Shell must
+        // invalidate this session's learning, even before the project is known.
+        let epoch = self.state.memory_epoch();
         let (target, session_cancel) = self.state.desk.recording_target();
 
         let device = if self.cfg.voice.device.is_empty() {
@@ -709,7 +712,7 @@ impl VoiceCoordinator {
         let project = if target.in_form() {
             Default::default()
         } else {
-            self.state.start_project(voice, hint)
+            self.state.start_project(voice, hint, epoch)
         };
         let recent_turns = self
             .cfg
@@ -2174,6 +2177,7 @@ mod tests {
     #[derive(Default)]
     struct MockOutputDispatcher {
         project: Mutex<(String, String)>,
+        forget_during_hint: Option<Arc<AppState>>,
         accept_preview: bool,
         fail_output: bool,
         preview_calls: AtomicUsize,
@@ -2184,6 +2188,9 @@ mod tests {
     #[async_trait]
     impl OutputDispatcher for MockOutputDispatcher {
         async fn project_hint(&self) -> (String, String) {
+            if let Some(state) = &self.forget_during_hint {
+                state.clear_resay();
+            }
             self.project.lock().unwrap().clone()
         }
 
@@ -4613,12 +4620,62 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn revocation_when_project_hint_is_pending_beats_old_recording() {
+        let dir = tempdir().unwrap();
+        let state = AppState::new(base_config("toggle", 0), dir.path().join("stats.json"));
+        state.set_word("Koe", "备忘", "OldName").unwrap();
+        let output = Arc::new(MockOutputDispatcher {
+            project: Mutex::new(("Koe".into(), String::new())),
+            forget_during_hint: Some(state.clone()),
+            ..Default::default()
+        });
+        let registry = Arc::new(MockAsrRegistry::with_clients(vec![MockAsrClient::new(
+            Duration::ZERO,
+            Duration::ZERO,
+            "调用星河，不对，是 StarBridge。",
+        )]));
+        let coordinator = VoiceCoordinator::new(
+            state.clone(),
+            registry,
+            Arc::new(MockRecorderFactory::new(0)),
+            Arc::new(MockHotkeyRegistrar::default()),
+            output,
+        );
+        let (tx, rx) = mpsc::channel(8);
+        let shutdown = CancellationToken::new();
+        let run = tokio::spawn(coordinator.run(rx, shutdown.clone()));
+        let limit = Duration::from_secs(1);
+        let mut history = state.transcription_rx();
+        tx.send(press_record()).await.unwrap();
+        wait_for_state(&state, VoiceState::Recording, limit).await;
+        assert!(
+            state.word_list().is_empty(),
+            "hint callback did not clear the book"
+        );
+        tx.send(press_record()).await.unwrap();
+        let done = tokio::time::timeout(limit, history.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(done.text, "调用 StarBridge。");
+        wait_for_state(&state, VoiceState::Idle, limit).await;
+        shutdown.cancel();
+        run.await.unwrap();
+        assert!(state.word_list().is_empty());
+        assert!(!dir.path().join("project-memory.json").exists());
+    }
+
     #[test]
     fn forgetting_during_recording_discards_late_learning_and_provisionals() {
         let dir = tempdir().unwrap();
         let cfg = base_config("toggle", 0);
         let state = AppState::new(cfg.clone(), dir.path().join("stats.json"));
-        let project = state.start_project(&cfg.voice, ("Plum".into(), String::new()));
+        let project = state.start_project(
+            &cfg.voice,
+            ("Plum".into(), String::new()),
+            state.memory_epoch(),
+        );
         let raw = "调用星河，不对，是 StarBridge。";
         state.clear_resay();
         let prepare = |done| {

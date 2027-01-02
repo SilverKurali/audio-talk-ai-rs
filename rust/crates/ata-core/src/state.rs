@@ -325,9 +325,13 @@ impl AppState {
         self.resay_in(raw, &self.commands(), &self.project_scope())
     }
 
+    pub(crate) fn memory_epoch(&self) -> u64 {
+        self.resay.lock().unwrap().epoch()
+    }
+
     pub fn project_scope(&self) -> crate::project::Scope {
         let mut current = self.project.lock().unwrap().clone();
-        current.epoch = self.resay.lock().unwrap().epoch();
+        current.epoch = self.memory_epoch();
         current
     }
 
@@ -335,8 +339,8 @@ impl AppState {
         &self,
         cfg: &crate::VoiceConfig,
         hint: (String, String),
+        epoch: u64,
     ) -> crate::project::Scope {
-        let epoch = self.resay.lock().unwrap().epoch();
         let scope = crate::project::Scope::new(cfg, hint, epoch);
         *self.project.lock().unwrap() = scope.clone();
         self.words_changed.send_replace(());
@@ -371,7 +375,7 @@ impl AppState {
     pub fn remove_word(&self, row: &crate::project::Word) -> Result<(), String> {
         {
             let mut memory = self.resay.lock().unwrap();
-            memory.book.remove(row);
+            memory.book.remove(row)?;
             memory.invalidate_pending();
         }
         if self.save_resay() {

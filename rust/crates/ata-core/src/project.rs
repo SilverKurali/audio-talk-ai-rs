@@ -141,8 +141,19 @@ impl Book {
         self.words.iter().rev().cloned().collect()
     }
 
-    pub(crate) fn remove(&mut self, word: &Word) {
-        self.words.retain(|old| old != word);
+    pub(crate) fn remove(&mut self, word: &Word) -> Result<(), String> {
+        // Confirmation may have promoted a candidate while the user pressed
+        // Forget. Never delete a different spelling entered in the meantime.
+        let Some(index) = self.words.iter().position(|row| {
+            row.project == word.project
+                && row.verb == word.verb
+                && row.alias == word.alias
+                && row.term == word.term
+        }) else {
+            return Err("词条已更新或删除，请重新核对。".into());
+        };
+        self.words.remove(index);
+        Ok(())
     }
 
     pub(crate) fn set(&mut self, project: &str, alias: &str, term: &str) -> Result<(), String> {
@@ -368,7 +379,11 @@ mod tests {
     fn open(dir: &tempfile::TempDir, name: &str) -> Arc<AppState> {
         let cfg = Config::default();
         let state = AppState::new(cfg.clone(), dir.path().join("stats.json"));
-        state.start_project(&cfg.voice, (name.to_owned(), "readTodos".into()));
+        state.start_project(
+            &cfg.voice,
+            (name.to_owned(), "readTodos".into()),
+            state.memory_epoch(),
+        );
         state
     }
 
@@ -385,7 +400,11 @@ mod tests {
             }
             assert_eq!(state.resay(SHORT).text, SHORT);
             let evidence = state.resay(FULL).evidence;
-            state.start_project(&Config::default().voice, ("Other".into(), String::new()));
+            state.start_project(
+                &Config::default().voice,
+                ("Other".into(), String::new()),
+                state.memory_epoch(),
+            );
             state.accept_resay(evidence);
             assert_eq!(state.word_list()[0].count, n);
             assert_eq!(state.resay(SHORT).text, SHORT);
@@ -491,6 +510,27 @@ mod tests {
     }
 
     #[test]
+    fn revocation_works_across_confirmation_but_rejects_a_replaced_term() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir, "Plum");
+        state.accept_resay(state.resay(FULL).evidence);
+        let candidate = state.word_list().pop().unwrap();
+        assert_eq!(candidate.count, 1);
+        state.accept_resay(state.resay(FULL).evidence);
+        assert_eq!(state.word_list()[0].count, 2);
+        state.remove_word(&candidate).unwrap();
+        assert!(state.word_list().is_empty());
+        assert!(open(&dir, "Plum").word_list().is_empty());
+
+        state.set_word("Plum", "星河", "StarBridge").unwrap();
+        let snapshot = state.word_list().pop().unwrap();
+        state.set_word("Plum", "星河", "NightSky").unwrap();
+        assert!(state.remove_word(&snapshot).is_err());
+        assert_eq!(state.resay(SHORT).text, "调用 NightSky。");
+        assert_eq!(open(&dir, "Plum").resay(SHORT).text, "调用 NightSky。");
+    }
+
+    #[test]
     fn conflicting_evidence_and_withdrawal_need_new_approval() {
         let dir = tempfile::tempdir().unwrap();
         let state = open(&dir, "Elm");
@@ -582,14 +622,14 @@ mod tests {
         cfg.pinned_project = "Koe".into();
         assert_eq!(
             state
-                .start_project(&cfg, ("MangoUI".into(), "foo".into()))
+                .start_project(&cfg, ("MangoUI".into(), "foo".into()), state.memory_epoch())
                 .name,
             "Koe"
         );
         cfg.project_memory = false;
         assert!(
             state
-                .start_project(&cfg, ("MangoUI".into(), "foo".into()))
+                .start_project(&cfg, ("MangoUI".into(), "foo".into()), state.memory_epoch())
                 .name
                 .is_empty()
         );
@@ -597,7 +637,7 @@ mod tests {
         cfg.pinned_project.clear();
         assert!(
             state
-                .start_project(&cfg, ("../home".into(), "foo".into()))
+                .start_project(&cfg, ("../home".into(), "foo".into()), state.memory_epoch())
                 .name
                 .is_empty()
         );
