@@ -1,7 +1,7 @@
 %global debug_package %{nil}
 
 Name:           koe
-Version:        0.5.0
+Version:        0.6.0
 Release:        1%{?dist}
 Summary:        Native GNOME Wayland voice-to-text input supporting 16 ASR providers and KOE-CopyLite
 
@@ -188,6 +188,11 @@ update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 /usr/lib/modules-load.d/koe-uinput.conf
 
 %changelog
+* Sat Jan 02 2027 SilverKurali <silverkurali@gmail.com> - 0.6.0-1
+- Add local voice commands, selection and file previews, and six companions.
+- Rewind words and sentences, remember corrections locally and test mic levels.
+- Refresh GTK and Shell surfaces and support dragging a note into another app.
+
 * Sat Jan 02 2027 SilverKurali <silverkurali@gmail.com> - 0.5.0-1
 - Expand to 16 built-in ASR providers across streaming, China/global cloud, and local offline endpoints (Doubao, iFlytek Spark/IAT, OpenAI Realtime, MOSS, Xiaomi MiMo/Token Plan, DashScope Qwen3-ASR, SiliconFlow, Gemini, OpenAI Whisper, Groq, Mistral Voxtral, Deepgram Nova-3, Local Whisper) plus the open Koe External ASR Protocol v1 (custom-command)
 - Add buffered automatic failover from primary to backup ASR engine (chunked streaming replay and immediate failover on send_final error/timeout)

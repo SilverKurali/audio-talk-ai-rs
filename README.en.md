@@ -29,7 +29,7 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** **voice-to-text input 
 > - **Buffered Automatic Failover** (`voice.backup_provider`): seamlessly retries using already-recorded audio if the primary provider disconnects, times out, or returns an error.
 > - **Custom Correction Replacements** (`voice.replacements`): applies single-pass longest-match text corrections and developer snippet expansions across all 16 engines.
 
-## Customize voice commands (development build)
+## Customize voice commands
 
 Open **识别与词库 → 自定义语音口令**. Change “猫猫” to “小鲸鱼” to use “小鲸鱼，叼过来”, “小鲸鱼，带上这段” and “小鲸鱼，先帮我拿着”.
 
@@ -40,21 +40,28 @@ You can also press **Ctrl+F**, search for “猫猫” and press Enter. All seve
 
 Type a sentence into “试一句” to preview the result. Each action supports up to four phrases separated by `|`. Matching ignores spaces, common pause punctuation and ASCII letter case. Conflicts are flagged. Save to apply changes from the next recording, or click “恢复默认” and save to reset. Phrases stay local. The text preview uses neither the microphone nor the clipboard. The examples below use the defaults.
 
-## Correct a term by repeating it (development build)
+## Correct a term by repeating it
 
 If the transcript shows “切换到微蓝”, keep recording and say “Wayland” again. When the engine recognizes the second attempt, Koe combines the two into “切换到 Wayland”. During streaming, the capsule briefly shows “已纠正 · Wayland”.
 
 - **Repeat less.** After two separate regular dictations with the same verb and correction are successfully pasted or copied, Koe can correct “切换到微蓝。” automatically. “使用微蓝。” stays unchanged. Clipboard previews, temporary notes and cancelled recordings do not count.
 - **Keep the wording.** Say “原样输入” before the phrase to skip the correction. This first version recognizes fixed Chinese phonetic variants of 19 technical terms including Wayland, Python and Docker. Hearing the same mistake twice does not teach a correction.
-- **Stay in control.** Disable the feature or clear its memory under **识别与词库 → 重说纠错**. It is enabled by default. Only counts for built-in verbs and term pairs are kept in memory until Koe exits. Your speech provider, history and context settings still apply. No additional key is needed.
+- **Local memory.** Open **识别与词库** to turn “长期记住纠错” on or off. It is on by default. Only built-in verbs, known word pairs and counts survive a restart. A rewind or manual rule that removes a correction disqualifies it. Turn off long-term memory to delete stored counts and learn for the current run only. You can clear them with “清空纠错记忆”. Changing manual replacements also clears learned pairs.
 
-## Voice rewind and temporary notes (development build)
+## Voice rewind and temporary notes
 
+- **Change a word or phrase** with “我订了去上海的票，倒带，把上海改成杭州。” Koe changes the last exact match in the preceding sentence. Keep speaking to continue the sentence.
+- **Replace the last clause** with “上午出发，倒带，改成下午出发。” To replace the entire last sentence, say “倒带，上一句改成我们下周再碰面。” Rewinds apply to the current recording before insertion.
 - **Correct a time** by saying “明天下午三点开会，倒带，四点。” The capsule briefly shows the correction, and the result is “明天下午四点开会。” Repeat the command to revise the time again. Only a single, clear time in the preceding short clause is supported, including `9:30` and “十点半”. Ambiguous speech stays intact. Say “原样输入，倒带，四点” to dictate the phrase literally.
 - **Set a thought aside** by saying “明天记得补测试，猫猫，先帮我拿着。” A note appears at the upper right after recording. Drag its header to move, click the counter to cycle, or choose “合并上一张” to combine the previous and current notes on separate lines while keeping both originals. Use “使用纸条” to review before pasting or copying, Esc to return and × to remove the current note.
 - **Temporary storage** holds up to five notes of 4,096 characters each. Keeping plain speech leaves the clipboard untouched. If the dictation also includes an insertion command, confirm the note in the preview. Speech uses the configured ASR service. Held notes stay out of transcript history and subsequent recognition context. Use them before quitting Koe, locking the screen (disabling the extension), or ending the session, as those actions clear the stack.
+- **Drag text into another app.** Drag the note body into a text field that accepts plain text drops. The original note and the clipboard stay intact. If the target rejects drops or the native note window is unavailable, choose “使用纸条” and confirm.
 
-## Dictate with a selection (development build)
+## Check the microphone
+
+Open **音频采集 → 本机试音 → 试音 2 秒** and speak normally. The local check detects low levels and distinguishes clipped input from clipping introduced by software gain. It saves no audio and makes no speech service request. Starting dictation or leaving the page cancels the check.
+
+## Dictate with a selection
 
 Select code in the editor and say “猫猫，带上这段，帮我检查并发问题。” The preview places your request on the first line and the unchanged selection below. “猫猫，带上这段” also works at the end. Say “插入选中内容” to insert the selection inline.
 
@@ -62,7 +69,7 @@ Select code in the editor and say “猫猫，带上这段，帮我检查并发�
 - **Read locally.** The source application must support the Wayland primary selection (PRIMARY). Changed, sensitive, unreadable or oversized selections (over 1 MiB) are never silently replaced with clipboard data. You can copy the text and say “猫猫，叼过来” instead. Prefix commands with “原样输入” to keep them literal.
 - **Protect content.** The GNOME extension only reads the selection after detecting a selection command. Selection and clipboard commands may occur in the same sentence. Transcription history and subsequent ASR context contain only the corresponding placeholders. Update the extension together with Koe.
 
-## Copied files (development build)
+## Copied files
 
 Copy local files or folders in GNOME Files and say “交接文档放在，猫猫，叼过来，里面有下一步计划。” The preview shows the copied name and a full-path chip. A single item can include its icon and size. Click the chip or press **Tab** to choose paths, names, a bulleted list or an individual entry. A standalone command adds no period. Say “文件名是” or “文件清单” before the command to preselect a format.
 
@@ -70,12 +77,12 @@ Copy local files or folders in GNOME Files and say “交接文档放在，猫�
 - GNOME copy offers and local file URI lists are limited to 64 entries and 256 KiB per group. Cut operations, remote URIs and protected or potentially sensitive paths cause the entire group to be skipped. Koe reads references and display metadata only. Later copies do not automatically fill earlier dictation.
 - After auto-paste, Koe restores one original file format. Other formats offered by the source application may be lost. Confirming “复制” replaces the clipboard. Update the GNOME extension together with the application.
 
-## Voice clipboard insertion (development build)
+## Voice clipboard insertion
 
 Copy a **plain-text path** and say “交接文档放在，猫猫，叼过来，里面有下一步计划。” After recording, Koe replaces the command locally with a selectable path chip. “猫猫，叼过来” brings out the selected companion (KOE Cat by default). “插入刚才那条” opens the same preview without the animation. Ordinary dictation keeps its usual output behavior.
 
-- In **GNOME top bar → Koe → 语音搭档**, select a name to switch and preview. Select it again to replay. KOE Cat carries a note, Gemini opens a star gate, ChatGPT launches a paper plane, DeepSeek finds a note in a rice bowl, Claude turns a page, and Grok swings a mallet. The demo uses a fixed filename and accesses neither the clipboard nor the microphone.
-- With the capsule enabled, your companion listens during recording, thinks during connection and recognition, and gestures when a time correction takes effect. Saving a thought triggers a note hug. The artwork lets clicks through during dictation and delivery.
+- Click the portrait on the **语音输入** home page or select a name under **GNOME top bar → Koe → 语音搭档** to switch and preview. Select it again to replay. KOE Cat carries a note, Gemini opens a star gate, ChatGPT launches a paper plane, DeepSeek finds a note in a rice bowl, Claude turns a page, and Grok swings a mallet. The demo uses a fixed filename and accesses neither the clipboard nor the microphone.
+- With the capsule enabled, your companion listens during recording, thinks during connection and recognition, and gestures when a rewind takes effect. Saving a thought triggers a note hug. The artwork lets clicks through during dictation and delivery.
 - Turn on **桌面待机** in the same menu to keep your companion in the lower right (off by default). Click the companion or a note portrait to say hello. Click three times in 0.9 seconds to see a character-specific surprise. The companion and standby preferences stay on this desktop. Reduced motion uses still poses and skips delivery during dictation.
 - **Enter** confirms paste or copy-only mode. Click a chip or press **Tab** to choose another item with **↑ ↓** and **Enter**. **Esc** goes back or cancels. Prefix a command with “原样输入” to dictate it literally.
 - If the clipboard changes after recording, choose the item manually. One command uses current text. With multiple commands, path, URL, source code and diagnostic cues select entries separately in copy order within each type. Matching alternatives come first, with empty slots prioritized. Up to 16 slots and 12 recent text candidates are supported.
@@ -85,11 +92,15 @@ Copy a **plain-text path** and say “交接文档放在，猫猫，叼过来，
 
 ## Screenshots & Previews
 
-### Native GNOME Shell 50 / 51 OSD Capsule & Top Bar Menu (Desktop Preview)
+### GNOME Shell on Wayland
 
-![Koe GNOME Shell 50/51 native OSD voice capsule, top bar indicator menu, and Vibe Coding auto-submit preview](docs/assets/koe-gnome-osd-preview.png)
+| Live rewind | Clipboard popup |
+| --- | --- |
+| ![A live word correction in the capsule](docs/assets/koe-gnome-osd-preview.png) | ![Clipboard preview with paths and links](docs/assets/koe-clipboard-overlay.png) |
 
-> <sub>Desktop preview illustrating the bundled `koe@silverkurali.org` GNOME Shell 50/51 extension: non-focus-stealing `.osd-window` live transcript capsule, top bar status indicator, and quick-toggle menu on Fedora 44–45 Wayland.</sub>
+The screenshots use a GNOME 51 test session with sample data. Select a companion on the home page or in the top bar. After upgrading, sign out and back in to refresh the bundled extension.
+
+![Pick a voice companion](docs/assets/koe-companions.png)
 
 ### GTK4 + Libadwaita Desktop App (GNOME 51 Settings-Style Captures)
 
@@ -170,7 +181,7 @@ The official RPM automatically installs and configures:
 - **Installed files**:
   - `/usr/bin/koe`
   - `/usr/share/applications/org.silverkurali.Koe.desktop`
-  - `/usr/share/icons/hicolor/scalable/apps/org.silverkurali.Koe.svg` & `/usr/share/icons/hicolor/symbolic/apps/org.silverkurali.Koe-symbolic.svg`
+  - `/usr/share/icons/hicolor/{128x128,512x512}/apps/org.silverkurali.Koe.png` & `/usr/share/icons/hicolor/symbolic/apps/org.silverkurali.Koe-symbolic.svg`
   - `/usr/share/metainfo/org.silverkurali.Koe.metainfo.xml`
   - `/usr/share/gnome-shell/extensions/koe@silverkurali.org/`
   - `/usr/lib/udev/rules.d/70-koe-uinput.rules` (sets both `TAG+="uaccess"` and `GROUP="input"`)
@@ -189,7 +200,7 @@ Once installed, future upgrades can be handled directly inside Koe:
 ### Build RPM from Source (Developers on Fedora 44–45)
 
 ```bash
-sudo dnf install cargo rust gtk4-devel libadwaita-devel rpm-build
+sudo dnf install cargo rust gtk4-devel libadwaita-devel rpm-build ImageMagick
 git clone https://github.com/SilverKurali/koe.git
 cd koe
 ./packaging/rpm/build-rpm.sh
@@ -248,6 +259,8 @@ push_to_talk = "F9"
 language = "zh-CN"
 auto_submit = true                   # true: auto-submit; false: clipboard only
 gain = 0                             # software gain (0..=10)
+resay = true                         # correct a repeated technical term
+remember_resay = true                # keep verified corrections locally across restarts
 stop_delay_ms = 0                    # stop delay in ms (0..=5000, 200–350 recommended)
 enable_ddc = true                    # Doubao 2.0 cloud semantic smoothing (filler removal)
 tidy_text = true                     # local sentence tidying & hotword canonical casing
@@ -292,6 +305,7 @@ See [config.toml.example](config.toml.example) and [docs/CUSTOM_ASR_PROTOCOL.md]
   - Encryption key: `~/.config/koe/key` (mode `0600`; always back up or migrate paired with `config.toml`)
   - Autostart entry: `~/.config/autostart/koe.desktop`
   - History & stats: `~/.local/state/koe/history.json`, `~/.local/state/koe/stats.json`
+  - Local correction counts in `~/.local/state/koe/resay.json` (mode `0600`)
   - Clipboard history: `~/.local/state/koe/clipboard/`
   - Update state & cache: `~/.local/state/koe/last-update-check`, `~/.cache/koe/updates/`
   - Runtime log: `/tmp/koe.log` (use `koe --verbose` for debug logs)
@@ -315,7 +329,7 @@ You are helping a user install and configure Koe (native Fedora Linux 44–45 GN
    - Preferred: download the latest `.rpm` matching both `fc${VERSION_ID}` (`fc44` or `fc45`) and `$(uname -m)` (`x86_64` or `aarch64`) from https://github.com/SilverKurali/koe/releases and install with:
        sudo dnf install ./koe-*.fc${VERSION_ID}.$(uname -m).rpm
    - Fallback (build RPM from source):
-       sudo dnf install -y cargo rust gtk4-devel libadwaita-devel rpm-build
+       sudo dnf install -y cargo rust gtk4-devel libadwaita-devel rpm-build ImageMagick
        git clone --depth 1 https://github.com/SilverKurali/koe.git
        cd koe
        ./packaging/rpm/build-rpm.sh

@@ -29,32 +29,39 @@
 > - 支持**备用故障转移引擎**（`voice.backup_provider`）：主引擎断网、超时或报错时，自动使用已录缓冲音频切换至备用引擎。
 > - 支持**自定义纠错替换表**（`voice.replacements`）：对所有 16 种引擎生效，一键导入常见开发纠错与快捷符号规则。
 
-## 自定义语音口令（开发版）
+## 自定义语音口令
 
 打开 **识别与词库 → 自定义语音口令**。把称呼从“猫猫”改成“小鲸鱼”，就可以说“小鲸鱼，叼过来”“小鲸鱼，带上这段”和“小鲸鱼，先帮我拿着”。
 
-按 **Ctrl+F** 搜“猫猫”，回车也能打开编辑页。七项口令都能自定义，包括普通插入、时间倒带和原样输入。以“带上选区”为例。
+按 **Ctrl+F** 搜“猫猫”，回车也能打开编辑页。七项口令都能自定义，包括普通插入、语音倒带和原样输入。以“带上选区”为例。
 
 - 填 `@，帮我带上 | @，帮我戴上`，开头的 `@` 代表当前称呼。说“小鲸鱼，帮我带上”，识别成“戴上”也能触发。改称呼后两句都会自动更新。
 - 填 `帮我带上这段`，直接说这句话就能请出搭档。完整填写的说法不随称呼改变。清空字段即可恢复默认口令。
 
 在“试一句”里打字查看效果。每项最多 4 种说法，用 `|` 分开。空格、常见停顿标点和英文字母大小写不影响匹配。口令冲突时会提示。点“保存”后下次录音生效，点“恢复默认”再保存可还原。口令表只在本机使用，试填不会打开麦克风或读取剪贴板。下文示例使用默认口令。
 
-## 重说纠错（开发版）
+## 重说纠错
 
 识别成“切换到微蓝”时，先别停录音，接着说一遍“Wayland”。如果引擎这次听对了，Koe 会把整句合成“切换到 Wayland”。流式识别时，胶囊会短暂显示“已纠正 · Wayland”。
 
 - **少说一次**　在两次普通听写中用同一个动词纠正同一处误识别，并成功上屏或复制，之后再说“切换到微蓝。”就能自动补正。“使用微蓝。”不会跟着改。剪贴板预览、纸条和取消的录音不计次数。
 - **保留原话**　在这一段前说“原样输入”。第一版支持 Wayland、Python、Docker 等 19 个技术词的固定音译。两次都听成同一个错词时，不会把重复当成纠正。
-- **自己控制**　在 **识别与词库 → 重说纠错** 关闭或清空记忆。默认开启。只在内存里记录内置动词和词对的计数，退出 Koe 就清空。沿用原有语音服务、历史和上下文设置，无需新增密钥。
+- **长期记忆**　在 **识别与词库** 里默认开启“长期记住纠错”。本机只保存内置动词、词对和次数。倒带撤回或被手动规则改掉的纠正不计次数。关闭长期记忆会删除本机记录，之后只记到退出。可以随时点“清空纠错记忆”。修改手动替换表也会重置学习记录。
 
-## 语音倒带和灵感纸条（开发版）
+## 语音倒带和灵感纸条
 
+- **改词或短语**　说“我订了去上海的票，倒带，把上海改成杭州。”得到“我订了去杭州的票。”同一句有多处相同文字时只改最后一处。
+- **重写一句**　说“上午出发，倒带，改成下午出发。”可以换掉最后一个短句。说“倒带，上一句改成我们下周再碰面。”可替换上一整句。倒带只作用于本次录音，确认上屏后不再改动。
 - **改时间**　说“明天下午三点开会，倒带，四点。”得到“明天下午四点开会。”录音胶囊会短暂提示修改。仅识别最近短句中明确的单个时间，也支持 `9:30` 和“十点半”。再次口述“倒带”可以继续改。时间不明确时保留原话，介绍口令时说“原样输入，倒带，四点”。
 - **先放一边**　说“明天记得补测试，猫猫，先帮我拿着。”停录后，桌面右上角出现临时纸条。拖标题可移动，点序号可切换。“合并上一张”按上一张、当前张的顺序换行拼接成新纸条，原稿保留。点“使用纸条”后确认上屏或复制，按 Esc 退回。点 × 删除当前张。
 - **临时保存**　每张最多 4096 个字符，最多 5 张。普通暂存不读取或改写剪贴板。句子里另有插入口令时，先在预览中确认暂存。纸条不进入转写历史和后续识别上下文，仍沿用原来的语音识别服务。退出 Koe、锁屏停用扩展或结束桌面会话时清空。请先取出要保留的内容。
+- **跨应用拖放**　拖动纸条正文到接收纯文本拖放的输入框。原纸条和剪贴板都保留。目标软件不接收拖放或原生纸条窗口不可用时，点“使用纸条”确认上屏。
 
-## 指哪说哪（开发版）
+## 本机试音
+
+打开 **音频采集 → 本机试音 → 试音 2 秒**，用平时的音量说句话。Koe 会提示音量过低、麦克风原始输入削波或软件增益过大。试音不保存录音，不请求识别服务。开始听写或离开页面会中止试音。
+
+## 指哪说哪
 
 在编辑器里选中代码，说“猫猫，带上这段，帮我检查并发问题。”预览里第一行是你的问题，下面是选区原文。也可以说“猫猫，带上这段”收尾。想把选区放在句中时，说“插入选中内容”。
 
@@ -62,7 +69,7 @@
 - **本地读取**　需要应用支持 Wayland 主选区（PRIMARY）。停录后选区改变、内容敏感、超过 1 MiB 或无法读取时，不会自动换成剪贴板内容。可以先复制，再说“猫猫，叼过来”。口令前加“原样输入”可保留原话。
 - **保护内容**　只有识别出选区口令后，GNOME 扩展才读取选区正文。可以把选区和普通剪贴板放进同一句话。历史和后续识别上下文只记录对应的占位符。请同步更新扩展。
 
-## 文件剪贴板（开发版）
+## 文件剪贴板
 
 在 GNOME 文件管理器里复制本地文件或文件夹，再说“交接文档放在，猫猫，叼过来，里面有下一步计划。”预览会显示文件名和完整路径标签。单个项目尽量显示图标和大小。点标签或按 **Tab** 选完整路径、文件名，多选时还可选文件清单或其中一项。只说口令时不附加句号。说“文件名是”或“文件清单”可直接预选相应格式。
 
@@ -70,12 +77,12 @@
 - 支持 GNOME 复制格式和本地文件 URI，每次最多 64 项，清单上限 256 KiB。剪切、远程 URI、受保护或疑似敏感路径会整组跳过。只读取文件引用和显示所需的元数据。停录后新复制的文件不自动填入。
 - 自动上屏后还原一份原始文件格式，来源程序附带的其他格式可能丢失。确认“复制”会替换当前剪贴板。请同步更新 GNOME 扩展。
 
-## 边说边贴（开发版）
+## 边说边贴
 
 复制一条**纯文本路径**，再说“交接文档放在，猫猫，叼过来，里面有下一步计划。”停录后，Koe 会在本地把口令换成可点选的路径标签。说“猫猫，叼过来”会请出当前搭档（默认 KOE 猫），说“插入刚才那条”则直接显示预览。没喊口令时仍按原设置直接输出。
 
-- 在 **GNOME 顶栏 → Koe → 语音搭档** 里点名字切换并预览，再点一次可重播。KOE 猫叼来纸条，Gemini 打开星门，ChatGPT 放飞纸飞机，DeepSeek 从饭碗寻宝，Claude 翻书取签，Grok 挥锤送出。演示用固定文件名，不读剪贴板，不开麦。
-- 开启语音胶囊后，搭档在录音时侧耳听，连接和识别时思考，听到有效的时间倒带指令时挥手回拨。存下灵感时会抱住纸条。录音和递送期间，搭档不会拦截点击。
+- 在 **语音输入** 首页点搭档插画，或在 **GNOME 顶栏 → Koe → 语音搭档** 里点名字切换并预览，再点一次可重播。KOE 猫叼来纸条，Gemini 打开星门，ChatGPT 放飞纸飞机，DeepSeek 从饭碗寻宝，Claude 翻书取签，Grok 挥锤送出。演示用固定文件名，不读剪贴板，不开麦。
+- 开启语音胶囊后，搭档在录音时侧耳听，连接和识别时思考，听到有效的倒带指令时挥手回拨。存下灵感时会抱住纸条。录音和递送期间，搭档不会拦截点击。
 - 想让搭档常驻右下角，在同一菜单打开 **桌面待机**（默认关闭）。点一下搭档或纸条头像打招呼，0.9 秒内连点三下可触发专属彩蛋。角色和待机偏好只保存在本机。开启系统的减少动态效果后，搭档显示静态姿势，输入时跳过递送动画。
 - **Enter** 确认上屏或仅复制。点标签或按 **Tab** 换一条，用 **↑ ↓** 和 **Enter** 选择。**Esc** 返回或取消。要说出口令本身，在前面加“原样输入”。
 - 停录后剪贴板发生变化时需自行选条。一次口令默认取当前文本。多次口令会根据文件路径、网址、代码或报错等提示分别挑选，同类按复制先后排列。换条时匹配项靠前，缺少内容时优先选空位。最多 16 个位置，候选最多取 12 条历史文本。
@@ -85,11 +92,15 @@
 
 ## 界面与效果预览
 
-### GNOME Shell 50 / 51 原生语音胶囊与顶栏快捷菜单（桌面效果样图）
+### 语音胶囊与剪贴板浮窗
 
-![Koe GNOME Shell 50/51 原生 OSD 语音胶囊、顶栏菜单与 Vibe Coding 自动上屏效果样图](docs/assets/koe-gnome-osd-preview.png)
+| 录音中改词 | 在浮窗里选择路径、链接和代码 |
+| --- | --- |
+| ![搭档和语音倒带提示](docs/assets/koe-gnome-osd-preview.png) | ![剪贴板分类与键盘提示](docs/assets/koe-clipboard-overlay.png) |
 
-> <sub>上图展示 Fedora 44–45（GNOME 50 / 51 Wayland）下内置扩展 `koe@silverkurali.org` 的原生 `.osd-window` 无焦点抢占语音胶囊、顶栏状态图标与快捷开关菜单效果。</sub>
+截图来自 GNOME 51 测试会话，使用示例数据。可以在主页或顶栏切换搭档。升级后请注销并重新登录，让随包更新的扩展生效。
+
+![在主页选择六位搭档](docs/assets/koe-companions.png)
 
 ### GTK4 + Libadwaita 桌面应用（GNOME 51「设置」风格实机截图）
 
@@ -170,7 +181,7 @@ koe --doctor
 - **安装文件**：
   - `/usr/bin/koe`
   - `/usr/share/applications/org.silverkurali.Koe.desktop`
-  - `/usr/share/icons/hicolor/scalable/apps/org.silverkurali.Koe.svg` 与 `/usr/share/icons/hicolor/symbolic/apps/org.silverkurali.Koe-symbolic.svg`
+  - `/usr/share/icons/hicolor/{128x128,512x512}/apps/org.silverkurali.Koe.png` 与 `/usr/share/icons/hicolor/symbolic/apps/org.silverkurali.Koe-symbolic.svg`
   - `/usr/share/metainfo/org.silverkurali.Koe.metainfo.xml`
   - `/usr/share/gnome-shell/extensions/koe@silverkurali.org/`
   - `/usr/lib/udev/rules.d/70-koe-uinput.rules`（同时配置 `TAG+="uaccess"` 与 `GROUP="input"`）
@@ -189,7 +200,7 @@ koe --doctor
 ### 从源码构建 RPM（Fedora 44–45 开发者）
 
 ```bash
-sudo dnf install cargo rust gtk4-devel libadwaita-devel rpm-build
+sudo dnf install cargo rust gtk4-devel libadwaita-devel rpm-build ImageMagick
 git clone https://github.com/SilverKurali/koe.git
 cd koe
 ./packaging/rpm/build-rpm.sh
@@ -248,6 +259,8 @@ push_to_talk = "F9"
 language = "zh-CN"
 auto_submit = true                   # true：自动上屏；false：仅复制到剪贴板
 gain = 0                             # 软件增益（0..=10）
+resay = true                         # 重说技术词纠错
+remember_resay = true                # 本机长期记住已纠正的词对
 stop_delay_ms = 0                    # 停止延迟毫秒数（0..=5000，推荐 200–350）
 enable_ddc = true                    # 豆包 2.0 云端语义顺滑（去除口水词）
 tidy_text = true                     # 本地句子整洁与热词英文大小写规范
@@ -292,6 +305,7 @@ resource_id = "volc.seedasr.sauc.duration"
   - 解密钥匙：`~/.config/koe/key`（权限 `0600`，迁移备份时需与 `config.toml` 成对保存）
   - 开机自启：`~/.config/autostart/koe.desktop`
   - 历史与统计：`~/.local/state/koe/history.json`、`~/.local/state/koe/stats.json`
+  - 本机纠错记忆保存在 `~/.local/state/koe/resay.json`（权限 `0600`）
   - 剪贴板历史：`~/.local/state/koe/clipboard/`
   - 更新状态与缓存：`~/.local/state/koe/last-update-check`、`~/.cache/koe/updates/`
   - 运行日志：`/tmp/koe.log`（使用 `koe --verbose` 开启 debug 详情）
@@ -315,7 +329,7 @@ You are helping a user install and configure Koe (native Fedora Linux 44–45 GN
    - Preferred: download the latest `.rpm` matching both `fc${VERSION_ID}` (`fc44` or `fc45`) and `$(uname -m)` (`x86_64` or `aarch64`) from https://github.com/SilverKurali/koe/releases and install with:
        sudo dnf install ./koe-*.fc${VERSION_ID}.$(uname -m).rpm
    - Fallback (build RPM from source):
-       sudo dnf install -y cargo rust gtk4-devel libadwaita-devel rpm-build
+       sudo dnf install -y cargo rust gtk4-devel libadwaita-devel rpm-build ImageMagick
        git clone --depth 1 https://github.com/SilverKurali/koe.git
        cd koe
        ./packaging/rpm/build-rpm.sh
