@@ -30,6 +30,20 @@ function bridge(options = {}) {
     };
 }
 
+test('private MIME markers protect every offered representation before any reads', async () => {
+    for (const marker of ['application/x-KEEPASSXC', 'org.nspasteboard.ConcealedType',
+        'application/x-sensitive', 'application/X-Secret', 'x-kde-passwordManagerHint']) {
+        const b = bridge({
+            getClipboardFormats: () => ['text/plain', marker],
+            readClipboard() { assert.fail('should not read any bytes'); },
+        });
+        const model = await captureSources(mixed, b, ['old'], 10);
+        assert.deepEqual(model.values, [null, null]);
+        assert.deepEqual(model.reasons, ['已跳过受保护内容', '已跳过受保护内容']);
+        assert.equal(canPasteSelection({}, {}, false, ['image/png', marker]), false);
+    }
+});
+
 test('a selection-only draft reads only PRIMARY, retains code and never offers clipboard history', async () => {
     const b = bridge();
     const model = await captureSources(draft, b, ['old'], 10);

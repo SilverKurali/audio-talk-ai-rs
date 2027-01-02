@@ -141,6 +141,12 @@ export function compose(draft, values) {
     return result;
 }
 
+// An offer can contain both a privacy marker and a useful-looking representation.
+// Keep this aligned with protected_format in the GTK clipboard bridge.
+export function protectedFormat(mime) {
+    return /passwordmanagerhint|sensitive|secret|x-keepassxc|concealedtype/i.test(mime);
+}
+
 // GTK's legacy plain conversion can escape non-ASCII bytes. Prefer explicit UTF-8.
 export function textMime(formats) {
     return formats.find(m => /^text\/plain;\s*charset=utf-8$/i.test(m)) ??
@@ -150,7 +156,8 @@ export function textMime(formats) {
 // Auto-paste temporarily takes ownership. Only do that if we can restore the
 // prior selection or return to an empty clipboard.
 export function canRestore(formats) {
-    if (formats.some(m => /passwordmanagerhint|sensitive|secret|copied-files|cutselection|^text\/uri-list/i.test(m)))
+    if (formats.some(protectedFormat) ||
+        formats.some(m => /copied-files|cutselection|^text\/uri-list/i.test(m)))
         return false;
     return !formats.length || !!textMime(formats) || formats.some(m => m.startsWith('image/'));
 }

@@ -204,6 +204,21 @@ pub fn should_commit_capture(expected_gen: u64, current_gen: u64, suppressed: bo
     expected_gen == current_gen && !suppressed
 }
 
+// Apply the same exclusions to clipboard history, backpack imports and drops.
+// Keep the marker list aligned with protectedFormat in voiceClip.js.
+pub(crate) fn protected_format(mime: &str) -> bool {
+    let mime = mime.to_ascii_lowercase();
+    [
+        "passwordmanagerhint",
+        "sensitive",
+        "secret",
+        "x-keepassxc",
+        "concealedtype",
+    ]
+    .iter()
+    .any(|tag| mime.contains(tag))
+}
+
 pub fn has_sensitive_hint(mimes: &[String]) -> bool {
     mimes
         .iter()
@@ -220,6 +235,14 @@ pub fn should_skip_for_sensitive_hint(hint_read: Result<&[u8], &str>) -> bool {
 }
 
 pub fn select_payload_mime(mimes: &[String]) -> Option<(String, PayloadKind)> {
+    // The KDE hint has a value. The caller reads it before fetching a payload
+    // and rejects both "secret" and read failures. Other markers stand alone.
+    if mimes
+        .iter()
+        .any(|mime| !mime.eq_ignore_ascii_case(SENSITIVE_MIME_HINT) && protected_format(mime))
+    {
+        return None;
+    }
     // Nautilus also offers text/plain for file copies and moves. It would
     // expose names in the persistent text store and lose the operation type.
     if mimes.iter().any(|mime| {
@@ -1444,6 +1467,26 @@ mod tests {
         // Non-secret hint value allows capture.
         assert!(!should_skip_for_sensitive_hint(Ok(b"public")));
         assert!(!should_skip_for_sensitive_hint(Ok(b"")));
+    }
+
+    #[test]
+    fn private_offers_never_fall_through_to_a_text_or_image_copy() {
+        for marker in [
+            "application/x-keepassxc",
+            "org.nspasteboard.ConcealedType",
+            "application/x-sensitive",
+            "application/X-Secret",
+            "x-unknown-passwordmanagerhint",
+        ] {
+            for mime in ["text/plain", "text/plain;charset=utf-8", "image/png"] {
+                let mimes = [mime.to_owned(), marker.to_owned()];
+                assert_eq!(select_payload_mime(&mimes), None, "{mimes:?}");
+            }
+        }
+        // Only the known value-bearing hint may be explicitly public.
+        let with_hint = ["text/plain".to_owned(), SENSITIVE_MIME_HINT.to_owned()];
+        assert!(has_sensitive_hint(&with_hint));
+        assert!(select_payload_mime(&with_hint).is_some());
     }
 
     #[test]

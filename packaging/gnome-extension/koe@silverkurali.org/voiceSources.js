@@ -1,6 +1,6 @@
 // Source data stays in the local preview. Only the user's spoken fragments and
 // the type of each placeholder cross the application / Shell boundary.
-import {alternatives, canRestore, choices, initialSelection, safeText, textMime} from './voiceClip.js';
+import {alternatives, canRestore, choices, initialSelection, protectedFormat, safeText, textMime} from './voiceClip.js';
 import {decodeFiles, FileOfferError, fileMime, fileOptions} from './voiceFiles.js';
 
 export function sourceSlots(draft) {
@@ -20,7 +20,7 @@ async function readOffer(bridge, source, stopped) {
     if (timestamp > stopped)
         return {reason: changed};
     const formats = bridge.getClipboardFormats(source);
-    if (formats.some(m => /passwordmanagerhint|sensitive|secret/i.test(m)))
+    if (formats.some(protectedFormat))
         return {reason: '已跳过受保护内容'};
     if (formats.some(m => /copied-files|cutselection|^text\/uri-list/i.test(m))) {
         const mime = fileMime(formats);

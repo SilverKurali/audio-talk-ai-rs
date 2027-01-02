@@ -10,6 +10,7 @@ use ata_core::backpack::{Backpack, Item, Kind, MAX_BYTES, MAX_ITEMS, MAX_TEXT, S
 use gtk4::{gdk, gio, glib, prelude::*};
 use libadwaita::{self as adw, prelude::*};
 
+use crate::clipboard_bridge::protected_format;
 use crate::desk_widgets::{self as desk, Sheet};
 
 enum Job {
@@ -160,19 +161,6 @@ async fn read_limited(stream: &gio::InputStream, limit: usize) -> Result<Vec<u8>
         }
         data.extend_from_slice(&bytes);
     }
-}
-
-fn protected_format(mime: &str) -> bool {
-    let mime = mime.to_ascii_lowercase();
-    [
-        "passwordmanagerhint",
-        "sensitive",
-        "secret",
-        "x-keepassxc",
-        "concealedtype",
-    ]
-    .iter()
-    .any(|tag| mime.contains(tag))
 }
 
 async fn read_clipboard(

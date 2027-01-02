@@ -3,7 +3,7 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 
-import {canRestore, textMime} from './voiceClip.js';
+import {canRestore, protectedFormat, textMime} from './voiceClip.js';
 import {projectHint} from './projectHint.js';
 import {FileShelf, fileMime, restoreFile} from './voiceFiles.js';
 import {VoicePreview} from './voicePreview.js';
@@ -757,6 +757,12 @@ export class ClipboardBridge {
             return;
         }
         const formats = this.getClipboardFormats(source);
+        // Recheck the live owner too. A pending history read can outlive the
+        // original offer. The app checks the value-bearing KDE hint separately.
+        if (formats.some(m => protectedFormat(m) && m.toLowerCase() !== 'x-kde-passwordmanagerhint')) {
+            done(new Error('protected clipboard offer'), null);
+            return;
+        }
         if (!formats.includes(mime)) {
             done(new Error(`MIME type not offered: ${mime}`), null);
             return;

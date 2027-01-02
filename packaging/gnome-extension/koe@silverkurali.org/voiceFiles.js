@@ -1,5 +1,5 @@
 // Local file references only. This module never opens a file or resolves a path.
-import {safeText} from './voiceClip.js';
+import {protectedFormat, safeText} from './voiceClip.js';
 
 const GNOME = 'x-special/gnome-copied-files';
 const URIS = 'text/uri-list';
@@ -9,7 +9,7 @@ const privatePath = /(?:^|\/)(?:\.env(?:\..*)?|\.ssh|\.gnupg|\.aws|\.netrc|crede
 export class FileOfferError extends Error {}
 
 export function fileMime(formats) {
-    if (formats.some(m => /passwordmanagerhint|sensitive|secret|cutselection|image\//i.test(m)))
+    if (formats.some(protectedFormat) || formats.some(m => /cutselection|image\//i.test(m)))
         return null;
     return formats.find(m => m.toLowerCase() === GNOME) ??
         formats.find(m => m.toLowerCase() === URIS) ?? null;

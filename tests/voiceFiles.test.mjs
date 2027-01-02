@@ -17,6 +17,13 @@ const bridge = (files = offer) => ({
     async readClipboard(m) { assert.equal(m, gnome); return files; },
 });
 
+test('protected file offers cannot populate the shelf or act as a restore target', () => {
+    for (const marker of ['application/X-KeePassXC', 'org.nspasteboard.ConcealedType',
+        'application/x-secret', 'application/x-sensitive', 'application/x-kde-passwordManagerHint']) {
+        assert.equal(fileMime([gnome, uri, 'text/plain', marker]), null);
+    }
+});
+
 test('real file offers take priority over a plain text fallback and round trip byte for byte', () => {
     assert.equal(fileMime(bridge().getClipboardFormats()), gnome);
     assert.equal(fileMime([uri,'text/plain']), uri);
