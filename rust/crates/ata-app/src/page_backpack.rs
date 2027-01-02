@@ -350,7 +350,7 @@ impl BackpackPage {
         group.add(&list);
         sheet.body.append(&group);
         sheet.body.append(&desk::line(
-            "加入时会在本机保留副本，退出后仍可继续整理。导出前请核对内容，避免分享私密信息。",
+            "副本保存在本机，退出后仍可用。分享前请检查私密信息。",
             "dim-label",
         ));
 

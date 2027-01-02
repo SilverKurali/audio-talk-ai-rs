@@ -76,16 +76,6 @@ impl Projects {
         words.add(&list);
         words.add(&empty);
         sheet.body.append(&words);
-        let footer = desk::line(
-            "词条只在这台电脑使用。删除后如有需要可重新学习。",
-            "caption",
-        );
-        footer.set_halign(gtk4::Align::Center);
-        footer.set_margin_start(12);
-        footer.set_margin_end(12);
-        footer.set_margin_top(8);
-        footer.set_margin_bottom(8);
-        sheet.toolbar.add_bottom_bar(&footer);
         let mut updates = state.words_changed();
         let view = Rc::new(Self {
             page: sheet.page.clone(),
@@ -201,11 +191,11 @@ impl Projects {
         let entries = self.state.word_list();
         let pending = entries.iter().filter(|w| w.count == 1).count();
         self.sheet.badge.set_text(&format!(
-            "{mode}  ·  {} 个词  ·  {pending} 个候选",
+            "{mode}  ·  共 {} 个词，含 {pending} 个候选",
             entries.len()
         ));
         self.sheet.detail.set_text(if cfg.resay && cfg.enabled {
-            "试说「调用星河，不对，是 StarBridge」。同一用法成功纠正两次，下次直接说「调用星河」就行。"
+            "试说「调用星河，不对，是 StarBridge」。两次纠正成功后，直接说「调用星河」就行。"
         } else { "在「识别与词库」启用重说纠错，并打开语音输入，就能继续学习。" });
         while let Some(row) = self.list.first_child() {
             self.list.remove(&row);
@@ -248,7 +238,7 @@ impl Projects {
                 .use_markup(false)
                 .build();
             let edit = desk::icon_button("document-edit-symbolic", "校准为固定词");
-            let remove = desk::icon_button("user-trash-symbolic", "忘记这个词");
+            let remove = desk::icon_button("user-trash-symbolic", "忘记这个词，以后可以重新学习");
             row.add_suffix(&edit);
             row.add_suffix(&remove);
             edit.set_sensitive(cfg.resay && cfg.enabled);
