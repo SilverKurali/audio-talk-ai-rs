@@ -43,6 +43,9 @@ voice-to-text output.
 %autosetup -n %{name}-%{version}
 
 %build
+# Fedora injects -Copt-level=3 and -Cstrip=none after Cargo's release profile.
+# Keep the distribution's other flags, including its package notes and frame pointers.
+export RUSTFLAGS="${RUSTFLAGS:-} -Copt-level=s -Cdebuginfo=0 -Cstrip=symbols"
 # The GTK app reuses the installed icon. A regular cargo build remains standalone.
 export KOE_PACKAGED_ICON="%{_datadir}/icons/hicolor/512x512/apps/org.silverkurali.Koe.png"
 cargo build --manifest-path rust/Cargo.toml --release --locked --target-dir rust/target

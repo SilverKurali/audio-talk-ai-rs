@@ -177,6 +177,11 @@ jobs:
               echo "==> Verifying RPM payload includes %doc config.toml.example"
               rpm -qpl "${RPM_FILE}" | grep -qx "/usr/share/doc/koe/config.toml.example"
 
+              if readelf -SW /usr/bin/koe | grep -F " .symtab " >/dev/null; then
+                echo "Unexpected unstripped RPM executable" >&2
+                exit 1
+              fi
+
               echo "==> Checking installed companion sheets"
               assets=/usr/share/gnome-shell/extensions/koe@silverkurali.org/companions
               for actor in gemini chatgpt deepseek claude grok; do
