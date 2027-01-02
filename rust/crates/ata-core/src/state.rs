@@ -122,7 +122,7 @@ fn load_persisted_stats(path: &Path) -> VoiceStats {
     }
 }
 
-fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+pub(crate) fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     if !parent.as_os_str().is_empty() {
         fs::create_dir_all(parent)?;

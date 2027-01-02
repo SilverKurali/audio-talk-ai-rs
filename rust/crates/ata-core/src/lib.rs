@@ -1,3 +1,4 @@
+pub mod backpack;
 pub mod config;
 pub mod crypto;
 pub mod history;
