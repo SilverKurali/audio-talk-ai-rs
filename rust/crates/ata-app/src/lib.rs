@@ -8,6 +8,7 @@ pub mod page_about;
 pub mod page_accuracy;
 pub mod page_asr;
 pub mod page_audio;
+mod page_backpack;
 pub mod page_clipboard;
 mod page_commands;
 pub mod page_doctor;

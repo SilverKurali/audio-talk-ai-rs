@@ -67,6 +67,7 @@ impl VoicePage {
         on_open_diagnostics: Rc<dyn Fn()>,
         on_open_asr: Rc<dyn Fn()>,
         on_open_commands: Rc<dyn Fn()>,
+        tools: &gtk4::Box,
     ) -> Rc<Self> {
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
@@ -147,6 +148,7 @@ impl VoicePage {
         stats_grid.append(&avg_box);
         stats_grid.append(&recent_box);
         content.append(&stats_grid);
+        content.append(tools);
 
         // ── Active ASR Engine status row ─────────────────────────────────
         let engine_group = adw::PreferencesGroup::new();

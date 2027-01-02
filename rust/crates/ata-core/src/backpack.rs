@@ -24,6 +24,7 @@ const INDEX_LIMIT: u64 = 128 * 1024;
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
+    Note,
     Text,
     Voice,
     Image,
@@ -42,6 +43,7 @@ pub struct Item {
 }
 
 pub enum Source {
+    Note(String),
     Text(String),
     Voice(String),
     Image(Vec<u8>),
@@ -163,6 +165,7 @@ impl Source {
             }
             Self::Voice(text) => (Kind::Voice, "语音说明.txt", text),
             Self::Text(text) => (Kind::Text, "剪贴板.txt", text),
+            Self::Note(text) => (Kind::Note, "文字说明.txt", text),
             Self::Report(text) => (Kind::Report, "问题报告.md", text),
         };
         if text.trim().is_empty() {

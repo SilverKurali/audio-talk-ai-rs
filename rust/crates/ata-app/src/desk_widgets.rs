@@ -106,3 +106,24 @@ pub(crate) async fn confirm(
     dialog.set_response_appearance("accept", adw::ResponseAppearance::Destructive);
     dialog.choose_future().await == "accept"
 }
+
+pub(crate) fn action(icon: &str, text: &str) -> gtk4::Button {
+    let content = adw::ButtonContent::builder()
+        .icon_name(icon)
+        .label(text)
+        .build();
+    gtk4::Button::builder()
+        .child(&content)
+        .css_classes(["koe-action"])
+        .build()
+}
+
+pub(crate) fn rail() -> gtk4::Box {
+    gtk4::Box::builder()
+        .spacing(16)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(22)
+        .margin_end(22)
+        .build()
+}

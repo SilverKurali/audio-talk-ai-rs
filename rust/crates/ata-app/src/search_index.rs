@@ -183,6 +183,14 @@ pub const SEARCH_ENTRIES: &[SearchEntry] = &[
         keywords: "voice commands 自定义口令 自定义称呼 自定义命令 猫猫 小名 昵称 搭档 唤醒词 叼过来 帮我带上这段 帮我戴上这段 先帮我拿着 选区 倒带 原样输入",
     },
     SearchEntry {
+        id: "voice-backpack",
+        title: "猫猫背包",
+        path_label: "语音输入 → 猫猫背包",
+        page_id: "voice",
+        subpage_tag: Some("voice-backpack"),
+        keywords: "打个包 归档 导出 ZIP 压缩包 收集材料 截图 语音说明 附件 backpack",
+    },
+    SearchEntry {
         id: "accuracy-context-prompt",
         title: "领域提示词",
         path_label: "识别与词库 → 领域提示词",

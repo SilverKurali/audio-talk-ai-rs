@@ -102,3 +102,12 @@ window.koe.contrast {--koe-line: currentColor;}
 .koe .koe-edit text, .koe textview.koe-edit {color: var(--koe-ink);}
 .koe .koe-edit text {background: transparent;}
 .koe .koe-warm {color: var(--koe-mark); font-weight: 700;}
+
+.koe button.koe-action { border-radius: 13px; background: var(--koe-paper);
+    border: 1px solid var(--koe-line); padding: 10px 7px; color: var(--koe-ink); }
+.koe button.koe-action image { color: var(--koe-mark); }
+.koe button.koe-action:hover { background: var(--koe-light); }
+.koe button.koe-action:active { border-color: var(--koe-mark); }
+.koe .koe-dropzone { border: 2px dashed var(--koe-line); border-radius: 16px;
+    color: var(--koe-mute); padding: 22px 16px; }
+.koe .koe-archive { background: var(--koe-light); color: var(--koe-ink); }

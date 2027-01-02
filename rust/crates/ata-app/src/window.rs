@@ -79,6 +79,7 @@ fn serialize_native_popup_payload(grouped: &GroupedItems, auto_paste: bool) -> O
 
 const KNOWN_SUBPAGE_TAGS: &[&str] = &[
     "clipboard-settings",
+    "voice-backpack",
     "accuracy-context",
     "accuracy-hotwords",
     "accuracy-commands",
@@ -88,6 +89,7 @@ const KNOWN_SUBPAGE_TAGS: &[&str] = &[
 ];
 
 struct AppUi {
+    _backpack: Rc<crate::page_backpack::BackpackPage>,
     window: adw::ApplicationWindow,
     split_view: adw::NavigationSplitView,
     sidebar_list: gtk4::ListBox,
@@ -843,6 +845,17 @@ fn build_primary_ui(
             }
         })
     };
+    let backpack = crate::page_backpack::BackpackPage::new(
+        hooks.state.clone(),
+        toast_overlay.clone(),
+        hooks.tokio_handle.clone(),
+    );
+    let tools = gtk4::Box::builder().homogeneous(true).spacing(10).build();
+    let bag = crate::desk_widgets::action("folder-symbolic", "猫猫背包");
+    bag.set_tooltip_text(Some("把截图、文件和语音说明整理成 ZIP"));
+    let nav = nav_view.clone();
+    bag.connect_clicked(move |_| push_subpage_by_tag_safe(&nav, "voice-backpack"));
+    tools.append(&bag);
     let voice_page = VoicePage::new(
         hooks.state.clone(),
         &initial_doctor,
@@ -856,6 +869,7 @@ fn build_primary_ui(
         open_diag_cb,
         open_asr_cb,
         commands_cb,
+        &tools,
     );
 
     let audio_page = AudioPage::new(
@@ -1130,6 +1144,7 @@ fn build_primary_ui(
     // so replace_with_tags / push_by_tag remain reliable even during active pop transitions.
     for page in [
         &voice_page.nav_page,
+        &backpack.sheet.page,
         &clipboard_page.nav_page,
         &history_page.nav_page,
         &audio_page.nav_page,
@@ -1149,6 +1164,7 @@ fn build_primary_ui(
     }
 
     let ui = Rc::new(AppUi {
+        _backpack: backpack,
         window: window.clone(),
         split_view: split_view.clone(),
         sidebar_list: sidebar_list.clone(),
@@ -2150,6 +2166,17 @@ mod tests {
         assert!(should_bubble_escape_close_search(gdk::Key::Escape, true));
         assert!(!should_bubble_escape_close_search(gdk::Key::Escape, false));
         assert!(!should_bubble_escape_close_search(gdk::Key::Return, true));
+    }
+
+    #[test]
+    fn searching_for_zip_and_packing_opens_the_backpack() {
+        for query in ["猫猫背包", "打个包", "压缩包", "zip"] {
+            let hit = resolve_search_activate_target(query).expect("packing tools");
+            assert_eq!(
+                navigation_target_tags(hit.page_id, hit.subpage_tag),
+                ["voice", "voice-backpack"]
+            );
+        }
     }
 
     #[test]
