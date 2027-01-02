@@ -75,7 +75,7 @@ impl ShellSnapshot {
         let corrected = app.resay(partial);
         let mut snapshot = Self::from_parts(true, status, &corrected.text, cfg);
         if status.state == VoiceState::Recording
-            && let Some(term) = corrected.term
+            && let Some(term) = corrected.hint()
             && !snapshot.detail.starts_with("已倒带 · ")
         {
             snapshot.detail = format!("已纠正 · {term}");

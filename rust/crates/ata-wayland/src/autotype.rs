@@ -167,6 +167,12 @@ impl WaylandOutputDispatcher {
 
 #[async_trait]
 impl OutputDispatcher for WaylandOutputDispatcher {
+    async fn project_hint(&self) -> (String, String) {
+        crate::voice_preview::current_project()
+            .await
+            .unwrap_or_default()
+    }
+
     async fn submit_preview(
         &self,
         draft: &ata_core::voice_clip::Draft,

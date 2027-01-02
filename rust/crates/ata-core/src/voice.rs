@@ -110,6 +110,7 @@ impl SessionLedger {
 }
 
 struct ActiveSession {
+    project: crate::project::Scope,
     commands: Arc<CommandSet>,
     session_id: u64,
     session_gen: u64,
@@ -131,6 +132,7 @@ struct ActiveSession {
 }
 
 struct DetachedSession {
+    project: crate::project::Scope,
     commands: Arc<CommandSet>,
     session_id: u64,
     started_at: Instant,
@@ -666,6 +668,22 @@ impl VoiceCoordinator {
             record_failover,
         ));
 
+        let voice = &self.cfg.voice;
+        let hint = if voice.enabled
+            && voice.resay
+            && voice.project_memory
+            && voice.pinned_project.trim().is_empty()
+        {
+            tokio::time::timeout(
+                Duration::from_millis(85),
+                self.output_dispatcher.project_hint(),
+            )
+            .await
+            .unwrap_or_default()
+        } else {
+            Default::default()
+        };
+        let project = self.state.start_project(voice, hint);
         let recent_turns = self
             .cfg
             .voice
@@ -680,7 +698,7 @@ impl VoiceCoordinator {
             hotwords: self.cfg.voice.hotwords.clone(),
             enable_ddc: self.cfg.voice.enable_ddc,
             context_prompt: self.cfg.voice.context_prompt.clone(),
-            recent_context: if recent_turns > 0 {
+            recent_context: if recent_turns > 0 && project.name.is_empty() {
                 self.state.recent_transcriptions(recent_turns)
             } else {
                 Vec::new()
@@ -688,6 +706,7 @@ impl VoiceCoordinator {
         };
 
         self.active = Some(ActiveSession {
+            project,
             commands: Arc::new(self.cfg.voice.commands.active().into_owned()),
             session_id,
             session_gen,
@@ -906,6 +925,7 @@ impl VoiceCoordinator {
         self.hold_released = false;
         self.stop_after_connect = false;
         Some(DetachedSession {
+            project: active.project,
             commands: active.commands,
             session_id: active.session_id,
             started_at: active.started_at,
@@ -933,6 +953,7 @@ impl VoiceCoordinator {
         self.publish_status().await;
 
         let ctx = FailoverContext {
+            project: session.project,
             commands: session.commands,
             state: self.state.clone(),
             registry: self.asr_registry.clone(),
@@ -1149,6 +1170,7 @@ impl VoiceCoordinator {
                     prepare_with_commands(
                         &state,
                         &session.commands,
+                        &session.project,
                         &raw_text,
                         received_final,
                         tidy_text,
@@ -1186,6 +1208,7 @@ impl VoiceCoordinator {
                         && !recorded_pcm.is_empty()
                     {
                         let ctx = FailoverContext {
+                            project: session.project,
                             commands: session.commands,
                             state: state.clone(),
                             registry,
@@ -1428,9 +1451,11 @@ fn now_us() -> u64 {
         .as_micros() as u64
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_with_commands(
     state: &AppState,
     commands: &CommandSet,
+    project: &crate::project::Scope,
     raw: &str,
     received_final: bool,
     tidy: bool,
@@ -1443,20 +1468,22 @@ fn prepare_with_commands(
         let draft = format_with_commands(raw, tidy, words, rules, commands);
         if draft.requires_shell()
             || crate::rewind::correct_times_with(raw, commands).1.is_some()
-            || state.resay_with(raw, commands).term.is_some()
+            || state.resay_in(raw, commands, project).hint().is_some()
         {
             return Default::default();
         }
-        return (draft, Default::default());
+        let mut evidence = crate::resay::Evidence::default();
+        evidence.restrict(project, false);
+        return (draft, evidence);
     }
-    let mut corrected = state.resay_with(raw, commands);
+    let mut corrected = state.resay_in(raw, commands, project);
     let draft = format_with_commands(&corrected.text, tidy, words, rules, commands);
-    if draft.requires_shell() {
-        return (draft, Default::default());
-    }
-    corrected.evidence.retain_delivered(
-        draft.parts.first().map(String::as_str).unwrap_or_default(),
-    );
+    corrected
+        .evidence
+        .restrict(project, !draft.requires_shell());
+    corrected
+        .evidence
+        .retain_delivered(draft.parts.first().map(String::as_str).unwrap_or_default());
     (draft, corrected.evidence)
 }
 
@@ -1497,6 +1524,7 @@ fn deliver_transcription(
     evidence: crate::resay::Evidence,
 ) {
     if !draft.is_empty() && ledger.lock().unwrap().claim_output(session_id) {
+        let local_only = evidence.local_only();
         if draft.requires_shell() {
             let Some(stopped_us) = stopped_us else {
                 // The primary connection may have failed before the user stopped.
@@ -1525,6 +1553,7 @@ fn deliver_transcription(
                         let text = draft.history();
                         state.record_transcription_stats(&draft.parts.concat(), elapsed);
                         state.emit_transcription(TranscriptionEvent {
+                            local_only,
                             text,
                             provider,
                             duration_secs: elapsed.as_secs_f64(),
@@ -1542,6 +1571,7 @@ fn deliver_transcription(
         let elapsed = started_at.elapsed();
         state.record_transcription_stats(&text, elapsed);
         state.emit_transcription(TranscriptionEvent {
+            local_only,
             text: text.clone(),
             provider: provider_name.to_string(),
             duration_secs: elapsed.as_secs_f64(),
@@ -1575,6 +1605,7 @@ fn deliver_transcription(
 }
 
 struct FailoverContext {
+    project: crate::project::Scope,
     commands: Arc<CommandSet>,
     state: Arc<AppState>,
     registry: Arc<dyn AsrRegistry>,
@@ -1744,6 +1775,7 @@ async fn run_backup_failover(
     let (text, evidence) = prepare_with_commands(
         &ctx.state,
         &ctx.commands,
+        &ctx.project,
         &raw_text,
         true,
         ctx.tidy_text,
@@ -2072,6 +2104,7 @@ mod tests {
 
     #[derive(Default)]
     struct MockOutputDispatcher {
+        project: Mutex<(String, String)>,
         accept_preview: bool,
         fail_output: bool,
         preview_calls: AtomicUsize,
@@ -2081,6 +2114,10 @@ mod tests {
 
     #[async_trait]
     impl OutputDispatcher for MockOutputDispatcher {
+        async fn project_hint(&self) -> (String, String) {
+            self.project.lock().unwrap().clone()
+        }
+
         async fn submit_preview(
             &self,
             _draft: &Draft,
@@ -2153,6 +2190,7 @@ mod tests {
         prepare_with_commands(
             state,
             &state.commands(),
+            &state.project_scope(),
             raw,
             final_result,
             tidy,
@@ -4110,40 +4148,130 @@ mod tests {
         let _ = handle.await;
     }
 
+    struct RecordingAsrRegistry {
+        captured: Arc<Mutex<Vec<AsrCommon>>>,
+        responses: Mutex<std::collections::VecDeque<String>>,
+    }
+
+    impl AsrRegistry for RecordingAsrRegistry {
+        fn provider_types(&self) -> Vec<String> {
+            vec!["doubao".to_string()]
+        }
+        fn all_meta(&self) -> BTreeMap<String, crate::ProviderMeta> {
+            BTreeMap::new()
+        }
+        fn create(
+            &self,
+            _provider_type: &str,
+            common: AsrCommon,
+            _cfg: BTreeMap<String, String>,
+        ) -> Result<Arc<dyn AsrClient>, AsrError> {
+            self.captured.lock().unwrap().push(common);
+            let text = self
+                .responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_default();
+            Ok(MockAsrClient::new(
+                Duration::ZERO,
+                Duration::from_millis(5),
+                &text,
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn recording_scopes_and_prompt_data_do_not_follow_the_foreground_window() {
+        let dir = tempdir().unwrap();
+        let cfg = base_config("toggle", 0);
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+        state.set_word("Plum", "星河", "StarBridge").unwrap();
+        state.seed_recent_transcriptions(["普通听写".into()]);
+        let mut events = state.transcription_rx();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let registry = Arc::new(RecordingAsrRegistry {
+            captured: captured.clone(),
+            responses: Mutex::new(["调用星河。".into(), "调用星河。".into()].into()),
+        });
+        let output = Arc::new(MockOutputDispatcher::default());
+        *output.project.lock().unwrap() = ("Plum".into(), "readTodos".into());
+        let (tx, rx) = mpsc::channel(16);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::new(
+            state.clone(),
+            registry,
+            Arc::new(MockRecorderFactory::new(0)),
+            Arc::new(MockHotkeyRegistrar::default()),
+            output.clone(),
+        );
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+        let f9 = parse_hotkey("F9").unwrap();
+        let press = || {
+            tx.send(HotkeyEvent {
+                combo: f9,
+                kind: HotkeyEventKind::KeyDown,
+                at: Instant::now(),
+            })
+        };
+        for (expected, private) in [("调用 StarBridge。", true), ("调用星河。", false)] {
+            press().await.unwrap();
+            wait_for_state(&state, VoiceState::Recording, Duration::from_secs(2)).await;
+            *output.project.lock().unwrap() = Default::default();
+            tokio::time::sleep(Duration::from_millis(35)).await;
+            press().await.unwrap();
+            let evt = tokio::time::timeout(Duration::from_secs(2), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(evt.text, expected);
+            assert_eq!(evt.local_only, private);
+            wait_for_state(&state, VoiceState::Idle, Duration::from_secs(2)).await;
+        }
+        shutdown.cancel();
+        let _ = handle.await;
+        let calls = captured.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].recent_context.is_empty());
+        assert_eq!(calls[1].recent_context, ["普通听写"]);
+        assert!(
+            !calls[0]
+                .hotwords
+                .iter()
+                .any(|s| matches!(s.as_str(), "Plum" | "readTodos" | "StarBridge"))
+        );
+    }
+
+    #[test]
+    fn forgetting_during_recording_discards_late_learning_and_provisionals() {
+        let dir = tempdir().unwrap();
+        let cfg = base_config("toggle", 0);
+        let state = AppState::new(cfg.clone(), dir.path().join("stats.json"));
+        let project = state.start_project(&cfg.voice, ("Plum".into(), String::new()));
+        let raw = "调用星河，不对，是 StarBridge。";
+        state.clear_resay();
+        let prepare = |done| {
+            prepare_with_commands(
+                &state,
+                &state.commands(),
+                &project,
+                raw,
+                done,
+                false,
+                &[],
+                &[],
+            )
+        };
+        assert!(prepare(false).0.is_empty());
+        let (draft, evidence) = prepare(true);
+        assert_eq!(draft.history(), "调用 StarBridge。");
+        assert!(evidence.local_only());
+        state.accept_resay(evidence);
+        assert!(state.word_list().is_empty());
+    }
+
     #[tokio::test]
     async fn voice_coordinator_passes_doubao_v2_context_and_tidies_output() {
-        struct RecordingAsrRegistry {
-            captured: Arc<Mutex<Vec<AsrCommon>>>,
-            responses: Mutex<std::collections::VecDeque<String>>,
-        }
-
-        impl AsrRegistry for RecordingAsrRegistry {
-            fn provider_types(&self) -> Vec<String> {
-                vec!["doubao".to_string()]
-            }
-            fn all_meta(&self) -> BTreeMap<String, crate::ProviderMeta> {
-                BTreeMap::new()
-            }
-            fn create(
-                &self,
-                _provider_type: &str,
-                common: AsrCommon,
-                _cfg: BTreeMap<String, String>,
-            ) -> Result<Arc<dyn AsrClient>, AsrError> {
-                self.captured.lock().unwrap().push(common);
-                let text = self
-                    .responses
-                    .lock()
-                    .unwrap()
-                    .pop_front()
-                    .unwrap_or_default();
-                Ok(MockAsrClient::new(
-                    Duration::ZERO,
-                    Duration::from_millis(5),
-                    &text,
-                ))
-            }
-        }
 
         let dir = tempdir().unwrap();
         let mut cfg = base_config("toggle", 0);

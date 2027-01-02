@@ -1309,6 +1309,7 @@ mod tests {
     fn history_filter_and_export_txt_json_roundtrip() {
         let entries = vec![
             HistoryEntry {
+                local_only: false,
                 id: 2,
                 text: "Hello Rust GNOME".to_string(),
                 provider: "doubao".to_string(),
@@ -1317,6 +1318,7 @@ mod tests {
                 created_at: Utc.with_ymd_and_hms(2026, 12, 28, 10, 30, 0).unwrap(),
             },
             HistoryEntry {
+                local_only: false,
                 id: 1,
                 text: "中文转写测试".to_string(),
                 provider: "doubao".to_string(),

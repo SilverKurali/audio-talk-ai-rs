@@ -76,6 +76,7 @@ struct PersistedStats {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct TranscriptionEvent {
+    pub local_only: bool,
     pub text: String,
     pub provider: String,
     pub duration_secs: f64,
@@ -183,6 +184,7 @@ pub struct AppState {
     log_tx: broadcast::Sender<String>,
     log_buf: Mutex<VecDeque<String>>,
     recent_transcriptions: Mutex<VecDeque<String>>,
+    project: Mutex<crate::project::Scope>,
     resay: Mutex<crate::resay::Memory>,
     resay_io: Mutex<()>,
     transcription_tx: broadcast::Sender<TranscriptionEvent>,
@@ -193,11 +195,16 @@ impl AppState {
     pub fn new(initial_cfg: Config, stats_path: PathBuf) -> Arc<Self> {
         let initial_stats = load_persisted_stats(&stats_path);
         let resay_path = stats_path.with_file_name("resay.json");
+        let project_path = stats_path.with_file_name("project-memory.json");
         let learned = if initial_cfg.voice.resay && initial_cfg.voice.remember_resay {
-            crate::resay::Memory::load(&resay_path)
+            let mut memory = crate::resay::Memory::load(&resay_path);
+            memory.book = crate::project::Book::load(&project_path);
+            memory
         } else {
-            if let Err(e) = crate::resay::Memory::forget_file(&resay_path) {
-                tracing::warn!(%e, "could not erase disabled resay memory");
+            for path in [&resay_path, &project_path] {
+                if let Err(e) = crate::resay::Memory::forget_file(path) {
+                    tracing::warn!(%e, "could not erase disabled resay memory");
+                }
             }
             Default::default()
         };
@@ -215,6 +222,7 @@ impl AppState {
             log_tx,
             log_buf: Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES)),
             recent_transcriptions: Mutex::new(VecDeque::with_capacity(MAX_RECENT_TRANSCRIPTIONS)),
+            project: Mutex::default(),
             resay: Mutex::new(learned),
             resay_io: Mutex::default(),
             transcription_tx,
@@ -293,9 +301,10 @@ impl AppState {
         let old = self.config_tx.send_replace(cfg);
         let now = self.config_tx.borrow();
         let reset = old.voice.resay != now.voice.resay
-            || old.voice.remember_resay != now.voice.remember_resay
+            || old.voice.remember_resay != now.voice.remember_resay;
+        let paused = old.voice.enabled && !now.voice.enabled
+            || old.voice.project_memory && !now.voice.project_memory
             || old.voice.replacements != now.voice.replacements;
-        let paused = old.voice.enabled && !now.voice.enabled;
         drop(now);
         if reset {
             self.clear_resay();
@@ -309,23 +318,78 @@ impl AppState {
     }
 
     pub fn resay<'a>(&self, raw: &'a str) -> crate::resay::Retake<'a> {
-        self.resay_with(raw, &self.commands())
+        self.resay_in(raw, &self.commands(), &self.project_scope())
+    }
+
+    pub fn project_scope(&self) -> crate::project::Scope {
+        let mut current = self.project.lock().unwrap().clone();
+        current.epoch = self.resay.lock().unwrap().epoch();
+        current
+    }
+
+    pub(crate) fn start_project(
+        &self,
+        cfg: &crate::VoiceConfig,
+        hint: (String, String),
+    ) -> crate::project::Scope {
+        let epoch = self.resay.lock().unwrap().epoch();
+        let scope = crate::project::Scope::new(cfg, hint, epoch);
+        *self.project.lock().unwrap() = scope.clone();
+        scope
+    }
+
+    pub fn word_list(&self) -> Vec<crate::project::Word> {
+        self.resay.lock().unwrap().book.list()
+    }
+
+    pub fn set_word(&self, project: &str, alias: &str, term: &str) -> Result<(), String> {
+        {
+            let cfg = self.config_tx.borrow();
+            if !cfg.voice.resay || !cfg.voice.enabled {
+                return Err("请先启用语音输入和重说纠错。".into());
+            }
+            let mut memory = self.resay.lock().unwrap();
+            memory.book.set(project, alias, term)?;
+            memory.invalidate_pending();
+        }
+        if self.save_resay() {
+            Ok(())
+        } else {
+            Err("词条本次可用，但无法写入本机。".into())
+        }
+    }
+
+    pub fn remove_word(&self, row: &crate::project::Word) -> Result<(), String> {
+        {
+            let mut memory = self.resay.lock().unwrap();
+            memory.book.remove(row);
+            memory.invalidate_pending();
+        }
+        if self.save_resay() {
+            Ok(())
+        } else {
+            Err("无法更新本地词库，请检查状态目录权限。".into())
+        }
     }
 
     /// Reading a streaming hypothesis never contributes a learning sample.
-    pub(crate) fn resay_with<'a>(
+    pub(crate) fn resay_in<'a>(
         &self,
         raw: &'a str,
         commands: &crate::voice_commands::CommandSet,
+        scope: &crate::project::Scope,
     ) -> crate::resay::Retake<'a> {
         let cfg = self.config_tx.borrow();
-        if !cfg.voice.enabled || !cfg.voice.resay {
+        if !cfg.voice.enabled
+            || !cfg.voice.resay
+            || (!scope.name.is_empty() && !cfg.voice.project_memory)
+        {
             return crate::resay::Retake::unchanged(raw);
         }
         self.resay
             .lock()
             .unwrap()
-            .rewrite(raw, &cfg.voice.replacements, commands)
+            .rewrite(raw, &cfg.voice.replacements, commands, scope)
     }
 
     pub(crate) fn accept_resay(&self, evidence: crate::resay::Evidence) {
@@ -339,25 +403,29 @@ impl AppState {
     // output cannot resurrect cleared pairs. No disk I/O under the live lock.
     fn save_resay(&self) -> bool {
         let _writer = self.resay_io.lock().unwrap();
-        let path = self.stats_path.with_file_name("resay.json");
-        let bytes = {
+        let (fixed, custom) = {
             let cfg = self.config_tx.borrow();
             if cfg.voice.resay && cfg.voice.remember_resay {
-                self.resay.lock().unwrap().encoded()
+                let memory = self.resay.lock().unwrap();
+                (memory.encoded(), memory.book.encoded())
             } else {
-                None
+                (None, None)
             }
         };
-        let result = match bytes {
-            Some(raw) => write_file_atomic(&path, &raw),
-            None => crate::resay::Memory::forget_file(&path),
-        };
-        if let Err(error) = result {
-            tracing::warn!(%error, "could not update local resay memory");
-            self.push_log("无法更新本地纠错记忆，请检查状态目录的写入权限。".into());
-            return false;
+        let mut ok = true;
+        for (file, bytes) in [("resay.json", fixed), ("project-memory.json", custom)] {
+            let path = self.stats_path.with_file_name(file);
+            let result = match bytes {
+                Some(raw) => write_file_atomic(&path, &raw),
+                None => crate::resay::Memory::forget_file(&path),
+            };
+            if let Err(error) = result {
+                tracing::warn!(%error, "could not update local resay memory");
+                self.push_log("无法更新本地纠错记忆，请检查状态目录的写入权限。".into());
+                ok = false;
+            }
         }
-        true
+        ok
     }
 
     pub fn clear_resay(&self) -> bool {
@@ -392,7 +460,8 @@ impl AppState {
 
     pub fn emit_transcription(&self, evt: TranscriptionEvent) {
         let trimmed = evt.text.trim();
-        if !trimmed.is_empty()
+        if !evt.local_only
+            && !trimmed.is_empty()
             && let Ok(mut buf) = self.recent_transcriptions.lock()
         {
             buf.push_front(trimmed.to_string());
@@ -644,6 +713,7 @@ mod tests {
         assert!(state.recent_transcriptions(0).is_empty());
 
         state.emit_transcription(TranscriptionEvent {
+            local_only: false,
             text: "  最新一句  ".to_string(),
             provider: "doubao".to_string(),
             duration_secs: 1.0,
@@ -655,6 +725,7 @@ mod tests {
 
         for i in 0..30 {
             state.emit_transcription(TranscriptionEvent {
+                local_only: false,
                 text: format!("msg-{i}"),
                 provider: "doubao".to_string(),
                 duration_secs: 0.5,

@@ -2,6 +2,7 @@ pub mod config;
 pub mod crypto;
 pub mod history;
 pub mod hotkey;
+pub mod project;
 pub mod resay;
 pub mod rewind;
 pub mod state;
@@ -172,6 +173,11 @@ pub trait HotkeyRegistrar: Send + Sync {
 
 #[async_trait]
 pub trait OutputDispatcher: Send + Sync {
+    /// Optional short editor labels, only consumed by the local corrector.
+    async fn project_hint(&self) -> (String, String) {
+        Default::default()
+    }
+
     /// Return true only after a user-confirmed local delivery.
     async fn submit_preview(
         &self,

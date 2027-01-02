@@ -210,7 +210,7 @@ fn spawn_history_subscriber(
                         let provider = evt.provider;
                         let duration = evt.duration_secs;
                         let _ = tokio::task::spawn_blocking(move || {
-                            store.add(text, provider, duration, None);
+                            store.add_scoped(text, provider, duration, None, evt.local_only);
                         })
                         .await;
                         history_changed_tx.send_modify(|seq| {
@@ -281,13 +281,7 @@ fn initialize_primary_backend(
     let _ = fs::create_dir_all(&st_dir);
     let app_state = AppState::new(cfg.clone(), stats_file_path());
     let history = Arc::new(HistoryStore::new(&st_dir));
-    app_state.seed_recent_transcriptions(
-        history
-            .export_all()
-            .into_iter()
-            .take(20)
-            .map(|entry| entry.text),
-    );
+    app_state.seed_recent_transcriptions(history.for_context(20));
     let clipboard_dir = st_dir.join("clipboard");
     let clipboard_store = Arc::new(
         ClipboardStore::open(&clipboard_dir, cfg.clipboard.clamped_max_items()).map_err(|err| {

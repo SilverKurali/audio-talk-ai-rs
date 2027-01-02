@@ -9,6 +9,8 @@ use tracing::warn;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HistoryEntry {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub local_only: bool,
     pub id: u64,
     pub text: String,
     pub provider: String,
@@ -44,11 +46,23 @@ impl HistoryStore {
         duration_sec: f64,
         created_at: Option<DateTime<Utc>>,
     ) -> HistoryEntry {
+        self.add_scoped(text, provider, duration_sec, created_at, false)
+    }
+
+    pub fn add_scoped(
+        &self,
+        text: String,
+        provider: String,
+        duration_sec: f64,
+        created_at: Option<DateTime<Utc>>,
+        local_only: bool,
+    ) -> HistoryEntry {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let id = guard.next_id;
         guard.next_id = guard.next_id.saturating_add(1);
         let chars = text.chars().count();
         let entry = HistoryEntry {
+            local_only,
             id,
             text,
             provider,
@@ -110,6 +124,15 @@ impl HistoryStore {
             save_to_disk(&self.path, &guard.items);
         }
         deleted
+    }
+
+    pub fn for_context(&self, limit: usize) -> Vec<String> {
+        self.export_all()
+            .into_iter()
+            .filter(|item| !item.local_only)
+            .take(limit)
+            .map(|item| item.text)
+            .collect()
     }
 
     pub fn export_all(&self) -> Vec<HistoryEntry> {
@@ -201,6 +224,17 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn project_and_personal_corrections_stay_out_of_future_prompts_even_after_restart() {
+        let dir = tempdir().unwrap();
+        let history = HistoryStore::new(dir.path());
+        history.add("普通听写".into(), "mock".into(), 1.0, None);
+        history.add_scoped("项目私有".into(), "mock".into(), 1.0, None, true);
+        let restored = HistoryStore::new(dir.path());
+        assert_eq!(restored.list(0, 3).1, 2);
+        assert_eq!(restored.for_context(1), ["普通听写"]);
+    }
 
     #[test]
     fn history_store_crud_date_stats_and_json_compat() {

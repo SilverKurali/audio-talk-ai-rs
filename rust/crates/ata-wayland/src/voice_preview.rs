@@ -4,6 +4,20 @@ use std::time::Duration;
 use ata_core::voice_clip::{Draft, PreviewOptions};
 use koe_copylite_core::{BRIDGE_INTERFACE, BRIDGE_OBJECT_PATH, ClipboardContent, ClipboardStore};
 
+pub(super) async fn current_project() -> zbus::Result<(String, String)> {
+    let bus = zbus::Connection::session().await?;
+    let reply = bus
+        .call_method(
+            Some("org.gnome.Shell"),
+            BRIDGE_OBJECT_PATH,
+            Some(BRIDGE_INTERFACE),
+            "CurrentProject",
+            &(),
+        )
+        .await?;
+    reply.body().deserialize()
+}
+
 const MAX_ITEMS: usize = 12;
 const MAX_HISTORY_BYTES: usize = 2 * 1024 * 1024;
 

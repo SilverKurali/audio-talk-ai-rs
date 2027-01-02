@@ -1,6 +1,9 @@
-//! Local retakes within a single ASR hypothesis. Only built-in terms and
-//! verbs are used as keys. No utterance, audio or clipboard data is retained.
-use crate::TextReplacement;
+//! Built-in vocabulary and delivery receipts for local corrections. Personal
+//! pairs are validated and persisted separately from the fixed vocabulary.
+use crate::{
+    TextReplacement,
+    project::{Book, Scope, Word},
+};
 use regex::Regex;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -9,7 +12,7 @@ use std::{fs, io, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-const TERMS: &[(&str, &str)] = &[
+pub(crate) const TERMS: &[(&str, &str)] = &[
     ("微蓝", "Wayland"),
     ("威兰", "Wayland"),
     ("维兰", "Wayland"),
@@ -37,7 +40,7 @@ const TERMS: &[(&str, &str)] = &[
     ("诶皮艾", "API"),
 ];
 
-const VERBS: &[&str] = &[
+pub(crate) const VERBS: &[&str] = &[
     "切换到",
     "切到",
     "换成",
@@ -82,18 +85,34 @@ type Key = (&'static str, &'static str);
 pub(crate) struct Memory {
     generation: u64,
     counts: HashMap<Key, u8>,
+    pub(crate) book: Book,
 }
 
 #[derive(Default)]
 pub(crate) struct Evidence {
     generation: u64,
     keys: HashSet<Key>,
+    samples: Vec<Word>,
+    private: bool,
 }
 
 impl Evidence {
+    pub(crate) fn local_only(&self) -> bool {
+        self.private
+    }
+
+    pub(crate) fn restrict(&mut self, scope: &Scope, allow_learning: bool) {
+        self.private |= !scope.name.is_empty();
+        if !allow_learning || self.generation != scope.epoch {
+            self.keys.clear();
+            self.samples.clear();
+        }
+    }
+
     /// A rewind or a manual substitution may have undone a retake. Require
     /// the same verb and the complete corrected term in the final output.
     pub(crate) fn retain_delivered(&mut self, text: &str) {
+        self.samples.retain(|word| word.delivered(text));
         self.keys.retain(|&(verb, alias)| {
             let Some(&(_, term)) = TERMS.iter().find(|(key, _)| *key == alias) else {
                 return false;
@@ -109,20 +128,26 @@ impl Evidence {
 pub struct Retake<'a> {
     pub text: Cow<'a, str>,
     pub term: Option<&'static str>,
+    local_term: Option<String>,
     pub(crate) evidence: Evidence,
 }
 
 impl<'a> Retake<'a> {
+    pub fn hint(&self) -> Option<&str> {
+        self.local_term.as_deref().or(self.term)
+    }
+
     pub(crate) fn unchanged(raw: &'a str) -> Self {
         Self {
             text: Cow::Borrowed(raw),
             term: None,
+            local_term: None,
             evidence: Evidence::default(),
         }
     }
 }
 
-fn horizontal(ch: char) -> bool {
+pub(crate) fn horizontal(ch: char) -> bool {
     matches!(ch, ' ' | '\t' | '　')
 }
 
@@ -130,12 +155,12 @@ fn pause(ch: char) -> bool {
     horizontal(ch) || matches!(ch, '，' | ',')
 }
 
-fn han(ch: char) -> bool {
+pub(crate) fn han(ch: char) -> bool {
     ('\u{3400}'..='\u{9fff}').contains(&ch)
 }
 
 // Do not consume part of a filename, URL, command line option or identifier.
-fn boundary(s: &str) -> bool {
+pub(crate) fn boundary(s: &str) -> bool {
     let Some(c) = s.chars().next() else {
         return true;
     };
@@ -183,7 +208,7 @@ fn repeated<'a>(tail: &'a str, verb: &str, term: &str) -> Option<&'a str> {
 
 // An incomplete or conflicting second attempt must never be "fixed" by
 // a previous success. Also exclude technical-looking filename prefixes.
-fn technical_end(tail: &str, alias: &str) -> bool {
+pub(crate) fn technical_end(tail: &str, alias: &str) -> bool {
     let tail = tail.trim_start_matches(horizontal);
     if tail.starts_with(['，', ',']) {
         let next = tail.trim_start_matches(pause);
@@ -253,6 +278,10 @@ impl Memory {
         }
     }
 
+    pub(crate) fn epoch(&self) -> u64 {
+        self.generation
+    }
+
     pub(crate) fn invalidate_pending(&mut self) {
         self.generation = self.generation.wrapping_add(1);
     }
@@ -260,6 +289,7 @@ impl Memory {
     pub(crate) fn clear(&mut self) {
         self.invalidate_pending();
         self.counts.clear();
+        self.book = Book::default();
     }
 
     pub(crate) fn accept(&mut self, evidence: Evidence) -> bool {
@@ -267,7 +297,7 @@ impl Memory {
         if self.generation != evidence.generation {
             return false;
         }
-        let mut changed = false;
+        let mut changed = self.book.learn(evidence.samples);
         for key in evidence.keys {
             let n = self.counts.entry(key).or_default();
             changed |= *n < 2;
@@ -281,8 +311,18 @@ impl Memory {
         raw: &'a str,
         manual: &[TextReplacement],
         commands: &crate::voice_commands::CommandSet,
+        scope: &Scope,
     ) -> Retake<'a> {
         let mut result = Retake::unchanged(raw);
+        result.evidence.private = !scope.name.is_empty();
+        if let Some(local) = self.book.revise(raw, scope, manual, commands) {
+            result.evidence.private = true;
+            result.evidence.generation = self.generation;
+            result.evidence.samples = local.samples;
+            result.local_term = local.hint;
+            result.text = Cow::Owned(local.text);
+            return result;
+        }
         if raw.len() > 8192
             || raw.contains([
                 '“', '”', '「', '」', '"', '\'', '‘', '’', '『', '』', '\u{60}',
@@ -326,7 +366,9 @@ impl Memory {
                     || context.trim().is_empty()
                     || after.trim_start_matches(pause).starts_with("不对")
             });
-            let learned = self.counts.get(&key) == Some(&2) && technical_end(after, alias);
+            let learned = scope.name.is_empty()
+                && self.counts.get(&key) == Some(&2)
+                && technical_end(after, alias);
             if repeat.is_none() && !learned {
                 continue;
             }
@@ -350,7 +392,19 @@ impl Memory {
             cursor = raw.len() - rest.len();
             result.term = Some(term);
             if repeat.is_some() && !verb.is_empty() {
-                result.evidence.keys.insert(key);
+                if scope.name.is_empty() {
+                    result.evidence.keys.insert(key);
+                } else if !result
+                    .evidence
+                    .samples
+                    .iter()
+                    .any(|w| w.verb == verb && w.alias == alias)
+                {
+                    result
+                        .evidence
+                        .samples
+                        .push(Word::sample(&scope.name, verb, alias, term));
+                }
             }
         }
         if cursor != 0 {
