@@ -5,6 +5,9 @@ use regex::Regex;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
+use std::{fs, io, path::Path};
+
+use serde::{Deserialize, Serialize};
 
 const TERMS: &[(&str, &str)] = &[
     ("微蓝", "Wayland"),
@@ -181,21 +184,80 @@ fn technical_end(tail: &str, alias: &str) -> bool {
     .any(|s| tail.strip_prefix(s).is_some_and(boundary))
 }
 
+// Use the literal names of the fixed entries instead of positional indices.
+// A new version may reorder or drop terms. Never accept arbitrary replacements.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Saved {
+    version: u8,
+    pairs: Vec<(String, String, u8)>,
+}
+
 impl Memory {
-    pub(crate) fn clear(&mut self) {
+    pub(crate) fn load(path: &Path) -> Self {
+        let read = || -> Option<Self> {
+            let meta = fs::symlink_metadata(path).ok()?;
+            if !meta.is_file() || meta.len() > 65_536 {
+                return None;
+            }
+            let saved: Saved = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+            if saved.version != 1 || saved.pairs.len() > TERMS.len() * VERBS.len() {
+                return None;
+            }
+            let mut memory = Self::default();
+            for (verb, alias, n) in saved.pairs {
+                let verb = VERBS.iter().copied().find(|&word| word == verb)?;
+                let (alias, _) = TERMS.iter().copied().find(|(word, _)| *word == alias)?;
+                if !(1..=2).contains(&n) || memory.counts.insert((verb, alias), n).is_some() {
+                    return None;
+                }
+            }
+            Some(memory)
+        };
+        read().unwrap_or_default()
+    }
+
+    pub(crate) fn encoded(&self) -> Option<Vec<u8>> {
+        if self.counts.is_empty() {
+            return None;
+        }
+        let mut pairs: Vec<_> = self
+            .counts
+            .iter()
+            .map(|(&(verb, alias), &n)| (verb.to_owned(), alias.to_owned(), n))
+            .collect();
+        pairs.sort_unstable();
+        Some(serde_json::to_vec(&Saved { version: 1, pairs }).expect("built-in resay vocabulary"))
+    }
+
+    pub(crate) fn forget_file(path: &Path) -> io::Result<()> {
+        match fs::remove_file(path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
+    pub(crate) fn invalidate_pending(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.invalidate_pending();
         self.counts.clear();
     }
 
-    pub(crate) fn accept(&mut self, evidence: Evidence) {
+    pub(crate) fn accept(&mut self, evidence: Evidence) -> bool {
         // An output operation may still be in flight when the user clears memory.
         if self.generation != evidence.generation {
-            return;
+            return false;
         }
+        let mut changed = false;
         for key in evidence.keys {
             let n = self.counts.entry(key).or_default();
+            changed |= *n < 2;
             *n = (*n + 1).min(2);
         }
+        changed
     }
 
     pub(crate) fn rewrite<'a>(

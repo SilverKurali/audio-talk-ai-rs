@@ -84,6 +84,8 @@ pub struct VoiceConfig {
     pub tidy_text: bool,
     #[serde(default = "default_true")]
     pub resay: bool,
+    #[serde(default = "default_true")]
+    pub remember_resay: bool,
     #[serde(
         default,
         skip_serializing_if = "crate::voice_commands::VoiceCommands::is_default"
@@ -117,6 +119,7 @@ impl Default for VoiceConfig {
             enable_ddc: true,
             tidy_text: true,
             resay: true,
+            remember_resay: true,
             commands: Default::default(),
             context_prompt: default_context_prompt(),
             recent_context_turns: DEFAULT_RECENT_CONTEXT_TURNS,

@@ -23,7 +23,7 @@ pub(crate) struct CommandEditor {
 
 // Only the text matcher runs here. No microphone, clipboard, history or network.
 fn try_phrase(text: &str, rules: &CommandSet) -> String {
-    let (spoken, time) = ata_core::rewind::correct_times_with(text, rules);
+    let (spoken, change) = ata_core::rewind::correct_times_with(text, rules);
     let mut draft = Draft::parse_with(&spoken, str::to_owned, rules);
     // The Shell drops an ASR stop after a standalone insertion, while
     // retaining it on a sentence or an escaped command.
@@ -43,8 +43,8 @@ fn try_phrase(text: &str, rules: &CommandSet) -> String {
         "搭档递送"
     } else if draft.requires_shell() {
         "直接预览"
-    } else if time.is_some() {
-        "时间倒带"
+    } else if change.is_some() {
+        "语音倒带"
     } else if output != text {
         "原样输入"
     } else {
@@ -316,7 +316,8 @@ mod tests {
             ),
             ("插入刚才那条", "直接预览 · 〔剪贴板内容〕"),
             ("灵感，小鲸鱼，先帮我拿着", "暂存纸条 · 灵感"),
-            ("三点开会，倒带，四点。", "时间倒带 · 四点开会。"),
+            ("三点开会，倒带，四点。", "语音倒带 · 四点开会。"),
+            ("用草稿，倒带，草稿改成原稿。", "语音倒带 · 用原稿。"),
             ("原话，小鲸鱼，叼过来。", "原样输入 · 小鲸鱼，叼过来。"),
             ("猫猫，叼过来。", "普通听写 · 猫猫，叼过来。"),
         ] {

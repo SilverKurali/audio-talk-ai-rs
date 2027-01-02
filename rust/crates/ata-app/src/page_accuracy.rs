@@ -29,6 +29,7 @@ pub(crate) struct AccuracyPage {
     enable_ddc_row: adw::SwitchRow,
     tidy_text_row: adw::SwitchRow,
     resay_row: adw::SwitchRow,
+    remember_row: adw::SwitchRow,
     recent_context_row: adw::SpinRow,
     context_nav_row: adw::ActionRow,
     hotwords_nav_row: adw::ActionRow,
@@ -93,7 +94,11 @@ impl AccuracyPage {
             .build();
         let resay_row = adw::SwitchRow::builder()
             .title("重说纠错")
-            .subtitle("说「切换到微蓝，Wayland」可改成「切换到 Wayland」。两次听写中这样纠正后，记到退出 Koe。")
+            .subtitle("说「切换到微蓝，Wayland」，就能修正刚才的词。成功纠正两次后，相同用法会自动改正。")
+            .build();
+        let remember_row = adw::SwitchRow::builder()
+            .title("长期记住纠错")
+            .subtitle("只在本机保存内置词对、用法和次数。关闭后清空记录，只记到退出。")
             .build();
         let forget_resay = gtk4::Button::builder()
             .label("清空纠错记忆")
@@ -125,6 +130,7 @@ impl AccuracyPage {
         opt_group.add(&enable_ddc_row);
         opt_group.add(&tidy_text_row);
         opt_group.add(&resay_row);
+        opt_group.add(&remember_row);
         opt_group.add(&recent_context_row);
         root_content.append(&opt_group);
 
@@ -433,6 +439,7 @@ impl AccuracyPage {
             enable_ddc_row,
             tidy_text_row,
             resay_row,
+            remember_row,
             recent_context_row,
             context_nav_row,
             hotwords_nav_row,
@@ -525,11 +532,40 @@ impl AccuracyPage {
             });
         }
         {
+            let p = Rc::clone(&page);
+            page.remember_row.connect_active_notify(move |row| {
+                if !p.suppress_signals.get() {
+                    let active = row.is_active();
+                    p.persist_mutation(
+                        move |current| {
+                            let mut next = current.clone();
+                            next.voice.remember_resay = active;
+                            Ok(next)
+                        },
+                        None,
+                    );
+                }
+            });
+        }
+        {
             let state = page.state.clone();
             let toast = page.toast_overlay.clone();
-            forget_resay.connect_clicked(move |_| {
-                state.clear_resay();
-                toast.add_toast(adw::Toast::new("已清空重说纠错记忆"));
+            let runtime = page.tokio_handle.clone();
+            forget_resay.connect_clicked(move |button| {
+                let state = state.clone();
+                let toast = toast.clone();
+                let button = button.clone();
+                button.set_sensitive(false);
+                let result = runtime.spawn_blocking(move || state.clear_resay());
+                glib::MainContext::default().spawn_local(async move {
+                    let message = if matches!(result.await, Ok(true)) {
+                        "已清空重说纠错记忆"
+                    } else {
+                        "无法清除本地记录，请检查状态目录权限"
+                    };
+                    toast.add_toast(adw::Toast::new(message));
+                    button.set_sensitive(true);
+                });
             });
         }
         {
@@ -685,6 +721,8 @@ impl AccuracyPage {
         self.enable_ddc_row.set_active(cfg.voice.enable_ddc);
         self.tidy_text_row.set_active(cfg.voice.tidy_text);
         self.resay_row.set_active(cfg.voice.resay);
+        self.remember_row.set_sensitive(cfg.voice.resay);
+        self.remember_row.set_active(cfg.voice.remember_resay);
         let turns = f64::from(
             cfg.voice
                 .recent_context_turns

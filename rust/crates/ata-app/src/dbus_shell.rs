@@ -107,7 +107,9 @@ impl ShellSnapshot {
             let (text, correction) =
                 ata_core::rewind::correct_times_with(partial_text, &cfg.voice.commands.active());
             let detail = match (status.state, correction) {
-                (VoiceState::Recording, Some(time)) => format!("已倒带 · {time}"),
+                (VoiceState::Recording, Some(change)) => {
+                    format!("已倒带 · {}", truncate_capsule_text(change, 12))
+                }
                 _ => status.detail.clone(),
             };
             (
@@ -522,6 +524,11 @@ mod tests {
         let snap = ShellSnapshot::from_parts(true, &rec, "三点开会，重新，定时，四点。", &cfg);
         assert_eq!(snap.detail, "已倒带 · 四点");
         assert_eq!(snap.partial_text, "四点开会。");
+        let whole = "一二三四五六七八九十。重新定时，上一句改成先编译项目再运行所有回归测试然后核对打包结果。";
+        let updated = ShellSnapshot::from_parts(true, &rec, whole, &cfg);
+        assert_eq!(updated.partial_text, "先编译项目再运行所有回归测试然后核对打包结果。");
+        assert!(updated.detail.starts_with("已倒带 · "));
+        assert!(updated.detail.chars().count() <= 18);
         let old = "三点开会，倒带，四点。";
         assert_eq!(
             ShellSnapshot::from_parts(true, &rec, old, &cfg).partial_text,

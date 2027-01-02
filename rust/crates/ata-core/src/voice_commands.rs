@@ -32,7 +32,7 @@ impl Action {
             Self::Hold => "暂存纸条",
             Self::Insert => "插入剪贴板",
             Self::Selection => "插入选中内容",
-            Self::Rewind => "时间倒带",
+            Self::Rewind => "语音倒带",
             Self::Literal => "原样输入",
         }
     }

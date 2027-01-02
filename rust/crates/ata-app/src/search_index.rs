@@ -148,7 +148,7 @@ pub const SEARCH_ENTRIES: &[SearchEntry] = &[
         path_label: "识别与词库 · 语义与文本优化",
         page_id: "accuracy",
         subpage_tag: None,
-        keywords: "resay 重说 改口 自动纠正 技术词 本地学习 清空纠错记忆",
+        keywords: "resay 重说 改口 自动纠正 技术词 本地学习 长期记住纠错 长期学习 清空纠错记忆",
     },
     SearchEntry {
         id: "accuracy-dialog-ctx",
@@ -466,7 +466,7 @@ mod tests {
 
     #[test]
     fn finds_local_resay_and_manual_replacements_separately() {
-        for query in ["重说", "清空纠错记忆", "resay"] {
+        for query in ["重说", "清空纠错记忆", "长期学习", "resay"] {
             assert!(
                 filter_search_entries(query).iter().any(|e| {
                     e.id == "accuracy-resay" && e.page_id == "accuracy" && e.subpage_tag.is_none()
