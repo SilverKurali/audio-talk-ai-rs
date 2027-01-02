@@ -285,6 +285,21 @@ impl CommandSet {
         None
     }
 
+    pub(crate) fn same_controls(&self, first: &str, second: &str) -> bool {
+        fn controls<'a>(
+            set: &'a CommandSet,
+            text: &'a str,
+        ) -> impl Iterator<Item = (Action, &'a str)> {
+            text.char_indices().filter_map(move |(pos, _)| {
+                let (action, end) = set
+                    .at(text, pos, false)
+                    .or_else(|| set.at(text, pos, true))?;
+                Some((action, &text[pos..end]))
+            })
+        }
+        controls(self, first).eq(controls(self, second))
+    }
+
     pub(crate) fn answer<'a>(&self, raw: &'a str) -> (&'a str, bool) {
         // Only an initial literal marker is special inside an answer. A mention
         // of the normal clipboard or bag command must stay ordinary text.

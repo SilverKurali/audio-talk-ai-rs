@@ -1509,9 +1509,10 @@ fn prepare_with_commands(
     corrected
         .evidence
         .restrict(project, !draft.requires_shell() && draft.task.is_none());
-    corrected
-        .evidence
-        .retain_delivered(draft.parts.first().map(String::as_str).unwrap_or_default());
+    corrected.evidence.retain_delivered(
+        &corrected.text,
+        draft.parts.first().map(String::as_str).unwrap_or_default(),
+    );
     (draft, corrected.evidence)
 }
 
@@ -2386,6 +2387,31 @@ mod tests {
             state.accept_resay(evidence);
         }
         assert_eq!(state.resay("切换到微蓝。").text, "切换到 Wayland。");
+    }
+
+    #[test]
+    fn an_earlier_correct_spelling_does_not_confirm_a_rewound_retaken_word() {
+        let dir = tempdir().unwrap();
+        let state = AppState::new(Config::default(), dir.path().join("stats.json"));
+        for (raw, expected, short) in [
+            (
+                "先调用 StarBridge。调用星河，不对，是 StarBridge。倒带，上一句改成查看日志。",
+                "先调用 StarBridge。查看日志。",
+                "调用星河。",
+            ),
+            (
+                "先使用 Python。使用派森，Python。倒带，上一句改成查看日志。",
+                "先使用 Python。查看日志。",
+                "使用派森。",
+            ),
+        ] {
+            for _ in 0..2 {
+                let (draft, proof) = prepare_transcription(&state, raw, true, false, &[], &[]);
+                assert_eq!(draft.history(), expected);
+                state.accept_resay(proof);
+            }
+            assert_eq!(state.resay(short).text, short);
+        }
     }
 
     #[test]

@@ -9,7 +9,8 @@ const codeEditors = new Map([
 const otherEditors = /^(?:dev\.zed\.zed|zed|jetbrains-(?:idea(?:-ce)?|goland|rustrover|pycharm(?:-ce)?|webstorm|clion|rider|phpstorm))$/;
 const sourceFile = /\.(?:rs|go|[jt]sx?|py|java|kt|swift|vue|rb|cpp|cc|c|cs|h|zig|dart|php|svelte|ts|ex|scala)$/i;
 const safeLabel = word => /^[\p{L}][\p{L}\p{N}_.-]{0,47}$/u.test(word) &&
-    !/(?:^gh[pousr]_|github_pat_|^(?:sk|pk)-|^token(?:[._-]|$)|password|secret|^AKIA|^private|[A-Za-z0-9]{28})/i.test(word);
+    !word.includes('..') &&
+    !/(?:^gh[pousr]_|github_pat_|^(?:sk|pk)[_-]|^token(?:[._-]|$)|password|secret|^AKIA|^private|^bearer|[0-9]{6}|[A-Za-z0-9]{28}|密码|口令|密钥|验证码)/i.test(word);
 
 export function projectHint(app, title) {
     const none = ['', ''];

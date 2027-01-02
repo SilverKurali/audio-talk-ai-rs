@@ -2,8 +2,7 @@
 //! with that recording, including when a backup recognizer finishes it.
 use crate::{
     TextReplacement, VoiceConfig,
-    resay::{TERMS, VERBS, boundary, han, horizontal, technical_end},
-    voice_commands::CommandSet,
+    resay::{Edit, TERMS, VERBS, boundary, han, horizontal, technical_end},
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -104,28 +103,12 @@ impl Word {
                     && self.term.is_ascii()
             }
     }
-
-    pub(crate) fn delivered(&self, text: &str) -> bool {
-        text.match_indices(&self.verb).any(|(pos, _)| {
-            text[pos + self.verb.len()..]
-                .trim_start_matches(horizontal)
-                .strip_prefix(&self.term)
-                .is_some_and(boundary)
-        })
-    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Book {
     words: Vec<Word>,
-}
-
-#[derive(Default)]
-pub(crate) struct Revision {
-    pub text: String,
-    pub hint: Option<String>,
-    pub samples: Vec<Word>,
 }
 
 impl Book {
@@ -212,32 +195,22 @@ impl Book {
         changed
     }
 
-    /// Apply complete spans only. Each match is against the original transcript,
-    /// so a manual substitution cannot itself become the next learned sample.
-    pub(crate) fn revise(
-        &self,
-        raw: &str,
-        scope: &Scope,
+    /// Gather candidate spans from the unmodified recognition result. The
+    /// fixed vocabulary will contribute its own spans before any are applied.
+    pub(crate) fn edits<'a>(
+        &'a self,
+        raw: &'a str,
+        scope: &'a Scope,
         manual: &[TextReplacement],
-        commands: &CommandSet,
-    ) -> Option<Revision> {
-        if raw.len() > 8192
-            || raw.contains([
-                '“', '”', '「', '」', '"', '\'', '‘', '’', '『', '』', '\u{60}', '/', '\\', '@',
-                '#', '=',
-            ])
-            || UNSAFE.is_match(raw)
-        {
-            return None;
+    ) -> Vec<Edit<'a>> {
+        if raw.contains(['/', '\\', '@', '#', '=']) || UNSAFE.is_match(raw) {
+            return vec![];
         }
-
         let rows: Vec<_> = self
             .words
             .iter()
             .filter(|w| w.count == 2 && w.project == scope.name)
             .collect();
-        let mut rev = Revision::default();
-        let mut cursor = 0;
         let mut edits = Vec::new();
         for hit in VERB.find_iter(raw) {
             let verb = hit.as_str();
@@ -256,7 +229,13 @@ impl Book {
             let after = &tail[alias.len()..];
             if let Some((term, end)) = retake(after, alias, verb) {
                 let sample = Word::sample(&scope.name, verb, alias, term);
-                edits.push((pos, raw.len() - end.len(), term, hit.start(), Some(sample)));
+                edits.push(Edit::personal(
+                    hit.start(),
+                    pos,
+                    raw.len() - end.len(),
+                    term,
+                    Some(sample),
+                ));
             }
         }
 
@@ -283,7 +262,7 @@ impl Book {
                 }
                 let end = pos + row.alias.len();
                 if technical_end(&raw[end..], &row.alias) {
-                    edits.push((pos, end, row.term.as_str(), start, None));
+                    edits.push(Edit::personal(start, pos, end, &row.term, None));
                 }
             }
         }
@@ -308,53 +287,16 @@ impl Book {
                     .find_map(|v| head.strip_suffix(v))
                     .unwrap_or(head)
                     .len();
-                edits.push((token.start(), token.end(), term.as_str(), start, None));
+                edits.push(Edit::personal(
+                    start,
+                    token.start(),
+                    token.end(),
+                    term,
+                    None,
+                ));
             }
         }
-        if edits.is_empty() {
-            return None;
-        }
-        edits.sort_by_key(|(pos, end, ..)| (*pos, std::cmp::Reverse(*end)));
-        for (pos, end, term, start, sample) in edits {
-            if pos < cursor {
-                continue;
-            }
-            if let Some(before) = commands.strip_literal(&raw[..start]) {
-                if before.len() >= cursor {
-                    rev.text.push_str(&raw[cursor..before.len()]);
-                    rev.text.push_str(&raw[start..end]);
-                    cursor = end;
-                }
-                continue;
-            }
-            rev.text.push_str(&raw[cursor..pos]);
-            if term.is_ascii() && rev.text.ends_with(han) {
-                rev.text.push(' ');
-            }
-            rev.text.push_str(term);
-            if term.is_ascii() && raw[end..].starts_with(han) {
-                rev.text.push(' ');
-            }
-            cursor = end;
-            rev.hint = Some(term.into());
-            if let Some(sample) = sample {
-                // A repeated clause in one recording only counts once.
-                rev.samples
-                    .retain(|w| w.verb != sample.verb || w.alias != sample.alias);
-                rev.samples.push(sample);
-            }
-        }
-        if cursor == 0 {
-            return None;
-        }
-        rev.text.push_str(&raw[cursor..]);
-        // Personal vocabulary must not create new voice control commands.
-        if rev.text.char_indices().any(|(p, _)| {
-            commands.at(&rev.text, p, false).is_some() || commands.at(&rev.text, p, true).is_some()
-        }) {
-            return None;
-        }
-        Some(rev)
+        edits
     }
 }
 
@@ -376,6 +318,7 @@ fn retake<'a>(after: &'a str, alias: &str, verb: &str) -> Option<(&'a str, &'a s
     } else if tail.len() == after.len() {
         return None;
     }
+    let repeated_verb = tail.starts_with(verb);
     tail = tail
         .strip_prefix(verb)
         .unwrap_or(tail)
@@ -393,12 +336,18 @@ fn retake<'a>(after: &'a str, alias: &str, verb: &str) -> Option<(&'a str, &'a s
         if !technical_end(rest, alias) {
             return None;
         }
-    } else if !(term.bytes().filter(u8::is_ascii_uppercase).count() >= 2
-        || term.contains('_')
-        || term
-            .as_bytes()
-            .windows(2)
-            .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase()))
+    } else if (!repeated_verb
+        && !matches!(
+            verb,
+            "调用" | "编译" | "运行" | "部署" | "调试" | "安装" | "卸载"
+        ))
+        || TERMS.iter().any(|(_, t)| term.eq_ignore_ascii_case(t))
+        || !(term.bytes().filter(u8::is_ascii_uppercase).count() >= 2
+            || term.contains('_')
+            || term
+                .as_bytes()
+                .windows(2)
+                .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase()))
         || !rest
             .trim_matches([' ', '。', '？', '！', '?', '!'])
             .is_empty()
@@ -483,6 +432,11 @@ mod tests {
         for raw in [
             "调用星河，hello。",
             "使用手机，Apple。",
+            "使用手机，GitHub。",
+            "使用手机，USB。",
+            "打开浏览器，YouTube。",
+            "信用钱包，QR。",
+            "调用星河，DeepSeek。",
             "打开星河，星河。",
             "使用微蓝，GitHub。",
             "调用星河，https://foo",
@@ -541,7 +495,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let state = open(&dir, "Elm");
         let mut ignored = state.resay(FULL).evidence;
-        ignored.retain_delivered("调用 Other。");
+        ignored.retain_delivered("调用 StarBridge。", "调用 Other。");
         state.accept_resay(ignored);
         assert!(state.word_list().is_empty());
         for _ in 0..2 {
@@ -570,6 +524,43 @@ mod tests {
         state.publish_config(cfg);
         assert!(state.set_word("Elm", "星河", "StarBridge").is_err());
         assert!(state.word_list().is_empty());
+    }
+
+    #[test]
+    fn builtin_project_and_user_spelling_share_the_original_sentence() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir, "MangoUI");
+        let raw = "调试 mangoui，调用星河，不对，是 StarBridge。安装派森，Python。";
+        for _ in 0..2 {
+            let revision = state.resay(raw);
+            assert_eq!(
+                revision.text,
+                "调试 MangoUI，调用 StarBridge。安装 Python。"
+            );
+            state.accept_resay(revision.evidence);
+        }
+        assert_eq!(state.word_list().len(), 2);
+        assert_eq!(
+            state.resay("安装派森。调用星河。").text,
+            "安装 Python。调用 StarBridge。"
+        );
+        assert_eq!(
+            state.resay("原样输入，安装派森。调用星河。").text,
+            "安装派森。调用 StarBridge。"
+        );
+        state.set_word("MangoUI", "皮森", "派森").unwrap();
+        assert_eq!(
+            state.resay("安装皮森。调用星河。").text,
+            "安装派森。调用 StarBridge。"
+        );
+        assert_eq!(
+            state.resay("安装派森。调用星河。路径是，猫猫叼过来。").text,
+            "安装 Python。调用 StarBridge。路径是，猫猫叼过来。"
+        );
+        state.set_word("MangoUI", "调包", "提交一个Bug").unwrap();
+        assert_eq!(state.resay("调包。").text, "调包。");
+        state.set_word("MangoUI", "传给我", "猫猫叼过来").unwrap();
+        assert_eq!(state.resay("传给我。").text, "传给我。");
     }
 
     #[test]

@@ -81,6 +81,37 @@ static ALIASES: LazyLock<Regex> = LazyLock::new(|| {
 
 type Key = (&'static str, &'static str);
 
+/// Coordinates always refer to the initial transcript. A personal spelling
+/// may itself sound like another word, but is never corrected a second time.
+pub(crate) struct Edit<'a> {
+    verb_start: usize,
+    start: usize,
+    end: usize,
+    spelling: Spelling<'a>,
+}
+
+enum Spelling<'a> {
+    Personal(&'a str, Option<Word>),
+    Builtin(&'static str, Option<Key>),
+}
+
+impl<'a> Edit<'a> {
+    pub(crate) fn personal(
+        verb_start: usize,
+        start: usize,
+        end: usize,
+        term: &'a str,
+        sample: Option<Word>,
+    ) -> Self {
+        Self {
+            verb_start,
+            start,
+            end,
+            spelling: Spelling::Personal(term, sample),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Memory {
     generation: u64,
@@ -109,18 +140,29 @@ impl Evidence {
         }
     }
 
-    /// A rewind or a manual substitution may have undone a retake. Require
-    /// the same verb and the complete corrected term in the final output.
-    pub(crate) fn retain_delivered(&mut self, text: &str) {
-        self.samples.retain(|word| word.delivered(text));
-        self.keys.retain(|&(verb, alias)| {
-            let Some(&(_, term)) = TERMS.iter().find(|(key, _)| *key == alias) else {
-                return false;
+    /// If a rewind or a manual rule removed an occurrence, an unrelated
+    /// earlier mention of the same word must not count as confirmation.
+    pub(crate) fn retain_delivered(&mut self, before: &str, after: &str) {
+        let retained = |verb: &str, term: &str| {
+            let count = |text: &str| {
+                text.match_indices(verb)
+                    .filter(|&(start, _)| {
+                        text[start + verb.len()..]
+                            .trim_start_matches(horizontal)
+                            .strip_prefix(term)
+                            .is_some_and(boundary)
+                    })
+                    .count()
             };
-            text.match_indices(verb).any(|(offset, _)| {
-                let following = text[offset + verb.len()..].trim_start_matches(horizontal);
-                following.strip_prefix(term).is_some_and(boundary)
-            })
+            let n = count(after);
+            n > 0 && n >= count(before)
+        };
+        self.samples.retain(|word| retained(&word.verb, &word.term));
+        self.keys.retain(|&(verb, alias)| {
+            TERMS
+                .iter()
+                .find(|(key, _)| *key == alias)
+                .is_some_and(|(_, term)| retained(verb, term))
         });
     }
 }
@@ -315,14 +357,6 @@ impl Memory {
     ) -> Retake<'a> {
         let mut result = Retake::unchanged(raw);
         result.evidence.private = !scope.name.is_empty();
-        if let Some(local) = self.book.revise(raw, scope, manual, commands) {
-            result.evidence.private = true;
-            result.evidence.generation = self.generation;
-            result.evidence.samples = local.samples;
-            result.local_term = local.hint;
-            result.text = Cow::Owned(local.text);
-            return result;
-        }
         if raw.len() > 8192
             || raw.contains([
                 '“', '”', '「', '」', '"', '\'', '‘', '’', '『', '』', '\u{60}',
@@ -330,12 +364,8 @@ impl Memory {
         {
             return result;
         }
-        let mut out = String::new();
-        let mut cursor = 0;
+        let mut edits = self.book.edits(raw, scope, manual);
         for m in ALIASES.find_iter(raw) {
-            if m.start() < cursor {
-                continue;
-            }
             let prefix = raw[..m.start()].trim_end_matches(horizontal);
             let (alias, term) = TERMS
                 .iter()
@@ -372,46 +402,87 @@ impl Memory {
             if repeat.is_none() && !learned {
                 continue;
             }
-            if let Some(before) = literal {
+            let retake = (repeat.is_some() && !verb.is_empty()).then_some(key);
+            edits.push(Edit {
+                verb_start: leader.len(),
+                start: m.start(),
+                end: raw.len() - repeat.unwrap_or(after).len(),
+                spelling: Spelling::Builtin(term, retake),
+            });
+        }
+        if edits.is_empty() {
+            return result;
+        }
+
+        // Prefer a full retake over a spelling change at the same offset.
+        // For equal lengths the user's entry was added first and wins.
+        edits.sort_by_key(|edit| (edit.start, std::cmp::Reverse(edit.end)));
+        let mut out = String::with_capacity(raw.len());
+        let mut cursor = 0;
+        for Edit {
+            verb_start,
+            start,
+            end,
+            spelling,
+        } in edits
+        {
+            if start < cursor {
+                continue;
+            }
+            if let Some(before) = commands.strip_literal(&raw[..verb_start]) {
                 if before.len() >= cursor {
                     out.push_str(&raw[cursor..before.len()]);
-                    cursor = leader.len();
+                    out.push_str(&raw[verb_start..end]);
+                    cursor = end;
                 }
                 continue;
             }
-
-            out.push_str(&raw[cursor..m.start()]);
-            if out.ends_with(han) {
+            let (term, sample) = match spelling {
+                Spelling::Personal(term, sample) => {
+                    result.local_term = Some(term.to_owned());
+                    result.evidence.private = true;
+                    (term, sample)
+                }
+                Spelling::Builtin(term, key) => {
+                    result.term = Some(term);
+                    let sample = key.and_then(|(verb, alias)| {
+                        if scope.name.is_empty() {
+                            result.evidence.keys.insert((verb, alias));
+                            None
+                        } else {
+                            Some(Word::sample(&scope.name, verb, alias, term))
+                        }
+                    });
+                    (term, sample)
+                }
+            };
+            out.push_str(&raw[cursor..start]);
+            if term.is_ascii() && out.ends_with(han) {
                 out.push(' ');
             }
             out.push_str(term);
-            let rest = repeat.unwrap_or(after);
-            if rest.starts_with(han) {
+            if term.is_ascii() && raw[end..].starts_with(han) {
                 out.push(' ');
             }
-            cursor = raw.len() - rest.len();
-            result.term = Some(term);
-            if repeat.is_some() && !verb.is_empty() {
-                if scope.name.is_empty() {
-                    result.evidence.keys.insert(key);
-                } else if !result
-                    .evidence
-                    .samples
-                    .iter()
-                    .any(|w| w.verb == verb && w.alias == alias)
-                {
-                    result
-                        .evidence
-                        .samples
-                        .push(Word::sample(&scope.name, verb, alias, term));
-                }
+            cursor = end;
+            if let Some(sample) = sample {
+                // A repeated clause in one recording only counts once.
+                let samples = &mut result.evidence.samples;
+                samples.retain(|w| w.verb != sample.verb || w.alias != sample.alias);
+                samples.push(sample);
             }
         }
-        if cursor != 0 {
-            out.push_str(&raw[cursor..]);
-            result.text = Cow::Owned(out);
-            result.evidence.generation = self.generation;
+
+        out.push_str(&raw[cursor..]);
+        // Corrections may coexist with an actual spoken clipboard or rewind
+        // command, but must never create, remove, or rewrite one.
+        if !commands.same_controls(raw, &out) {
+            let mut unchanged = Retake::unchanged(raw);
+            unchanged.evidence.private = !scope.name.is_empty();
+            return unchanged;
         }
+        result.text = Cow::Owned(out);
+        result.evidence.generation = self.generation;
         result
     }
 }
