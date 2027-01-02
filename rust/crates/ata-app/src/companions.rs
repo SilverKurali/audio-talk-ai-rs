@@ -19,7 +19,7 @@ const CAST: [(&str, &str, i32, i32); 6] = [
     ("grok", "Grok", 420, 400),
 ];
 
-async fn portrait(id: &str, w: i32, h: i32) -> Option<gdk::Texture> {
+async fn artwork(id: &str) -> Option<gdk_pixbuf::Pixbuf> {
     let path =
         format!("/usr/share/gnome-shell/extensions/koe@silverkurali.org/companions/{id}.png");
     let stream = gio::File::for_path(path)
@@ -32,23 +32,113 @@ async fn portrait(id: &str, w: i32, h: i32) -> Option<gdk::Texture> {
     if sheet.width() != 836 || sheet.height() != 836 {
         return None;
     }
-    let frame = sheet.new_subpixbuf(0, 0, w * 2 / 3, h * 2 / 3);
+    Some(sheet)
+}
+
+async fn portrait(id: &str, w: i32, h: i32) -> Option<gdk::Texture> {
+    let frame = artwork(id).await?.new_subpixbuf(0, 0, w * 2 / 3, h * 2 / 3);
     Some(gdk::Texture::for_pixbuf(&frame))
 }
 
-pub(crate) fn illustration(id: &'static str, size: i32) -> gtk4::Image {
-    let image = crate::appearance::mascot(size);
-    if let Some((_, _, w, h)) = CAST.into_iter().find(|role| role.0 == id && role.2 > 0) {
-        let image = image.downgrade();
-        glib::spawn_future_local(async move {
-            if let Some(texture) = portrait(id, w, h).await
-                && let Some(image) = image.upgrade()
-            {
-                image.set_paintable(Some(&texture));
-            }
-        });
+// Match the hand-drawn keys and measured grid in voiceActors.js. Each page
+// chooses an expression from its current state. No idle timer or polling.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GuidePose {
+    Rest = 0,
+    Listen = 1,
+    Think = 3,
+    Turn = 4,
+    Show = 5,
+    Done = 6,
+}
+
+impl GuidePose {
+    const ALL: [Self; 6] = [
+        Self::Rest,
+        Self::Listen,
+        Self::Think,
+        Self::Turn,
+        Self::Show,
+        Self::Done,
+    ];
+
+    fn bounds(self, id: &str) -> Option<(i32, i32, i32, i32)> {
+        let (columns, rows) = match id {
+            "chatgpt" => ([0, 379, 815, 1254], [0, 389, 794, 1254]),
+            "claude" => ([0, 411, 848, 1254], [0, 407, 827, 1254]),
+            _ => return None,
+        };
+        let col = self as usize % 3;
+        let row = self as usize / 3;
+        let x = columns[col] * 2 / 3;
+        let y = rows[row] * 2 / 3;
+        Some((
+            x,
+            y,
+            columns[col + 1] * 2 / 3 - x,
+            rows[row + 1] * 2 / 3 - y,
+        ))
     }
-    image
+}
+
+pub(crate) struct Guide {
+    pub widget: gtk4::Stack,
+    frames: Vec<(GuidePose, gtk4::Image)>,
+}
+
+impl Guide {
+    pub fn new(id: &'static str, size: i32) -> Self {
+        let widget = gtk4::Stack::builder()
+            .transition_duration(155)
+            .valign(gtk4::Align::Center)
+            .build();
+        let mut frames = Vec::new();
+        let mut targets = Vec::new();
+        for pose in GuidePose::ALL {
+            let Some(bounds) = pose.bounds(id) else {
+                continue;
+            };
+            let image = crate::appearance::mascot(size);
+            widget.add_child(&image);
+            targets.push((bounds, image.downgrade()));
+            frames.push((pose, image));
+        }
+        if frames.is_empty() {
+            widget.add_child(&crate::appearance::mascot(size));
+        } else {
+            // Only load a sheet when the user actually opens that page.
+            let targets = std::cell::Cell::new(Some(targets));
+            widget.connect_map(move |_| {
+                let Some(targets) = targets.take() else {
+                    return;
+                };
+                glib::spawn_future_local(async move {
+                    let Some(sheet) = artwork(&format!("{id}-actions")).await else {
+                        return;
+                    };
+                    for ((x, y, w, h), image) in targets {
+                        if let Some(image) = image.upgrade() {
+                            let frame = sheet.new_subpixbuf(x, y, w, h);
+                            image.set_paintable(Some(&gdk::Texture::for_pixbuf(&frame)));
+                        }
+                    }
+                });
+            });
+        }
+        Self { widget, frames }
+    }
+
+    pub fn show(&self, pose: GuidePose) {
+        if let Some((_, image)) = self.frames.iter().find(|(key, _)| *key == pose) {
+            self.widget
+                .set_transition_type(if self.widget.settings().is_gtk_enable_animations() {
+                    gtk4::StackTransitionType::Crossfade
+                } else {
+                    gtk4::StackTransitionType::None
+                });
+            self.widget.set_visible_child(image);
+        }
+    }
 }
 
 /// Claude's open book marks the space for future transcripts. Keep the bundled
@@ -232,4 +322,30 @@ fn selected(proxy: &gio::DBusProxy) -> Option<usize> {
     proxy.name_owner()?;
     let id = proxy.cached_property("VoiceCompanion")?.get::<String>()?;
     CAST.iter().position(|role| role.0 == id)
+}
+
+#[cfg(test)]
+mod action_art_tests {
+    use super::*;
+
+    #[test]
+    fn panel_expressions_are_distinct_drawings_inside_the_packaged_sheets() {
+        for actor in ["chatgpt", "claude"] {
+            let mut seen = std::collections::HashSet::new();
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../packaging/gnome-extension/koe@silverkurali.org/companions")
+                .join(format!("{actor}-actions.png"));
+            let image = gdk_pixbuf::Pixbuf::from_file_at_scale(path, 836, 836, true).unwrap();
+            for pose in GuidePose::ALL {
+                let (x, y, w, h) = pose.bounds(actor).unwrap();
+                assert!(x >= 0 && y >= 0 && w > 230 && h > 230);
+                assert!(x + w <= image.width() && y + h <= image.height());
+                let frame = image.new_subpixbuf(x, y, w, h);
+                let rgba = frame.read_pixel_bytes();
+                assert!(rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 240));
+                assert!(seen.insert((x, y)));
+            }
+        }
+        assert!(GuidePose::Listen.bounds("cat").is_none());
+    }
 }

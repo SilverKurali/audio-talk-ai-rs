@@ -1,3 +1,4 @@
+use crate::companions::GuidePose;
 use crate::desk_widgets::{self as desk, Sheet};
 use ata_core::{
     AppState, VoiceState, VoiceStatus,
@@ -301,6 +302,7 @@ impl ReportPage {
                 && let Some(report) = p.report.borrow().markdown()
             {
                 button.clipboard().set_text(&report);
+                p.sheet.guide.show(GuidePose::Done);
                 p.toast.add_toast(adw::Toast::new("已复制 Markdown 报告"));
             }
         });
@@ -477,6 +479,21 @@ impl ReportPage {
                 }
             }
         };
+        let pose = if self.ticket.get().is_none() {
+            GuidePose::Rest
+        } else if review {
+            GuidePose::Show
+        } else {
+            match status.state {
+                VoiceState::Recording => GuidePose::Listen,
+                VoiceState::Connecting | VoiceState::Stopping | VoiceState::StoppingDelayed => {
+                    GuidePose::Think
+                }
+                _ if self.report.borrow().step() > 0 => GuidePose::Show,
+                _ => GuidePose::Think,
+            }
+        };
+        self.sheet.guide.show(pose);
         self.status.set_text(&text);
         if !status.recording {
             self.partial.set_visible(false);

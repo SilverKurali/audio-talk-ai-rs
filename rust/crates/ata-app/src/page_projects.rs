@@ -7,6 +7,7 @@ use ata_core::{
 use gtk4::{glib, prelude::*};
 use libadwaita::{self as adw, prelude::*};
 
+use crate::companions::GuidePose;
 use crate::desk_widgets::{self as desk, Sheet};
 
 pub(crate) struct Projects {
@@ -210,6 +211,17 @@ impl Projects {
             self.list.remove(&row);
         }
         let query = self.query.text().trim().to_lowercase();
+        self.sheet.guide.show(if !cfg.resay || !cfg.enabled {
+            GuidePose::Rest
+        } else if !query.is_empty() {
+            GuidePose::Turn
+        } else if pending > 0 {
+            GuidePose::Think
+        } else if !entries.is_empty() {
+            GuidePose::Done
+        } else {
+            GuidePose::Show
+        });
         for item in entries {
             let place = scope_name(&item.project);
             if ![place, &item.verb, &item.alias, &item.term]

@@ -10,6 +10,7 @@ pub(crate) struct Sheet {
     pub title: gtk4::Label,
     pub detail: gtk4::Label,
     pub badge: gtk4::Label,
+    pub guide: crate::companions::Guide,
 }
 
 pub(crate) fn line(text: &str, class: &str) -> gtk4::Label {
@@ -54,7 +55,8 @@ impl Sheet {
         copy.append(&title);
         copy.append(&detail);
         hero.append(&copy);
-        hero.append(&crate::companions::illustration(actor, 96));
+        let guide = crate::companions::Guide::new(actor, 104);
+        hero.append(&guide.widget);
         body.append(&hero);
         let clamp = adw::Clamp::builder().maximum_size(760).child(&body).build();
         let scroll = gtk4::ScrolledWindow::builder()
@@ -76,6 +78,7 @@ impl Sheet {
             title,
             detail,
             badge,
+            guide,
         }
     }
 }
