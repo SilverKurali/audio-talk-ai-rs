@@ -15,6 +15,7 @@ use crate::desk_widgets::{self as desk, Sheet};
 enum Job {
     Refresh,
     Add(Vec<Source>),
+    WriteNote(String),
     Remove(u64),
     Clear(Vec<Item>),
     Preview(Item),
@@ -53,6 +54,7 @@ fn work(bag: &Backpack, job: Job) -> Result<Outcome, String> {
     Ok(match job {
         Job::Refresh => Outcome::List(bag.list()?, ""),
         Job::Add(items) => Outcome::List(bag.add(items)?, "已放进背包"),
+        Job::WriteNote(text) => Outcome::List(bag.add(vec![Source::Note(text)])?, "说明已放进背包"),
         Job::Remove(id) => Outcome::List(bag.remove(id)?, "已移除副本"),
         Job::Clear(confirmed) => {
             if bag.list()? != confirmed {
@@ -160,6 +162,19 @@ async fn read_limited(stream: &gio::InputStream, limit: usize) -> Result<Vec<u8>
     }
 }
 
+fn protected_format(mime: &str) -> bool {
+    let mime = mime.to_ascii_lowercase();
+    [
+        "passwordmanagerhint",
+        "sensitive",
+        "secret",
+        "x-keepassxc",
+        "concealedtype",
+    ]
+    .iter()
+    .any(|tag| mime.contains(tag))
+}
+
 async fn read_clipboard(
     cb: gdk::Clipboard,
     runtime: tokio::runtime::Handle,
@@ -171,14 +186,7 @@ async fn read_clipboard(
             .iter()
             .any(|hint| name.eq_ignore_ascii_case(hint))
     };
-    if [
-        "x-kde-passwordManagerHint",
-        "application/x-keepassxc",
-        "org.nspasteboard.ConcealedType",
-    ]
-    .into_iter()
-    .any(has)
-    {
+    if formats.mime_types().iter().any(|m| protected_format(m)) {
         return Err("剪贴板标记为私密，未收入背包。".into());
     }
     if has(COPIED_FILES) || has(URI_LIST) {
@@ -268,7 +276,92 @@ fn label_for(kind: Kind) -> (&'static str, &'static str) {
     }
 }
 
+/// The edit buffer belongs to the page, independent of the disk worker.
+/// A failed write leaves it editable while the user makes room in the list.
+struct NoteEditor {
+    area: gtk4::Box,
+    text: gtk4::TextView,
+    add: gtk4::Button,
+}
+
+impl NoteEditor {
+    fn new() -> Self {
+        let area = gtk4::Box::builder()
+            .orientation(gtk4::Orientation::Vertical)
+            .spacing(9)
+            .visible(false)
+            .build();
+        let text = gtk4::TextView::builder()
+            .wrap_mode(gtk4::WrapMode::WordChar)
+            .pixels_above_lines(2)
+            .pixels_below_lines(2)
+            .accepts_tab(false)
+            .css_classes(["koe-edit"])
+            .build();
+        let scroll = gtk4::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk4::PolicyType::Never)
+            .min_content_height(96)
+            .max_content_height(180)
+            .propagate_natural_height(true)
+            .child(&text)
+            .build();
+        let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 9);
+        let hint = desk::line("说明尚未加入，按 Ctrl+Enter 保存。", "koe-detail");
+        let cancel = gtk4::Button::with_label("取消");
+        let add = gtk4::Button::builder()
+            .label("放进背包")
+            .css_classes(["suggested-action"])
+            .sensitive(false)
+            .build();
+        row.append(&hint);
+        row.append(&cancel);
+        row.append(&add);
+        area.append(&scroll);
+        area.append(&row);
+        let buffer = text.buffer();
+        let button = add.downgrade();
+        buffer.connect_changed(move |buffer| {
+            if let Some(button) = button.upgrade() {
+                button.set_sensitive(buffer.char_count() > 0);
+            }
+        });
+        let container = area.downgrade();
+        cancel.connect_clicked(move |_| {
+            buffer.set_text("");
+            if let Some(area) = container.upgrade() {
+                area.set_visible(false);
+            }
+        });
+        let keys = gtk4::EventControllerKey::new();
+        let button = add.downgrade();
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+                && mods.contains(gdk::ModifierType::CONTROL_MASK)
+                && let Some(add) = button.upgrade()
+                && add.is_sensitive()
+            {
+                add.emit_clicked();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        text.add_controller(keys);
+        Self { area, text, add }
+    }
+
+    fn finish(&self, saved: bool) {
+        self.area.set_sensitive(true);
+        if saved {
+            self.text.buffer().set_text("");
+            self.area.set_visible(false);
+        } else if self.area.is_mapped() {
+            self.text.grab_focus();
+        }
+    }
+}
+
 pub(crate) struct BackpackPage {
+    note: NoteEditor,
     pub sheet: Sheet,
     toast: adw::ToastOverlay,
     runtime: tokio::runtime::Handle,
@@ -319,6 +412,8 @@ impl BackpackPage {
         actions.append(&clipboard);
         actions.append(&note);
         sheet.body.append(&actions);
+        let editor = NoteEditor::new();
+        sheet.body.append(&editor.area);
         let done = adw::ActionRow::builder()
             .title_lines(1)
             .activatable(true)
@@ -372,6 +467,7 @@ impl BackpackPage {
         sheet.toolbar.add_bottom_bar(&foot);
         let (jobs, rx) = async_channel::bounded(16);
         let page = Rc::new(Self {
+            note: editor,
             sheet,
             toast,
             runtime,
@@ -412,7 +508,14 @@ impl BackpackPage {
         let weak = Rc::downgrade(&page);
         note.connect_clicked(move |_| {
             if let Some(p) = weak.upgrade() {
-                p.write_note();
+                p.note.area.set_visible(true);
+                p.note.text.grab_focus();
+            }
+        });
+        let weak = Rc::downgrade(&page);
+        page.note.add.connect_clicked(move |_| {
+            if let Some(p) = weak.upgrade() {
+                p.save_note();
             }
         });
         let weak = Rc::downgrade(&page);
@@ -449,8 +552,12 @@ impl BackpackPage {
                     break;
                 };
                 p.set_busy(true);
+                let writing = matches!(job, Job::WriteNote(_));
                 let pack = pack.clone();
                 let result = p.runtime.spawn_blocking(move || work(&pack, job)).await;
+                if writing {
+                    p.note.finish(matches!(result, Ok(Ok(_))));
+                }
                 match result {
                     Ok(Ok(Outcome::List(items, notice))) => {
                         if *p.items.borrow() != items {
@@ -635,45 +742,21 @@ impl BackpackPage {
         });
     }
 
-    fn write_note(self: &Rc<Self>) {
-        let dialog = adw::MessageDialog::new(
-            desk::parent(&self.sheet.page).as_ref(),
-            Some("写一段说明"),
-            Some("会作为独立的文本文件放进背包。"),
-        );
-        let editor = gtk4::TextView::builder()
-            .wrap_mode(gtk4::WrapMode::WordChar)
-            .top_margin(6)
-            .bottom_margin(6)
-            .left_margin(8)
-            .right_margin(8)
-            .build();
-        let scroll = gtk4::ScrolledWindow::builder()
-            .height_request(150)
-            .hscrollbar_policy(gtk4::PolicyType::Never)
-            .child(&editor)
-            .build();
-        dialog.set_extra_child(Some(&scroll));
-        dialog.add_responses(&[("cancel", "取消"), ("add", "放进背包")]);
-        dialog.set_close_response("cancel");
-        dialog.set_response_appearance("add", adw::ResponseAppearance::Suggested);
-        dialog.set_response_enabled("add", false);
-        let d = dialog.downgrade();
-        editor.buffer().connect_changed(move |b| {
-            if let Some(d) = d.upgrade() {
-                d.set_response_enabled("add", b.char_count() > 0);
-            }
-        });
-        gtk4::prelude::GtkWindowExt::set_focus(&dialog, Some(&editor));
-        let weak = Rc::downgrade(self);
-        dialog.connect_response(Some("add"), move |_, _| {
-            if let Some(p) = weak.upgrade() {
-                let b = editor.buffer();
-                let text = b.text(&b.start_iter(), &b.end_iter(), false);
-                p.submit(Job::Add(vec![Source::Note(text.to_string())]));
-            }
-        });
-        dialog.present();
+    fn save_note(&self) {
+        if !self.note.add.is_sensitive() {
+            return;
+        }
+        let buffer = self.note.text.buffer();
+        if buffer.char_count() as usize > MAX_TEXT {
+            self.message("一条说明最多 2 MiB，请缩短后再试。");
+            return;
+        }
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
+        if self.jobs.try_send(Job::WriteNote(text.to_string())).is_ok() {
+            self.note.area.set_sensitive(false);
+        } else {
+            self.message("背包正忙，请稍后重试。");
+        }
     }
 
     fn preview(&self, item: &Item, preview: Preview) {
@@ -756,10 +839,19 @@ impl BackpackPage {
             String::static_type(),
         ]);
         let weak = Rc::downgrade(self);
-        drop.connect_drop(move |_, value, _, _| {
+        drop.connect_drop(move |target, value, _, _| {
             let Some(p) = weak.upgrade() else {
                 return false;
             };
+            if target.current_drop().is_some_and(|drop| {
+                drop.formats()
+                    .mime_types()
+                    .iter()
+                    .any(|m| protected_format(m))
+            }) {
+                p.message("内容已标记为私密，未收入背包。");
+                return false;
+            }
             // A missed drag out of the saved row should leave this bag intact.
             if own_source.upgrade().is_some_and(|src| src.drag().is_some()) {
                 return false;
@@ -835,6 +927,30 @@ fn previewable_png(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn protected_mime_overrides_other_clipboard_contents() {
+        for marker in [
+            "x-kde-passwordManagerHint",
+            "application/x-keepassxc",
+            "org.nspasteboard.ConcealedType",
+            "application/x-Secret",
+            "application/x-sensitive",
+            "foo/PasswordManagerHint",
+            "text/plain;classification=sensitive",
+        ] {
+            let offers = ["text/plain", marker, "text/uri-list", "image/png"];
+            assert!(offers.iter().any(|mime| protected_format(mime)), "{marker}");
+        }
+        for ordinary in [
+            COPIED_FILES,
+            URI_LIST,
+            "image/png",
+            "text/plain;charset=utf-8",
+        ] {
+            assert!(!protected_format(ordinary));
+        }
+    }
+
     #[test]
     fn copied_files_decode_local_paths_and_reject_the_whole_ambiguous_batch() {
         for (input, marked) in [
