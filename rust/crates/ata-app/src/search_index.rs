@@ -110,6 +110,14 @@ pub const SEARCH_ENTRIES: &[SearchEntry] = &[
         keywords: "custom device source alsa pipewire 自定义 音频 设备 名称",
     },
     SearchEntry {
+        id: "audio-level-check",
+        title: "本机试音",
+        path_label: "音频采集 · 采集调节",
+        page_id: "audio",
+        subpage_tag: None,
+        keywords: "test clipping level 试音 录音 检测 削波 过载 峰值",
+    },
+    SearchEntry {
         id: "audio-gain",
         title: "软件增益",
         path_label: "音频采集 · 采集调节",
