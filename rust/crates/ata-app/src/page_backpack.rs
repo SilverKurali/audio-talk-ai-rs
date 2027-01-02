@@ -1,6 +1,12 @@
-use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    path::PathBuf,
+    rc::Rc,
+    sync::Arc,
+    time::Duration,
+};
 
-use ata_core::backpack::{Backpack, Item, Kind, MAX_BYTES, MAX_ITEMS, Source};
+use ata_core::backpack::{Backpack, Item, Kind, MAX_BYTES, MAX_ITEMS, MAX_TEXT, Source};
 use gtk4::{gdk, gio, glib, prelude::*};
 use libadwaita::{self as adw, prelude::*};
 
@@ -17,8 +23,30 @@ enum Job {
 
 enum Outcome {
     List(Vec<Item>, &'static str),
-    Preview(Item, Vec<u8>),
+    Preview(Item, Preview),
     Saved(PathBuf),
+}
+
+enum Preview {
+    Image(gdk::Texture),
+    Unreadable,
+    Text(String),
+    Binary,
+}
+
+impl Preview {
+    // GdkTexture is immutable and thread-safe. Decode once on the same
+    // blocking worker that reads and verifies the snapshot.
+    fn prepare(kind: Kind, bytes: Vec<u8>) -> Self {
+        if matches!(kind, Kind::Image | Kind::File) && previewable_png(&bytes) {
+            return gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes))
+                .map_or(Self::Unreadable, Self::Image);
+        }
+        if kind == Kind::Image {
+            return Self::Unreadable;
+        }
+        as_text(&bytes).map_or(Self::Binary, Self::Text)
+    }
 }
 
 fn work(bag: &Backpack, job: Job) -> Result<Outcome, String> {
@@ -34,7 +62,7 @@ fn work(bag: &Backpack, job: Job) -> Result<Outcome, String> {
             Outcome::List(Vec::new(), "已清空背包")
         }
         Job::Preview(item) => {
-            let data = bag.preview(item.id)?;
+            let data = Preview::prepare(item.kind, bag.preview(item.id)?);
             Outcome::Preview(item, data)
         }
         Job::Export(path, reviewed) => {
@@ -78,33 +106,117 @@ fn file_value(value: &glib::Value) -> Result<Vec<Source>, String> {
     }
 }
 
+const COPIED_FILES: &str = "x-special/gnome-copied-files";
+const URI_LIST: &str = "text/uri-list";
+const READ_FAILED: &str = "剪贴板内容无法读取，请重新复制。";
+
+/// A cut operation still means "take a snapshot" here. Do not move the
+/// original or acknowledge the cut to the file manager.
+fn uri_sources(input: &str, marked: bool) -> Result<Vec<Source>, String> {
+    let mut lines = input.lines();
+    let invalid = "请只复制本机文件，这一批未添加。";
+    if marked && !matches!(lines.next(), Some("copy" | "cut")) {
+        return Err(invalid.into());
+    }
+    let mut files = Vec::new();
+    for line in lines.filter(|s| !(s.is_empty() || s.starts_with('#'))) {
+        if files.len() == MAX_ITEMS {
+            return Err("一次最多添加 32 个文件，这一批未添加。".into());
+        }
+        if !line.starts_with("file:") || line.contains(['\0', '#', '?']) {
+            return Err(invalid.into());
+        }
+        let (path, host) = glib::filename_from_uri(line).map_err(|_| invalid)?;
+        if !path.is_absolute()
+            || host
+                .as_deref()
+                .is_some_and(|h| !h.is_empty() && !h.eq_ignore_ascii_case("localhost"))
+        {
+            return Err(invalid.into());
+        }
+        files.push(Source::File(path));
+    }
+    if files.is_empty() {
+        return Err("没有选中文件。".into());
+    }
+    Ok(files)
+}
+
+async fn read_limited(stream: &gio::InputStream, limit: usize) -> Result<Vec<u8>, String> {
+    let mut data = Vec::new();
+    loop {
+        let count = (limit + 1 - data.len()).min(64 * 1024);
+        let bytes = stream
+            .read_bytes_future(count, glib::Priority::DEFAULT)
+            .await
+            .map_err(|_| READ_FAILED)?;
+        if bytes.is_empty() {
+            return Ok(data);
+        }
+        if data.len() + bytes.len() > limit {
+            return Err("剪贴板内容过大。单条文字上限 2 MiB，背包总计 64 MiB。".into());
+        }
+        data.extend_from_slice(&bytes);
+    }
+}
+
 async fn read_clipboard(
     cb: gdk::Clipboard,
     runtime: tokio::runtime::Handle,
 ) -> Result<Vec<Source>, String> {
     let formats = cb.formats();
+    let has = |name: &str| {
+        formats
+            .mime_types()
+            .iter()
+            .any(|hint| name.eq_ignore_ascii_case(hint))
+    };
     if [
         "x-kde-passwordManagerHint",
         "application/x-keepassxc",
         "org.nspasteboard.ConcealedType",
-        "x-kde-passwordmanagerhint",
     ]
-    .iter()
-    .any(|mime| formats.contain_mime_type(mime))
+    .into_iter()
+    .any(has)
     {
         return Err("剪贴板标记为私密，未收入背包。".into());
     }
-    if formats.contains_type(gdk::FileList::static_type())
-        || formats.contain_mime_type("text/uri-list")
-    {
+    if has(COPIED_FILES) || has(URI_LIST) {
+        let (stream, mime) = cb
+            .read_future(&[COPIED_FILES, URI_LIST], glib::Priority::DEFAULT)
+            .await
+            .map_err(|_| READ_FAILED)?;
+        let bytes = read_limited(&stream, MAX_TEXT).await?;
+        let input = std::str::from_utf8(&bytes).map_err(|_| READ_FAILED)?;
+        return uri_sources(input, mime.eq_ignore_ascii_case(COPIED_FILES));
+    }
+    if formats.contains_type(gdk::FileList::static_type()) {
         let value = cb
             .read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT)
             .await
             .map_err(|_| "无法读取已复制的文件，请使用「选文件」。")?;
         return file_value(&value);
     }
-    if formats.contains_type(gdk::Texture::static_type()) || formats.contain_mime_type("image/png")
-    {
+    if has("image/png") {
+        let (stream, _) = cb
+            .read_future(&["image/png"], glib::Priority::DEFAULT)
+            .await
+            .map_err(|_| READ_FAILED)?;
+        let bytes = read_limited(&stream, MAX_BYTES as usize).await?;
+        if !previewable_png(&bytes) {
+            return Err("图片过大或格式有误，可以用「选文件」添加原图。".into());
+        }
+        let data = runtime
+            .spawn_blocking(move || {
+                let original = glib::Bytes::from_owned(bytes);
+                gdk::Texture::from_bytes(&original).map(|_| original.as_ref().to_vec())
+            })
+            .await
+            .map_err(|_| READ_FAILED)?
+            .map_err(|_| READ_FAILED)?;
+        return Ok(vec![Source::Image(data)]);
+    }
+    if formats.contains_type(gdk::Texture::static_type()) {
         let image = cb
             .read_texture_future()
             .await
@@ -120,13 +232,19 @@ async fn read_clipboard(
             .map_err(|_| "无法保存图片。")?;
         return Ok(vec![Source::Image(data)]);
     }
-    let text = cb
-        .read_text_future()
+    let (stream, _) = cb
+        .read_future(
+            &["text/plain;charset=utf-8", "text/plain", "UTF8_STRING"],
+            glib::Priority::DEFAULT,
+        )
         .await
-        .ok()
-        .flatten()
-        .ok_or("剪贴板里没有文字、图片或文件。")?;
-    Ok(vec![Source::Text(text.to_string())])
+        .map_err(|_| "剪贴板里没有文字、图片或文件。")?;
+    let text =
+        String::from_utf8(read_limited(&stream, MAX_TEXT).await?).map_err(|_| READ_FAILED)?;
+    if text.contains('\0') {
+        return Err(READ_FAILED.into());
+    }
+    Ok(vec![Source::Text(text)])
 }
 
 fn suffix(mut path: PathBuf) -> PathBuf {
@@ -155,6 +273,7 @@ pub(crate) struct BackpackPage {
     toast: adw::ToastOverlay,
     runtime: tokio::runtime::Handle,
     state: Arc<ata_core::AppState>,
+    last_notice: glib::WeakRef<adw::Toast>,
     jobs: async_channel::Sender<Job>,
     items: RefCell<Vec<Item>>,
     actions: gtk4::Box,
@@ -257,6 +376,7 @@ impl BackpackPage {
             toast,
             runtime,
             state,
+            last_notice: glib::WeakRef::new(),
             jobs,
             items: RefCell::default(),
             actions,
@@ -377,7 +497,16 @@ impl BackpackPage {
     }
 
     fn message(&self, text: &str) {
-        self.toast.add_toast(adw::Toast::new(text));
+        // A quick series of additions should not delay an error behind
+        // several identical success messages.
+        if let Some(previous) = self.last_notice.upgrade() {
+            previous.dismiss();
+        }
+        let notice = adw::Toast::new(text);
+        notice.set_use_markup(false);
+        notice.set_timeout(if text.chars().count() <= 12 { 2 } else { 5 });
+        self.last_notice.set(Some(&notice));
+        self.toast.add_toast(notice);
     }
 
     pub fn collect(&self, source: Source) {
@@ -486,8 +615,23 @@ impl BackpackPage {
     fn paste(self: &Rc<Self>) {
         let p = self.clone();
         let clipboard = self.sheet.page.clipboard();
+        let changed = Rc::new(Cell::new(false));
+        let flag = changed.clone();
+        let id = clipboard.connect_changed(move |_| flag.set(true));
         glib::spawn_future_local(async move {
-            p.add_files(read_clipboard(clipboard, p.runtime.clone()).await);
+            let result = glib::future_with_timeout(
+                Duration::from_secs(5),
+                read_clipboard(clipboard.clone(), p.runtime.clone()),
+            )
+            .await;
+            clipboard.disconnect(id);
+            if changed.get() {
+                p.message("剪贴板内容已经变了，请再点一次。");
+            } else if let Ok(data) = result {
+                p.add_files(data);
+            } else {
+                p.message("读取剪贴板超时，请重新复制。");
+            }
         });
     }
 
@@ -532,7 +676,7 @@ impl BackpackPage {
         dialog.present();
     }
 
-    fn preview(&self, item: &Item, bytes: Vec<u8>) {
+    fn preview(&self, item: &Item, preview: Preview) {
         let dialog = adw::MessageDialog::new(
             desk::parent(&self.sheet.page).as_ref(),
             Some(&item.name),
@@ -542,34 +686,31 @@ impl BackpackPage {
                 size(item.size)
             )),
         );
-        if item.kind == Kind::Image || (item.kind == Kind::File && previewable_png(&bytes)) {
-            if previewable_png(&bytes)
-                && let Ok(texture) = gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes))
-            {
+        match preview {
+            Preview::Image(texture) => {
                 let picture = gtk4::Picture::for_paintable(&texture);
                 picture.set_size_request(275, 190);
                 picture.set_content_fit(gtk4::ContentFit::Contain);
                 dialog.set_extra_child(Some(&picture));
-            } else {
-                dialog.set_body("图片无法预览，文件仍保留在背包里。");
             }
-        } else if let Some(excerpt) = as_text(&bytes) {
-            let label = desk::line(&excerpt, "body");
-            label.set_selectable(true);
-            label.set_valign(gtk4::Align::Start);
-            let scroll = gtk4::ScrolledWindow::builder()
-                .child(&label)
-                .hscrollbar_policy(gtk4::PolicyType::Never)
-                .min_content_height(110)
-                .max_content_height(285)
-                .propagate_natural_height(true)
-                .build();
-            dialog.set_extra_child(Some(&scroll));
-        } else {
-            dialog.set_body(&format!(
+            Preview::Unreadable => dialog.set_body("图片无法预览，文件仍保留在背包里。"),
+            Preview::Text(excerpt) => {
+                let label = desk::line(&excerpt, "body");
+                label.set_selectable(true);
+                label.set_valign(gtk4::Align::Start);
+                let scroll = gtk4::ScrolledWindow::builder()
+                    .child(&label)
+                    .hscrollbar_policy(gtk4::PolicyType::Never)
+                    .min_content_height(110)
+                    .max_content_height(285)
+                    .propagate_natural_height(true)
+                    .build();
+                dialog.set_extra_child(Some(&scroll));
+            }
+            Preview::Binary => dialog.set_body(&format!(
                 "{} · 这是文件副本，导出时保留原文件内容。",
                 size(item.size)
-            ));
+            )),
         }
         dialog.add_response("close", "关闭");
         dialog.set_close_response("close");
@@ -604,6 +745,10 @@ impl BackpackPage {
     }
 
     fn drag_and_drop(self: &Rc<Self>) {
+        let drag = gtk4::DragSource::builder()
+            .actions(gdk::DragAction::COPY)
+            .build();
+        let own_source = drag.downgrade();
         let drop = gtk4::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
         drop.set_types(&[
             gdk::FileList::static_type(),
@@ -615,6 +760,10 @@ impl BackpackPage {
             let Some(p) = weak.upgrade() else {
                 return false;
             };
+            // A missed drag out of the saved row should leave this bag intact.
+            if own_source.upgrade().is_some_and(|src| src.drag().is_some()) {
+                return false;
+            }
             if let Ok(text) = value.get::<String>() {
                 p.submit(Job::Add(vec![Source::Note(text)]));
             } else {
@@ -623,9 +772,6 @@ impl BackpackPage {
             true
         });
         self.sheet.body.add_controller(drop);
-        let drag = gtk4::DragSource::builder()
-            .actions(gdk::DragAction::COPY)
-            .build();
         let weak = Rc::downgrade(self);
         drag.connect_prepare(move |_, _, _| {
             let p = weak.upgrade()?;
@@ -690,6 +836,55 @@ fn previewable_png(bytes: &[u8]) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn copied_files_decode_local_paths_and_reject_the_whole_ambiguous_batch() {
+        for (input, marked) in [
+            (
+                "# local\r\nfile:///tmp/a%20b.txt\r\nfile:///tmp/%E7%8C%AB\r\n",
+                false,
+            ),
+            ("copy\nfile:///tmp/a%20b.txt\nfile:///tmp/%E7%8C%AB", true),
+            (
+                "cut\nfile:///tmp/a%20b.txt\nfile://localhost/tmp/%E7%8C%AB",
+                true,
+            ),
+        ] {
+            let files = uri_sources(input, marked).unwrap();
+            assert!(matches!(&files[..], [Source::File(a),Source::File(b)]
+                if a == std::path::Path::new("/tmp/a b.txt") && b == std::path::Path::new("/tmp/猫")));
+        }
+        for input in [
+            "copy\n",
+            "move\nfile:///tmp/a",
+            "copy\nfile://remote/tmp/a",
+            "copy\nfile:///tmp/a\nhttps://example.org",
+            "copy\nfile:///tmp/a\0bad",
+            "copy\nfile:///tmp/%00",
+            "copy\nfile:///tmp/a?query",
+        ] {
+            assert!(uri_sources(input, true).is_err(), "{input}");
+        }
+        let many = "file:///tmp/a\n".repeat(33);
+        assert!(uri_sources(&many, false).is_err());
+    }
+
+    #[test]
+    fn bounded_clipboard_reads_preserve_whitespace_and_refuse_truncation() {
+        glib::MainContext::new().block_on(async {
+            let input = "  猫猫\n".repeat(8192);
+            for diff in [0, 1] {
+                let stream =
+                    gio::MemoryInputStream::from_bytes(&glib::Bytes::from(input.as_bytes()));
+                let result = read_limited(&stream.upcast(), input.len() - diff).await;
+                if diff == 0 {
+                    assert_eq!(result.unwrap(), input.as_bytes());
+                } else {
+                    assert!(result.is_err());
+                }
+            }
+        });
+    }
+
+    #[test]
     fn zip_name_keeps_the_chosen_basename_and_existing_extensions() {
         for (input, expected) in [
             ("测试", "测试.zip"),
@@ -699,6 +894,28 @@ mod tests {
             assert_eq!(suffix(input.into()), PathBuf::from(expected));
         }
     }
+    #[test]
+    fn worker_prepares_images_and_excerpts_before_returning_to_gtk() {
+        let png = include_bytes!(
+            "../../../../packaging/gnome-extension/koe@silverkurali.org/companions/koe.png"
+        );
+        assert!(matches!(
+            Preview::prepare(Kind::File, png.to_vec()),
+            Preview::Image(_)
+        ));
+        assert!(matches!(
+            Preview::prepare(Kind::Image, png[..24].to_vec()),
+            Preview::Unreadable
+        ));
+        assert!(
+            matches!(Preview::prepare(Kind::Text, b"hello".to_vec()), Preview::Text(t) if t == "hello")
+        );
+        assert!(matches!(
+            Preview::prepare(Kind::File, vec![0, 1]),
+            Preview::Binary
+        ));
+    }
+
     #[test]
     fn preview_is_utf8_safe_bounded_and_rejects_binary() {
         let huge = "鲸".repeat(9000);
