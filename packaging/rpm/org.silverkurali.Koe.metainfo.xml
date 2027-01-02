@@ -4,23 +4,25 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>LicenseRef-Koe-Strict-NC-2.0</project_license>
   <name>Koe</name>
-  <summary>Native GNOME Wayland voice-to-text input powered by Doubao Streaming ASR</summary>
-  <summary xml:lang="zh_CN">Fedora GNOME Wayland 原生流式语音输入工具（豆包流式 ASR）</summary>
+  <summary>Native GNOME Wayland voice-to-text input supporting 16 ASR providers and custom plugins</summary>
+  <summary xml:lang="zh_CN">Fedora GNOME Wayland 原生语音输入工具（支持 16 种 ASR 引擎与扩展插件）</summary>
   <description>
     <p>
       Koe is a lightweight, always-resident native GTK4 and Libadwaita voice-to-text
       input tool built exclusively for Fedora Linux 44–45 on GNOME Wayland (GNOME 50/51).
     </p>
     <p>
-      Press or hold a global hotkey to capture speech over PipeWire, stream audio in
-      real time to ByteDance Volcengine Doubao Streaming ASR, preview live partial
-      transcripts in a non-focus-stealing GNOME Shell OSD capsule, and automatically
-      submit final text into the focused window via /dev/uinput.
+      Press or hold a global hotkey to capture speech over PipeWire, transcribe with
+      16 built-in ASR engines (streaming, China/global cloud, and local offline) or
+      any external plugin implementing Koe External ASR Protocol v1 with buffered
+      automatic failover, preview live status and streaming transcripts in a
+      non-focus-stealing GNOME Shell OSD capsule, and automatically submit final
+      text into the focused window via /dev/uinput.
     </p>
     <ul>
       <li>Native GTK4 and Libadwaita desktop app with silent background startup</li>
       <li>Bundled GNOME Shell 50/51 extension with OSD capsule and top bar indicator</li>
-      <li>Real-time Doubao Streaming ASR with hotwords support and encrypted local credentials</li>
+      <li>16 built-in ASR providers plus open custom-command plugins, automatic failover, custom text replacements, and AES-256-GCM encrypted local credentials</li>
       <li>Searchable, exportable transcription history and built-in environment diagnostics</li>
       <li>Integrated clipboard history sidebar page and native GNOME Shell St overlay popup powered by KOE-CopyLite (zero Dash-to-Dock conflict, GTK4 fallback when offline), GNOME GlobalShortcuts v2 portal support, and double-layer voice-to-text clipboard anti-pollution suppression</li>
     </ul>
@@ -43,6 +45,24 @@
     <control>pointing</control>
   </recommends>
   <releases>
+    <release version="0.5.0" date="2027-01-02">
+      <description>
+        <p>
+          Expands Koe to 16 built-in ASR providers (Doubao, iFlytek Spark and IAT,
+          OpenAI Realtime, MOSS, Xiaomi MiMo and Token Plan, DashScope Qwen3-ASR,
+          SiliconFlow, Google Gemini, OpenAI Whisper, Groq, Mistral Voxtral,
+          Deepgram Nova-3, and Local Whisper) plus the open Koe External ASR
+          Protocol v1 (custom-command) plugin interface.
+        </p>
+        <p>
+          Adds buffered automatic failover to a backup ASR engine, single-pass
+          custom text replacements with malformed-line feedback, a unified
+          GNOME 51 Voice Engine settings page with encrypted extra_env storage,
+          hardened URL/query redaction and loopback validation, and the
+          Cloudflare custom update domain (koe-update.silverkurali.top).
+        </p>
+      </description>
+    </release>
     <release version="0.4.0" date="2027-01-01">
       <description>
         <p>

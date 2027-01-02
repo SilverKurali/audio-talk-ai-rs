@@ -1,9 +1,9 @@
 %global debug_package %{nil}
 
 Name:           koe
-Version:        0.4.0
+Version:        0.5.0
 Release:        1%{?dist}
-Summary:        Native GNOME Wayland voice-to-text input powered by Doubao Streaming ASR
+Summary:        Native GNOME Wayland voice-to-text input supporting 16 ASR providers and KOE-CopyLite
 
 License:        LicenseRef-Koe-Strict-NC-2.0
 URL:            https://github.com/SilverKurali/koe
@@ -26,13 +26,16 @@ Recommends:     gnome-shell-extension-appindicator
 %description
 Koe is a lightweight, native GTK4 and Libadwaita desktop voice-to-text input
 tool built exclusively for Fedora Linux 44-45 on GNOME Wayland (GNOME 50/51).
-It captures speech over PipeWire, streams audio to ByteDance Volcengine Doubao
-Streaming ASR, displays live partial transcripts in a bundled GNOME Shell OSD
-capsule extension (koe@silverkurali.org), submits recognized text into the
-focused window via /dev/uinput, and provides integrated clipboard history
-powered by KOE-CopyLite (with native GNOME Shell St overlay popup
-clipboardPopup.js, clipboardBridge.js, and GNOME GlobalShortcuts v2 portal
-support) with double-layer suppression during voice-to-text output.
+It captures speech over PipeWire, supports 16 built-in ASR providers across
+real-time streaming, China/global cloud APIs, and local offline endpoints plus
+the open Koe External ASR Protocol v1 (custom-command) plugin interface with
+buffered automatic failover, displays live status and streaming transcripts in
+a bundled GNOME Shell OSD capsule extension (koe@silverkurali.org), submits
+recognized text into the focused window via /dev/uinput, and provides
+integrated clipboard history powered by KOE-CopyLite (with native GNOME Shell
+St overlay popup clipboardPopup.js, clipboardBridge.js, and GNOME
+GlobalShortcuts v2 portal support) with double-layer suppression during
+voice-to-text output.
 
 %prep
 %autosetup -n %{name}-%{version}
@@ -119,6 +122,14 @@ update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 /usr/lib/modules-load.d/koe-uinput.conf
 
 %changelog
+* Sat Jan 02 2027 SilverKurali <silverkurali@gmail.com> - 0.5.0-1
+- Expand to 16 built-in ASR providers across streaming, China/global cloud, and local offline endpoints (Doubao, iFlytek Spark/IAT, OpenAI Realtime, MOSS, Xiaomi MiMo/Token Plan, DashScope Qwen3-ASR, SiliconFlow, Gemini, OpenAI Whisper, Groq, Mistral Voxtral, Deepgram Nova-3, Local Whisper) plus the open Koe External ASR Protocol v1 (custom-command)
+- Add buffered automatic failover from primary to backup ASR engine (chunked streaming replay and immediate failover on send_final error/timeout)
+- Add single-pass custom text replacements editor with malformed-line feedback and snake_case identifier boundary protection
+- Upgrade GTK4/Libadwaita UI to the unified 16-provider Voice Engine page with per-provider secret persistence, encrypted custom-command extra_env, stale async test guards, and HTTPS-only console launcher
+- Harden URL/query redaction, loopback userinfo validation, HTTP body-cap status reporting, and on-demand failover PCM buffering
+- Configure Cloudflare custom update domain (koe-update.silverkurali.top) with fallback and update license metadata to LicenseRef-Koe-Strict-NC-2.0
+
 * Fri Jan 01 2027 SilverKurali <silverkurali@gmail.com> - 0.4.0-1
 - Integrate KOE-CopyLite clipboard history sidebar page ("历史剪贴板") and native GNOME Shell St overlay popup (clipboardPopup.js, zero Dash-to-Dock conflict, GTK4 fallback when offline)
 - Switch clipboard global shortcuts to GNOME's official XDG Desktop Portal GlobalShortcuts v2 (removing key-grab/toggle-message-tray hacks from clipboardBridge.js)

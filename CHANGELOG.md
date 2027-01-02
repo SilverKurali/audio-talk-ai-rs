@@ -2,6 +2,31 @@
 
 All notable project changes are tracked here.
 
+## [0.5.0] - 2027-01-02
+
+### Added
+
+- **16 种内置多厂商 ASR 语音引擎**：扩展 `ata-asr` 注册表，按四大分类覆盖：
+  - **实时流式**：豆包流式 ASR（`doubao`）、科大讯飞星火大模型（`xfyun-spark`）、科大讯飞语音听写（`xfyun-iat`）、OpenAI Realtime WebSocket（`openai-realtime`）。
+  - **国内云端**：MOSS 语音转写（`moss`）、小米 MiMo ASR（`xiaomi-mimo-asr`）与 Token Plan（`xiaomi-mimo-asr-TokenPlan`）、阿里云百炼 Qwen3-ASR（`dashscope-qwen-asr`）、硅基流动 SiliconFlow（`siliconflow`）。
+  - **国际云端**：Google Gemini 语音转写（`gemini-asr`）、OpenAI 音频接口（`openai-whisper`）、Groq Whisper（`groq`）、Mistral Voxtral（`mistral-voxtral`）、Deepgram Nova-3（`deepgram`）。
+  - **本地/扩展**：本地离线兼容服务（`local-whisper`，支持 whisper.cpp / faster-whisper-server / Speaches / vLLM）及开放外部插件协议（`custom-command`）。
+- **Koe External ASR Protocol v1（`custom-command`）**：详见 `docs/CUSTOM_ASR_PROTOCOL.md`，支持 `wav_file`（`0600` 临时文件 + `{wav}` / `KOE_AUDIO_WAV`）与 `pcm_stream`（stdin 流式 PCM16LE）两种模式，直接 `exec` 启动（无 shell 注入）、NDJSON 协议事件、1 MiB stdout 限额及超期强杀与直接子进程回收说明。
+- **带缓冲的自动故障转移（`backup_provider`）**：`VoiceCoordinator` 仅在配置了有效备用引擎时按需缓存录音 PCM（避免无备用引擎时无谓分配 16 MiB 缓冲）；当主引擎连接失败、`send_audio(..., true)` 失败/超时或 `wait_final()` 报错且结果为空时，立即跳过冗余等待并用已录音频无缝切换到备用引擎（流式备用按 6400 字节分片回放）。
+- **自定义纠错与快捷词组替换（`apply_text_replacements`）**：单遍最长优先匹配、严格 ASCII 词边界（将 `_` 视为词字符以保护 `my_as2_var` / `FOO_AS2` 等标识符），并在「识别准确率 → 纠错替换」编辑器保存/导入/去重时统计并提示被跳过的无效格式行，同时将编辑器缓冲区同步为规范化后的持久化规则。
+- **统一 GNOME 51「语音引擎」设置页**：支持 16 种引擎按分类切换且互不覆盖各引擎已保存的加密密钥、非破坏性保留未编辑字段、旧版 `[voice]` 豆包凭据自动迁移、自定义名称 `backup_provider` 解析与保留、异步连接测试代次防串扰（`test_gen`）及保存失败仅同引擎回滚、控制台链接仅限 `https://`，以及 `custom-command` 的 **`extra_env` 静态 AES-256-GCM 加密**。
+- **Cloudflare 自定义更新域名（`koe-update.silverkurali.top`）**：在 `infra/update-worker/wrangler.jsonc` 与 `updater.rs` 中启用 `koe-update.silverkurali.top` 更新中继入口，保留故障回退机制。
+
+### Changed
+
+- **许可证更新为模块化 `LicenseRef-Koe-Strict-NC-2.0`**：同步 `LICENSE`、`licenses/`、`packaging/rpm/koe.spec` 与 `org.silverkurali.Koe.metainfo.xml`（含 `Schedule 5`）。
+- **发布元数据与说明文档统一到 v0.5.0 多引擎口径**：同步更新 `rust/Cargo.toml`、`rust/Cargo.lock`、`packaging/rpm/koe.spec`、`org.silverkurali.Koe.metainfo.xml` 及中英文 README 的 AI Agent 安装提示词。
+
+### Fixed & Hardened
+
+- **URL/查询参数脱敏与回环安全校验加固**：在 `openai_audio`、`mimo`、`deepgram`、`openai_realtime`、`xfyun` 中统一使用 `strip_url_query(...)` 脱敏探活返回、日志与畸形 URL 报错；在 HTTP `send()` 与 `chunk()` 错误路径调用 `e.without_url()`；在 4 MiB 响应体超限错误中对非 2xx 响应附带 HTTP 状态码；在 `wav::is_loopback_url` 中拒绝携带 `username`/`password` userinfo 的 URL，与 `doctor::is_loopback_endpoint` 保持严格一致。
+- **大段音频峰值内存与时间戳边界加固**：`openai_audio` 与 `custom_command` 在生成 WAV 后立即 `drop(pcm_all)` 释放原始 PCM 缓冲；`wav::strip_diarization_and_timestamps` 严格要求 `HH:MM:SS` 的秒字段为 2 位数字（保留 `[1:23:4]`）。
+
 ## [0.4.0] - 2027-01-01
 
 ### Added
