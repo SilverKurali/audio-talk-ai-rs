@@ -200,21 +200,10 @@ fn save_to_disk(path: &Path, items: &[HistoryEntry]) {
     let Ok(encoded) = serde_json::to_vec_pretty(items) else {
         return;
     };
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    if !parent.as_os_str().is_empty()
-        && let Err(err) = fs::create_dir_all(parent)
-    {
-        warn!(path = %parent.display(), error = %err, "failed to create history directory");
-        return;
-    }
-    let tmp = parent.join(format!(".history.json.tmp.{}", std::process::id()));
-    if let Err(err) = fs::write(&tmp, &encoded) {
-        warn!(path = %tmp.display(), error = %err, "failed to write temp history file");
-        return;
-    }
-    if let Err(err) = fs::rename(&tmp, path) {
+    // Project dictations can contain private terminology. Create a fresh,
+    // owner-only file for each write, as for project-memory.json.
+    if let Err(err) = crate::state::write_file_atomic(path, &encoded) {
         warn!(path = %path.display(), error = %err, "failed to persist history.json");
-        let _ = fs::remove_file(&tmp);
     }
 }
 
@@ -224,6 +213,35 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn private_history_refresh_does_not_reuse_an_old_temporary_file() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = tempdir().unwrap();
+        let existing = dir.path().join("unrelated");
+        fs::write(&existing, "untouched").unwrap();
+        let old_tmp = dir
+            .path()
+            .join(format!(".history.json.tmp.{}", std::process::id()));
+        symlink(&existing, &old_tmp).unwrap();
+        let path = dir.path().join("history.json");
+        let history = HistoryStore::new(dir.path());
+        let incoming = history.add_scoped("项目记录".into(), "mock".into(), 1.0, None, true);
+        assert_eq!(fs::read_to_string(existing).unwrap(), "untouched");
+        assert!(old_tmp.is_symlink());
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let id = incoming.id;
+        assert_eq!(HistoryStore::new(dir.path()).export_all(), [incoming]);
+        history.delete_by_ids(&[id]);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(HistoryStore::new(dir.path()).export_all().is_empty());
+    }
 
     #[test]
     fn project_and_personal_corrections_stay_out_of_future_prompts_even_after_restart() {
