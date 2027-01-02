@@ -657,6 +657,9 @@ export default class KoeExtension extends Extension {
             },
         });
 
+        // The Shell destroys its UI group before draining pending events on
+        // logout. Stop timers while their actors are still safe to release.
+        this._groupDestroyId = Main.layoutManager.uiGroup.connect('destroy', () => this.disable());
         this._watchId = Gio.bus_watch_name(
             Gio.BusType.SESSION,
             BUS_NAME,
@@ -668,7 +671,13 @@ export default class KoeExtension extends Extension {
 
     // Strictly synchronous disable() as required by GNOME Shell 51.
     disable() {
+        if (!this._enabled)
+            return;
         this._enabled = false;
+        if (this._groupDestroyId) {
+            Main.layoutManager.uiGroup.disconnect(this._groupDestroyId);
+            this._groupDestroyId = 0;
+        }
         this._stopWatchingMotion?.();
         this._stopWatchingMotion = null;
 

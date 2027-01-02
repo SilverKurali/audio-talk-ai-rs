@@ -1,4 +1,4 @@
-.PHONY: build release run doctor test clippy fmt-check check rpm clean
+.PHONY: build release run doctor test clippy fmt-check check check-shell rpm clean
 
 MANIFEST := rust/Cargo.toml
 
@@ -58,6 +58,12 @@ check: test clippy
 	! rg -q 'new\s+Gio\.BytesIcon\(' packaging/gnome-extension/koe@silverkurali.org/
 	jq . packaging/gnome-extension/koe@silverkurali.org/metadata.json >/dev/null
 	bash -n packaging/rpm/build-rpm.sh
+	bash -n tests/gnome-shell.sh
+	node --check tests/shellProbe.js
+
+# Optional integration test on a Fedora workstation with Bubblewrap.
+check-shell:
+	bash tests/gnome-shell.sh
 
 # Build Fedora RPM package (run on Fedora 44-45 or inside a Fedora container)
 rpm:
