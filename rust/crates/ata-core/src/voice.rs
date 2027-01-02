@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -62,49 +62,43 @@ impl Default for VoiceTimeouts {
 
 #[derive(Default)]
 struct SessionLedger {
-    finishing: HashSet<u64>,
-    canceled: HashSet<u64>,
+    finishing: HashMap<u64, CancellationToken>,
     claimed: HashSet<u64>,
 }
 
 impl SessionLedger {
-    fn track_finish(&mut self, session_id: u64) -> usize {
-        self.finishing.insert(session_id);
-        self.finishing.len()
+    fn track_finish(&mut self, session_id: u64, cancel: &CancellationToken) {
+        self.finishing.insert(session_id, cancel.clone());
     }
 
-    fn cancel_all_finishing(&mut self) -> bool {
-        if self.finishing.is_empty() {
-            return false;
+    fn cancel_all_finishing(&self) -> bool {
+        for cancel in self.finishing.values() {
+            cancel.cancel();
         }
-        for &id in &self.finishing {
-            self.canceled.insert(id);
-        }
-        true
+        !self.finishing.is_empty()
     }
 
     fn is_canceled(&self, session_id: u64) -> bool {
-        self.canceled.contains(&session_id)
+        self.finishing
+            .get(&session_id)
+            .is_some_and(CancellationToken::is_cancelled)
     }
 
     fn claim_output(&mut self, session_id: u64) -> bool {
-        if self.canceled.contains(&session_id) {
-            return false;
-        }
-        self.claimed.insert(session_id)
+        !self.is_canceled(session_id) && self.claimed.insert(session_id)
     }
 
-    fn finish_done(&mut self, session_id: u64) -> (bool, usize) {
-        self.finishing.remove(&session_id);
-        let was_canceled = self.canceled.remove(&session_id);
+    fn finish_done(&mut self, session_id: u64) -> bool {
         self.claimed.remove(&session_id);
-        (was_canceled, self.finishing.len())
+        self.finishing
+            .remove(&session_id)
+            .is_some_and(|t| t.is_cancelled())
     }
 
     fn active_pending_count(&self) -> usize {
         self.finishing
-            .iter()
-            .filter(|id| !self.canceled.contains(id))
+            .values()
+            .filter(|token| !token.is_cancelled())
             .count()
     }
 }
@@ -130,7 +124,7 @@ struct ActiveSession {
     stop_at: Option<Instant>,
     stop_timer: Option<JoinHandle<()>>,
     asr_client: Option<Arc<dyn AsrClient>>,
-    connect_cancel: CancellationToken,
+    session_cancel: CancellationToken,
     audio_stop: CancellationToken,
     asr_tx: Option<oneshot::Sender<Arc<dyn AsrClient>>>,
     audio_pump: JoinHandle<std::io::Result<AudioPumpOutput>>,
@@ -148,7 +142,7 @@ struct DetachedSession {
     stopped_us: Option<u64>,
     user_stopped: bool,
     asr_client: Option<Arc<dyn AsrClient>>,
-    connect_cancel: CancellationToken,
+    session_cancel: CancellationToken,
     audio_stop: CancellationToken,
     audio_pump: JoinHandle<std::io::Result<AudioPumpOutput>>,
 }
@@ -206,7 +200,6 @@ pub struct VoiceCoordinator {
     cancel_registered: bool,
     retry_registered: bool,
     ledger: Arc<Mutex<SessionLedger>>,
-    cancel_notify: Arc<tokio::sync::Notify>,
     partial_guard: Arc<Mutex<u64>>,
 }
 
@@ -261,7 +254,6 @@ impl VoiceCoordinator {
             cancel_registered: false,
             retry_registered: false,
             ledger: Arc::new(Mutex::new(SessionLedger::default())),
-            cancel_notify: Arc::new(tokio::sync::Notify::new()),
             partial_guard: Arc::new(Mutex::new(0)),
         }
     }
@@ -280,9 +272,23 @@ impl VoiceCoordinator {
 
         loop {
             tokio::select! {
+                biased;
                 _ = shutdown.cancelled() => {
                     self.shutdown_cleanup().await;
                     break;
+                }
+                // The question may be replaced or hidden at any point. Stop
+                // just this capture; unrelated pending dictations may finish.
+                _ = async {
+                    if let Some(active) = &self.active {
+                        active.session_cancel.cancelled().await;
+                    }
+                }, if self.active.is_some() => {
+                    if let Some(session) = self.detach_active() {
+                        self.clear_partial_if_session(session.session_id);
+                        self.discard_recording(session);
+                        self.publish_status().await;
+                    }
                 }
                 changed = config_rx.changed() => {
                     if changed.is_ok() {
@@ -486,7 +492,9 @@ impl VoiceCoordinator {
                 self.publish_status().await;
 
                 // Spawn result listener for logs and live partial transcript preview.
-                let commands = self.active.as_ref().unwrap().commands.clone();
+                let active = self.active.as_ref().unwrap();
+                let commands = active.commands.clone();
+                let form_answer = active.route.target.in_form();
                 let mut res_rx = client.results();
                 let state = self.state.clone();
                 let partial_guard = self.partial_guard.clone();
@@ -495,16 +503,25 @@ impl VoiceCoordinator {
                         match res_rx.recv().await {
                             Ok(res) => {
                                 if let Some(err) = res.error {
-                                    state.push_log(format!("❌ ASR 错误: {err}"));
+                                    if form_answer {
+                                        state.push_log("❌ 填表语音识别出错".to_string());
+                                    } else {
+                                        state.push_log(format!("❌ ASR 错误: {err}"));
+                                    }
                                 } else if !res.text.is_empty() {
-                                    if res.is_final {
-                                        if Draft::parse_with(&res.text, str::to_owned, &commands)
-                                            .hold
-                                        {
-                                            state.push_log("🎤 收到纸条口令".to_string());
+                                    // Streaming finals may be fragments of a private
+                                    // note. Keep copyable diagnostics free of content.
+                                    if res.is_final && !form_answer {
+                                        let parsed =
+                                            Draft::parse_with(&res.text, str::to_owned, &commands);
+                                        let event = if parsed.hold {
+                                            "🎤 收到纸条口令"
+                                        } else if parsed.task.is_some() {
+                                            "🎤 收到本机任务口令"
                                         } else {
-                                            state.push_log(format!("🎤 最终: {}", res.text));
-                                        }
+                                            "🎤 已收到识别结果"
+                                        };
+                                        state.push_log(event.to_string());
                                     }
                                     let guard = partial_guard.lock().unwrap();
                                     if *guard == session_id {
@@ -590,8 +607,7 @@ impl VoiceCoordinator {
                 timeout_error,
                 clear_error,
             } => {
-                let (was_canceled, _remaining) =
-                    self.ledger.lock().unwrap().finish_done(session_id);
+                let was_canceled = self.ledger.lock().unwrap().finish_done(session_id);
                 self.clear_partial_if_session(session_id);
                 if !was_canceled
                     && let Some(err_detail) = timeout_error
@@ -630,7 +646,7 @@ impl VoiceCoordinator {
             return;
         };
         let is_streaming = self.is_provider_streaming(&provider_cfg);
-        let target = self.state.desk.recording_target();
+        let (target, session_cancel) = self.state.desk.recording_target();
 
         let device = if self.cfg.voice.device.is_empty() {
             None
@@ -663,14 +679,14 @@ impl VoiceCoordinator {
         let session_gen = self.next_session_gen;
         self.begin_partial_session(session_id);
 
-        let connect_cancel = CancellationToken::new();
-        let audio_stop = CancellationToken::new();
+        let audio_stop = session_cancel.child_token();
         let (asr_tx, asr_rx) = oneshot::channel();
         let record_failover = self.cfg.resolve_backup_asr_provider().is_some();
         let audio_pump = tokio::spawn(run_audio_pump(
             recorder,
             asr_rx,
             audio_stop.clone(),
+            session_cancel.clone(),
             record_failover,
         ));
 
@@ -732,7 +748,7 @@ impl VoiceCoordinator {
             stop_at: None,
             stop_timer: None,
             asr_client: None,
-            connect_cancel: connect_cancel.clone(),
+            session_cancel: session_cancel.clone(),
             audio_stop,
             asr_tx: Some(asr_tx),
             audio_pump,
@@ -746,7 +762,7 @@ impl VoiceCoordinator {
                 tx: mpsc::UnboundedSender<InternalEvent>,
                 session_id: u64,
                 session_gen: u64,
-                connect_cancel: CancellationToken,
+                session_cancel: CancellationToken,
                 sent: bool,
             }
 
@@ -757,7 +773,7 @@ impl VoiceCoordinator {
                             session_id: self.session_id,
                             session_gen: self.session_gen,
                             detail: "ASR 连接任务异常中止，请查看 /tmp/koe.log".to_string(),
-                            was_canceled: self.connect_cancel.is_cancelled(),
+                            was_canceled: self.session_cancel.is_cancelled(),
                         });
                     }
                 }
@@ -767,7 +783,7 @@ impl VoiceCoordinator {
                 tx: tx.clone(),
                 session_id,
                 session_gen,
-                connect_cancel: connect_cancel.clone(),
+                session_cancel: session_cancel.clone(),
                 sent: false,
             };
 
@@ -783,14 +799,15 @@ impl VoiceCoordinator {
                         session_id,
                         session_gen,
                         detail: format!("ASR 创建失败: {}", short_error(&err.to_string())),
-                        was_canceled: connect_cancel.is_cancelled(),
+                        was_canceled: session_cancel.is_cancelled(),
                     });
                     return;
                 }
             };
 
             let connect_res = tokio::select! {
-                _ = connect_cancel.cancelled() => {
+                biased;
+                _ = session_cancel.cancelled() => {
                     guard.sent = true;
                     let _ = tx.send(InternalEvent::AsrConnectFailed {
                         session_id,
@@ -823,7 +840,7 @@ impl VoiceCoordinator {
                             "ASR 连接失败: {}",
                             asr_connect_error_detail(&err.to_string())
                         ),
-                        was_canceled: connect_cancel.is_cancelled(),
+                        was_canceled: session_cancel.is_cancelled(),
                     });
                 }
             }
@@ -886,29 +903,29 @@ impl VoiceCoordinator {
         let detached = self.detach_active();
         let had_error = self.last_error.is_some();
         let had_pending = self.ledger.lock().unwrap().cancel_all_finishing();
-        if had_pending {
-            self.cancel_notify.notify_waiters();
-        }
         self.clear_error();
         self.clear_partial_any();
         self.publish_status().await;
 
         if let Some(session) = detached {
-            session.connect_cancel.cancel();
-            session.audio_stop.cancel();
-            let close_timeout = self.timeouts.close_client;
-            tokio::spawn(async move {
-                let _ = session.audio_pump.await;
-                if let Some(client) = session.asr_client {
-                    let _ = tokio::time::timeout(close_timeout, client.close()).await;
-                }
-            });
-            self.state.push_log("🎤 已取消本次录音".to_string());
+            self.discard_recording(session);
         } else if had_pending {
             self.state.push_log("🎤 已取消等待识别结果".to_string());
         } else if had_error {
             self.state.push_log("⚠️ 已关闭错误状态".to_string());
         }
+    }
+
+    fn discard_recording(&self, session: DetachedSession) {
+        session.session_cancel.cancel();
+        let close_timeout = self.timeouts.close_client;
+        tokio::spawn(async move {
+            let _ = session.audio_pump.await;
+            if let Some(client) = session.asr_client {
+                let _ = tokio::time::timeout(close_timeout, client.close()).await;
+            }
+        });
+        self.state.push_log("🎤 已取消本次录音".to_string());
     }
 
     async fn retry_last_error(&mut self, internal_tx: &mpsc::UnboundedSender<InternalEvent>) {
@@ -947,7 +964,7 @@ impl VoiceCoordinator {
             stopped_us: active.stopped_us,
             user_stopped: active.user_stopped,
             asr_client: active.asr_client,
-            connect_cancel: active.connect_cancel,
+            session_cancel: active.session_cancel,
             audio_stop: active.audio_stop,
             audio_pump: active.audio_pump,
         })
@@ -960,7 +977,10 @@ impl VoiceCoordinator {
         backup_cfg: AsrProviderConfig,
         internal_tx: mpsc::UnboundedSender<InternalEvent>,
     ) {
-        self.ledger.lock().unwrap().track_finish(session.session_id);
+        self.ledger
+            .lock()
+            .unwrap()
+            .track_finish(session.session_id, &session.session_cancel);
         self.publish_status().await;
 
         let ctx = FailoverContext {
@@ -970,7 +990,7 @@ impl VoiceCoordinator {
             registry: self.asr_registry.clone(),
             output: self.output_dispatcher.clone(),
             ledger: self.ledger.clone(),
-            cancel_notify: self.cancel_notify.clone(),
+            cancel: session.session_cancel,
             timeouts: self.timeouts,
             tidy_text: self.cfg.voice.tidy_text,
             hotwords: self.cfg.voice.hotwords.clone(),
@@ -1023,14 +1043,16 @@ impl VoiceCoordinator {
         session: DetachedSession,
         internal_tx: mpsc::UnboundedSender<InternalEvent>,
     ) {
-        self.ledger.lock().unwrap().track_finish(session.session_id);
+        self.ledger
+            .lock()
+            .unwrap()
+            .track_finish(session.session_id, &session.session_cancel);
         self.publish_status().await;
 
         let state = self.state.clone();
         let registry = self.asr_registry.clone();
         let output = self.output_dispatcher.clone();
         let ledger = self.ledger.clone();
-        let cancel_notify = self.cancel_notify.clone();
         let timeouts = self.timeouts;
         let tidy_text = self.cfg.voice.tidy_text;
         let hotwords = self.cfg.voice.hotwords.clone();
@@ -1040,7 +1062,7 @@ impl VoiceCoordinator {
         tokio::spawn(async move {
             state.push_log("🎤 停止录音".to_string());
             if session.asr_client.is_none() {
-                session.connect_cancel.cancel();
+                session.session_cancel.cancel();
             }
             session.audio_stop.cancel();
 
@@ -1085,6 +1107,10 @@ impl VoiceCoordinator {
                 );
                 if !ledger.lock().unwrap().is_canceled(session.session_id) {
                     tokio::select! {
+                        biased;
+                        _ = session.session_cancel.cancelled() => {
+                            debug!(session_id = session.session_id, "finish: canceled while sending final audio");
+                        }
                         send_res = tokio::time::timeout(
                             timeouts.send_final,
                             client.send_audio(&remaining, true),
@@ -1117,9 +1143,6 @@ impl VoiceCoordinator {
                                 }
                             }
                         }
-                        _ = wait_until_canceled(&ledger, &cancel_notify, session.session_id) => {
-                            debug!(session_id = session.session_id, "finish: canceled while sending final audio");
-                        }
                     }
                 }
 
@@ -1142,6 +1165,10 @@ impl VoiceCoordinator {
                     );
                     if !ledger.lock().unwrap().is_canceled(session.session_id) {
                         tokio::select! {
+                            biased;
+                            _ = session.session_cancel.cancelled() => {
+                                debug!(session_id = session.session_id, "finish: canceled while waiting ASR final");
+                            }
                             wait_res = tokio::time::timeout(wait_timeout, client.wait_final()) => {
                                 match wait_res {
                                     Ok(Ok(())) => {
@@ -1165,9 +1192,6 @@ impl VoiceCoordinator {
                                         }
                                     }
                                 }
-                            }
-                            _ = wait_until_canceled(&ledger, &cancel_notify, session.session_id) => {
-                                debug!(session_id = session.session_id, "finish: canceled while waiting ASR final");
                             }
                         }
                     }
@@ -1225,7 +1249,7 @@ impl VoiceCoordinator {
                             registry,
                             output,
                             ledger: ledger.clone(),
-                            cancel_notify,
+                            cancel: session.session_cancel.clone(),
                             timeouts,
                             tidy_text,
                             hotwords,
@@ -1251,7 +1275,6 @@ impl VoiceCoordinator {
                 }
             }
 
-            session.connect_cancel.cancel();
             let _ = internal_tx.send(InternalEvent::FinishCompleted {
                 session_id: session.session_id,
                 timeout_error,
@@ -1424,8 +1447,9 @@ impl VoiceCoordinator {
     async fn shutdown_cleanup(&mut self) {
         self.clear_error();
         self.clear_partial_any();
+        self.ledger.lock().unwrap().cancel_all_finishing();
         if let Some(session) = self.detach_active() {
-            session.connect_cancel.cancel();
+            session.session_cancel.cancel();
             session.audio_stop.cancel();
             let _ = session.audio_pump.await;
             if let Some(client) = session.asr_client {
@@ -1436,22 +1460,6 @@ impl VoiceCoordinator {
         if let Some(combo) = self.voice_combo.take() {
             let _ = self.hotkey_registrar.unregister(combo).await;
         }
-    }
-}
-
-async fn wait_until_canceled(
-    ledger: &Arc<Mutex<SessionLedger>>,
-    notify: &Arc<tokio::sync::Notify>,
-    session_id: u64,
-) {
-    loop {
-        let notified = notify.notified();
-        tokio::pin!(notified);
-        notified.as_mut().enable();
-        if ledger.lock().unwrap().is_canceled(session_id) {
-            return;
-        }
-        notified.await;
     }
 }
 
@@ -1655,7 +1663,7 @@ struct FailoverContext {
     registry: Arc<dyn AsrRegistry>,
     output: Arc<dyn OutputDispatcher>,
     ledger: Arc<Mutex<SessionLedger>>,
-    cancel_notify: Arc<tokio::sync::Notify>,
+    cancel: CancellationToken,
     timeouts: VoiceTimeouts,
     tidy_text: bool,
     hotwords: Vec<String>,
@@ -1730,15 +1738,16 @@ async fn run_backup_failover(
     };
 
     let connect_outcome = tokio::select! {
+        biased;
+        _ = ctx.cancel.cancelled() => {
+            close_backup(backup_client).await;
+            return Ok(());
+        }
         res = tokio::time::timeout(ASR_CONNECT_TIMEOUT, backup_client.connect()) => match res {
             Ok(Ok(())) => Ok(()),
             Ok(Err(err)) => Err(format!("连接失败: {}", asr_connect_error_detail(&err.to_string()))),
             Err(_) => Err("连接超时".to_string()),
         },
-        _ = wait_until_canceled(&ctx.ledger, &ctx.cancel_notify, ctx.session_id) => {
-            close_backup(backup_client).await;
-            return Ok(());
-        }
     };
     if let Err(reason) = connect_outcome {
         close_backup(backup_client).await;
@@ -1760,15 +1769,16 @@ async fn run_backup_failover(
             let chunk_timeout = ctx.timeouts.send_final.min(remaining);
             let is_last = idx == last_idx;
             let res = tokio::select! {
+                biased;
+                _ = ctx.cancel.cancelled() => {
+                    close_backup(backup_client).await;
+                    return Ok(());
+                }
                 res = tokio::time::timeout(chunk_timeout, backup_client.send_audio(chunk, is_last)) => match res {
                     Ok(Ok(())) => Ok(()),
                     Ok(Err(err)) => Err(format!("发送音频失败: {err}")),
                     Err(_) => Err(format!("发送音频超时 (>{}s)", chunk_timeout.as_secs())),
                 },
-                _ = wait_until_canceled(&ctx.ledger, &ctx.cancel_notify, ctx.session_id) => {
-                    close_backup(backup_client).await;
-                    return Ok(());
-                }
             };
             if let Err(reason) = res {
                 outcome = Err(reason);
@@ -1778,15 +1788,16 @@ async fn run_backup_failover(
         outcome
     } else {
         tokio::select! {
+            biased;
+            _ = ctx.cancel.cancelled() => {
+                close_backup(backup_client).await;
+                return Ok(());
+            }
             res = tokio::time::timeout(ctx.timeouts.send_final, backup_client.send_audio(&recorded_pcm, true)) => match res {
                 Ok(Ok(())) => Ok(()),
                 Ok(Err(err)) => Err(format!("发送音频失败: {err}")),
                 Err(_) => Err(format!("发送音频超时 (>{}s)", ctx.timeouts.send_final.as_secs())),
             },
-            _ = wait_until_canceled(&ctx.ledger, &ctx.cancel_notify, ctx.session_id) => {
-                close_backup(backup_client).await;
-                return Ok(());
-            }
         }
     };
     if let Err(reason) = send_outcome {
@@ -1795,15 +1806,16 @@ async fn run_backup_failover(
     }
 
     let wait_outcome = tokio::select! {
+        biased;
+        _ = ctx.cancel.cancelled() => {
+            close_backup(backup_client).await;
+            return Ok(());
+        }
         res = tokio::time::timeout(ctx.timeouts.wait_final_batch, backup_client.wait_final()) => match res {
             Ok(Ok(())) => Ok(()),
             Ok(Err(err)) => Err(format!("识别失败: {err}")),
             Err(_) => Err(format!("识别超时 (>{}s)", ctx.timeouts.wait_final_batch.as_secs())),
         },
-        _ = wait_until_canceled(&ctx.ledger, &ctx.cancel_notify, ctx.session_id) => {
-            close_backup(backup_client).await;
-            return Ok(());
-        }
     };
     if let Err(reason) = wait_outcome {
         close_backup(backup_client).await;
@@ -1859,6 +1871,7 @@ async fn run_audio_pump(
     mut recorder: Box<dyn AudioRecorder>,
     mut asr_rx: oneshot::Receiver<Arc<dyn AsrClient>>,
     stop: CancellationToken,
+    cancel: CancellationToken,
     record_failover: bool,
 ) -> std::io::Result<AudioPumpOutput> {
     let mut client: Option<Arc<dyn AsrClient>> = None;
@@ -1874,8 +1887,14 @@ async fn run_audio_pump(
             }
             Ok(c) = &mut asr_rx, if client.is_none() => {
                 if !pre_connect_buf.is_empty() {
-                    if let Err(err) = c.send_audio(&pre_connect_buf, false).await {
-                        warn!("flush pre-connect audio failed: {err}");
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => break,
+                        sent = c.send_audio(&pre_connect_buf, false) => {
+                            if let Err(err) = sent {
+                                warn!("flush pre-connect audio failed: {err}");
+                            }
+                        }
                     }
                     pre_connect_buf.clear();
                 }
@@ -1892,8 +1911,14 @@ async fn run_audio_pump(
                             append_bounded_pcm16(&mut recorded_pcm, &chunk_buf[..n]);
                         }
                         if let Some(c) = &client {
-                            if let Err(err) = c.send_audio(&chunk_buf[..n], false).await {
-                                debug!("stream audio send error: {err}");
+                            tokio::select! {
+                                biased;
+                                _ = cancel.cancelled() => break,
+                                sent = c.send_audio(&chunk_buf[..n], false) => {
+                                    if let Err(err) = sent {
+                                        debug!("stream audio send error: {err}");
+                                    }
+                                }
                             }
                         } else if pre_connect_buf.len() + n <= MAX_PRE_CONNECT_AUDIO_BYTES {
                             pre_connect_buf.extend_from_slice(&chunk_buf[..n]);
@@ -2556,7 +2581,9 @@ mod tests {
                 ..Default::default()
             });
             if id == 5 {
-                ledger.lock().unwrap().canceled.insert(id);
+                let canceled = CancellationToken::new();
+                canceled.cancel();
+                ledger.lock().unwrap().track_finish(id, &canceled);
             }
             let raw = format!("切换到微蓝，Wayland{suffix}");
             let (draft, evidence) = prepare_transcription(&state, &raw, true, true, &[], &[]);
@@ -2918,6 +2945,193 @@ mod tests {
         assert_eq!(output.preview_calls.load(Ordering::SeqCst), 0);
         shutdown.cancel();
         handle.await.unwrap();
+    }
+
+    fn press_record() -> HotkeyEvent {
+        HotkeyEvent {
+            combo: parse_hotkey("F9").unwrap(),
+            kind: HotkeyEventKind::KeyDown,
+            at: Instant::now(),
+        }
+    }
+
+    #[tokio::test]
+    async fn form_lifetime_stops_the_mic_and_abandons_pending_answers_only() {
+        let limit = Duration::from_secs(1);
+        for stage in [
+            VoiceState::Recording,
+            VoiceState::Connecting,
+            VoiceState::Stopping,
+        ] {
+            let dir = tempdir().unwrap();
+            let state = AppState::new(failover_config(), dir.path().join("stats.json"));
+            let mut tasks = state.desk.subscribe();
+            let mut history = state.transcription_rx();
+            let ticket = state.desk.capture();
+            let slow = Duration::from_secs(10);
+            let client = MockAsrClient::new(
+                if stage == VoiceState::Connecting {
+                    slow
+                } else {
+                    Duration::ZERO
+                },
+                slow,
+                "FORM-SENTINEL",
+            );
+            let registry = Arc::new(MockAsrRegistry::with_clients(vec![
+                client.clone(),
+                MockAsrClient::new(Duration::ZERO, Duration::ZERO, "普通听写"),
+            ]));
+            let (tx, rx) = mpsc::channel(8);
+            let shutdown = CancellationToken::new();
+            let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let coordinator = VoiceCoordinator::new(
+                state.clone(),
+                registry.clone(),
+                Arc::new(TrackingRecorderFactory {
+                    stopped: stopped.clone(),
+                }),
+                Arc::new(MockHotkeyRegistrar::default()),
+                Arc::new(MockOutputDispatcher::default()),
+            );
+            let run = tokio::spawn(coordinator.run(rx, shutdown.clone()));
+            tx.send(press_record()).await.unwrap();
+            if stage == VoiceState::Stopping {
+                wait_for_state(&state, VoiceState::Recording, limit).await;
+                tx.send(press_record()).await.unwrap();
+            }
+            wait_for_state(&state, stage, limit).await;
+            state.desk.pause(ticket);
+            // Rapidly returning must not revive the old answer.
+            let next = state.desk.capture();
+            wait_for_state(&state, VoiceState::Idle, limit).await;
+            tokio::time::timeout(limit, async {
+                while !stopped.load(Ordering::SeqCst) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("recorder was not stopped on focus loss");
+            state.desk.pause(next);
+            assert!(client.last_text().is_empty());
+            assert!(tasks.try_recv().is_err());
+            assert!(history.try_recv().is_err());
+            assert_eq!(
+                registry.clients.lock().unwrap().len(),
+                1,
+                "an abandoned answer reached the backup"
+            );
+            tx.send(press_record()).await.unwrap();
+            wait_for_state(&state, VoiceState::Recording, limit).await;
+            tx.send(press_record()).await.unwrap();
+            assert_eq!(
+                tokio::time::timeout(limit, history.recv())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .text,
+                "普通听写"
+            );
+            shutdown.cancel();
+            run.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn form_lifetime_cancels_backup_before_any_audio_is_replayed() {
+        let dir = tempdir().unwrap();
+        let state = AppState::new(failover_config(), dir.path().join("stats.json"));
+        let ticket = state.desk.capture();
+        let primary = FailoverMockClient::new(
+            Duration::ZERO,
+            None,
+            Some(AsrError::Network("offline".into())),
+            "",
+        );
+        let backup = FailoverMockClient::new(Duration::from_secs(20), None, None, "late");
+        let registry = Arc::new(MockAsrRegistry::with_clients(vec![primary, backup.clone()]));
+        let (tx, rx) = mpsc::channel(8);
+        let shutdown = CancellationToken::new();
+        let coordinator = VoiceCoordinator::new(
+            state.clone(),
+            registry.clone(),
+            Arc::new(MockRecorderFactory::new(0)),
+            Arc::new(MockHotkeyRegistrar::default()),
+            Arc::new(MockOutputDispatcher::default()),
+        );
+        let run = tokio::spawn(coordinator.run(rx, shutdown.clone()));
+        let limit = Duration::from_secs(1);
+        tx.send(press_record()).await.unwrap();
+        wait_for_state(&state, VoiceState::Recording, limit).await;
+        tx.send(press_record()).await.unwrap();
+        tokio::time::timeout(limit, async {
+            while !registry.clients.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the backup was never started");
+        state.desk.pause(ticket);
+        wait_for_state(&state, VoiceState::Idle, limit).await;
+        assert!(backup.closed.load(Ordering::SeqCst));
+        assert!(backup.received_pcm.lock().unwrap().is_empty());
+        shutdown.cancel();
+        run.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn form_lifetime_keeps_late_replies_and_backpack_notes_out_of_logs() {
+        let dir = tempdir().unwrap();
+        let state = AppState::new(base_config("toggle", 0), dir.path().join("stats.json"));
+        let limit = Duration::from_secs(1);
+        let mut tasks = state.desk.subscribe();
+        let ticket = state.desk.capture();
+        let mut log = state.log_rx();
+        let first = MockAsrClient::new(Duration::ZERO, Duration::ZERO, "FORM-SENTINEL");
+        let mut history = state.transcription_rx();
+        let (tx, rx) = mpsc::channel(8);
+        let shutdown = CancellationToken::new();
+        let coordinator = VoiceCoordinator::new(
+            state.clone(),
+            Arc::new(MockAsrRegistry::with_clients(vec![
+                first.clone(),
+                MockAsrClient::new(
+                    Duration::ZERO,
+                    Duration::ZERO,
+                    "PACK-SENTINEL，猫猫，打个包。",
+                ),
+            ])),
+            Arc::new(MockRecorderFactory::new(0)),
+            Arc::new(MockHotkeyRegistrar::default()),
+            Arc::new(MockOutputDispatcher::default()),
+        );
+        let run = tokio::spawn(coordinator.run(rx, shutdown.clone()));
+        for expected in ["FORM-SENTINEL", "PACK-SENTINEL"] {
+            tx.send(press_record()).await.unwrap();
+            wait_for_state(&state, VoiceState::Recording, limit).await;
+            tx.send(press_record()).await.unwrap();
+            let request = tokio::time::timeout(limit, tasks.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(request.text, expected);
+            wait_for_state(&state, VoiceState::Idle, limit).await;
+            state.desk.pause(ticket);
+            let _ = first.results_tx.send(AsrResult {
+                text: "STALE-SENTINEL".into(),
+                is_final: true,
+                error: None,
+            });
+            tokio::task::yield_now().await;
+        }
+        shutdown.cancel();
+        run.await.unwrap();
+        assert!(history.try_recv().is_err());
+        let logs = state.recent_logs().join("\n");
+        assert!(!logs.contains("SENTINEL"), "{logs}");
+        while let Ok(event) = log.try_recv() {
+            assert!(!event.contains("SENTINEL"), "{event}");
+        }
     }
 
     #[tokio::test]
@@ -3537,7 +3751,7 @@ mod tests {
 
         let pump_out = tokio::time::timeout(
             Duration::from_millis(200),
-            run_audio_pump(Box::new(rec), asr_rx, stop, true),
+            run_audio_pump(Box::new(rec), asr_rx, stop, CancellationToken::new(), true),
         )
         .await
         .expect("run_audio_pump should break on Ok(0) EOF instead of spinning")
@@ -3557,7 +3771,13 @@ mod tests {
         let stop2 = CancellationToken::new();
         let pump_out_no_backup = tokio::time::timeout(
             Duration::from_millis(200),
-            run_audio_pump(Box::new(rec_no_backup), rx2, stop2, false),
+            run_audio_pump(
+                Box::new(rec_no_backup),
+                rx2,
+                stop2,
+                CancellationToken::new(),
+                false,
+            ),
         )
         .await
         .unwrap()
@@ -3760,7 +3980,8 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
 
         // Burst more than channel capacity (4) synchronously to trigger RecvError::Lagged,
-        // followed by a final result that must still be logged.
+        // A late final must still reach live text and mark the log without
+        // duplicating the transcript in copyable diagnostics.
         for i in 0..12 {
             let _ = results_tx.send(AsrResult {
                 text: format!("partial-{i}"),
@@ -3779,7 +4000,8 @@ mod tests {
             if state
                 .recent_logs()
                 .iter()
-                .any(|l| l.contains("滞后后的最终结果"))
+                .any(|l| l.contains("已收到识别结果"))
+                && state.current_partial_text() == "滞后后的最终结果"
             {
                 saw_final = true;
                 break;
@@ -3788,7 +4010,13 @@ mod tests {
         }
         assert!(
             saw_final,
-            "result log listener must continue after RecvError::Lagged and log final text"
+            "result log listener must continue after RecvError::Lagged"
+        );
+        assert!(
+            !state
+                .recent_logs()
+                .iter()
+                .any(|l| l.contains("滞后后的最终结果"))
         );
         let _ = results_tx.send(AsrResult {
             text: "纸条测试正文，装进口袋。".into(),

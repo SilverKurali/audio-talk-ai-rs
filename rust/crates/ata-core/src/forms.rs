@@ -2,6 +2,7 @@
 //! thread. They never pass through the clipboard preview or the history sink.
 use std::sync::Mutex;
 use tokio::sync::broadcast;
+use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Task {
@@ -33,6 +34,7 @@ pub struct Request {
 struct Routing {
     current: Target,
     recording: Target,
+    question: CancellationToken,
 }
 
 pub struct Desk {
@@ -54,10 +56,17 @@ impl Desk {
         self.routing.lock().unwrap().current
     }
 
-    pub(crate) fn recording_target(&self) -> Target {
+    /// Bind a recording to the open question atomically. A regular dictation
+    /// must never be canceled by a later change to a report window.
+    pub(crate) fn recording_target(&self) -> (Target, CancellationToken) {
         let mut routing = self.routing.lock().unwrap();
         routing.recording = routing.current;
-        routing.recording
+        let session = if routing.current.capture {
+            routing.question.child_token()
+        } else {
+            CancellationToken::new()
+        };
+        (routing.recording, session)
     }
 
     // Late partials stay private even after a pause or a switch to another
@@ -78,17 +87,21 @@ impl Desk {
 
     /// Issue a new ticket even when moving back to the same question.
     pub fn capture(&self) -> Target {
-        let current = &mut self.routing.lock().unwrap().current;
+        let mut routing = self.routing.lock().unwrap();
+        routing.question.cancel();
+        routing.question = CancellationToken::new();
+        let current = &mut routing.current;
         current.revision = current.revision.wrapping_add(1);
         current.capture = true;
         *current
     }
 
     pub fn pause(&self, token: Target) {
-        let current = &mut self.routing.lock().unwrap().current;
-        if *current == token && token.capture {
-            current.capture = false;
-            current.revision = current.revision.wrapping_add(1);
+        let mut routing = self.routing.lock().unwrap();
+        if routing.current == token && token.capture {
+            routing.question.cancel();
+            routing.current.capture = false;
+            routing.current.revision = token.revision.wrapping_add(1);
         }
     }
 
@@ -356,15 +369,25 @@ mod tests {
         assert!(!desk.current(second));
         assert!(!desk.target().in_form());
         let active = desk.capture();
-        assert_eq!(desk.recording_target(), active);
+        let (target, recording) = desk.recording_target();
+        assert_eq!(target, active);
+        assert!(!recording.is_cancelled());
         assert!(desk.receives_preview(active));
         desk.pause(active);
+        assert!(recording.is_cancelled());
         assert!(!desk.receives_preview(active));
         assert!(desk.private_preview());
         let other = desk.capture();
         assert!(!desk.receives_preview(other));
         desk.pause(other);
-        assert!(!desk.recording_target().in_form());
+        let (target, ordinary) = desk.recording_target();
+        assert!(!target.in_form());
         assert!(!desk.private_preview());
+        let question = desk.capture();
+        let (_, old_answer) = desk.recording_target();
+        assert!(!ordinary.is_cancelled());
+        assert!(desk.capture() != question);
+        assert!(old_answer.is_cancelled());
+        assert!(!ordinary.is_cancelled());
     }
 }
