@@ -185,7 +185,9 @@ fn phrase_edit<'a>(before: &str, after: &'a str, rules: &CommandSet) -> Option<E
     {
         return None;
     }
-    let tail = &after[after.len() - rest.len() + new.len()..];
+    // rest is a suffix of the bounded prefix, not of the full transcript.
+    // Count only bytes we actually consumed, even on a long streaming hypothesis.
+    let tail = &after[next.len() - rest.len() + new.len()..];
     if !tail.is_empty() && !tail.trim_start().starts_with(stop) {
         return None;
     }
@@ -278,6 +280,18 @@ pub fn correct_times_with<'a>(raw: &'a str, rules: &CommandSet) -> (Cow<'a, str>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_lookahead_does_not_swallow_later_speech_or_split_utf8() {
+        for tail in ["后面有很多话。".repeat(200), "😀".repeat(1024), "z".repeat(4096)] {
+            let raw = format!("去上海，倒带，上海改成杭州。{tail}");
+            let (text, word) = correct_times(&raw);
+            assert_eq!(word, Some("杭州"));
+            assert_eq!(text, format!("去杭州。{tail}"));
+        }
+        let too_long = format!("早会，倒带，改成{}", "太长".repeat(900));
+        assert_eq!(correct_times(&too_long).0, too_long);
+    }
 
     #[test]
     fn rewind_words_phrases_and_whole_sentences() {
