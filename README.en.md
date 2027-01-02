@@ -31,9 +31,9 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** **voice-to-text input 
 
 ## Customize voice commands
 
-Open **识别与词库 → 自定义语音口令**. Change “猫猫” to “小鲸鱼” to use “小鲸鱼，叼过来”, “小鲸鱼，带上这段” and “小鲸鱼，先帮我拿着”.
+Open **识别与词库 → 自定义语音口令**. Change “猫猫” to “小鲸鱼” to use “小鲸鱼，叼过来”, “小鲸鱼，带上这段”, “小鲸鱼，先帮我拿着” and “小鲸鱼，打个包”.
 
-You can also press **Ctrl+F**, search for “猫猫” and press Enter. All seven actions accept complete custom phrases, including plain insertions, rewind and literal input. For example, edit “带上选区” as follows.
+You can also press **Ctrl+F**, search for “猫猫” and press Enter. All nine actions accept custom phrases, including opening the backpack and starting a report. For example, edit “带上选区” as follows.
 
 - Enter `@，帮我带上 | @，帮我戴上`. A leading `@` stands for the current nickname. Saying “小鲸鱼，帮我带上” still works if ASR outputs “戴上”. Both phrases follow later name changes.
 - Enter `帮我带上这段` to summon the companion without a nickname. A fixed phrase stays unchanged when you rename the companion. Clear the field to restore the default.
@@ -45,8 +45,34 @@ Type a sentence into “试一句” to preview the result. Each action supports
 If the transcript shows “切换到微蓝”, keep recording and say “Wayland” again. When the engine recognizes the second attempt, Koe combines the two into “切换到 Wayland”. During streaming, the capsule briefly shows “已纠正 · Wayland”.
 
 - **Repeat less.** After two separate regular dictations with the same verb and correction are successfully pasted or copied, Koe can correct “切换到微蓝。” automatically. “使用微蓝。” stays unchanged. Clipboard previews, temporary notes and cancelled recordings do not count.
-- **Keep the wording.** Say “原样输入” before the phrase to skip the correction. This first version recognizes fixed Chinese phonetic variants of 19 technical terms including Wayland, Python and Docker. Hearing the same mistake twice does not teach a correction.
-- **Local memory.** Open **识别与词库** to turn “长期记住纠错” on or off. It is on by default. Only built-in verbs, known word pairs and counts survive a restart. A rewind or manual rule that removes a correction disqualifies it. Turn off long-term memory to delete stored counts and learn for the current run only. You can clear them with “清空纠错记忆”. Changing manual replacements also clears learned pairs.
+- **Keep the wording.** Start a phrase with “原样输入” to skip correction. Hearing the same mistake twice teaches Koe nothing.
+- **Local memory.** Only successful insertions or copies count. A correction that you rewind or override with a replacement rule does not count. “长期记住纠错” is on by default. Turn it off to delete stored personal terms and candidates and keep learning only until exit. You can also clear the memory in **识别与词库**. Global replacement rules take priority. Editing those rules preserves your personal vocabulary.
+
+## Teach Koe a project term
+
+1. In your editor, say “调用星河，不对，是 StarBridge。” The result is “调用 StarBridge。”
+2. Correct the same term in a separate recording. After two successful deliveries, “调用星河” becomes “调用 StarBridge” in that project. A different project or a different verb such as “打开星河” keeps your wording.
+3. Open **识别与词库 → 项目词库** to search, edit or forget individual entries. If the recognizer mishears both attempts, choose **补一个词** and enter what it heard and the spelling you want. Manual entries work immediately and with any verb.
+
+You can still repeat any of 19 built-in terms, including Wayland, Python and Docker. For new terms, use “不对，是” to mark the correction. Koe can also recognize distinct code names in phrases like “调用星河，parseJSON”. Automatic learning is limited to short Chinese readings and Latin-script identifiers.
+
+When recording starts, the GNOME extension can extract a short project name and a code filename stem from the title of a supported editor. Koe uses these for local vocabulary selection and capitalization. It never scans project files. Unrecognized windows use the general vocabulary. If projects share a name, set a distinct **固定项目名** and save. Clear it to resume automatic detection. Turn off **按项目区分词库** to use the general vocabulary everywhere and retain saved project terms.
+
+## Dictate a bug report
+
+Say “提交一个 Bug” on its own or open **语音输入 → 语音填表**. Describe what happened, the steps to reproduce it and what you expected. Use your usual recording key once per answer. By default, press F9 to start and again to stop. You can also type and press Ctrl+Enter. Koe opens the microphone only on request and never submits a ticket.
+
+- Say “上一项”, “跳过” or “取消填表” on its own to go back, skip or cancel. Say “原样输入，上一项” to enter the command literally. Click an answer in the preview to revise it.
+- Changing windows or leaving the page pauses the form and discards any answer still being recorded. Return to the page to resume. Answers stay out of the active text field and transcript history. Unsaved drafts disappear on exit.
+- Choose **复制报告** to copy the Markdown to the system clipboard or **放进背包** to save a local `问题报告.md` snapshot.
+
+## Collect files in the backpack
+
+Say “保存时报错，猫猫，打个包” to add “保存时报错” as a note. Say “猫猫，打个包” by itself or open **语音输入 → 猫猫背包** to inspect the list. Only the **剪贴板** button imports the current clipboard contents. To quote the command, say “原样输入，猫猫，打个包”.
+
+- Drop in text or regular local files, pick files, write a note or paste a screenshot, text or copied files. Each item is a snapshot. Later edits to the original leave it unchanged. The limits are 32 items, 64 MiB total and 2 MiB per text item. Koe rejects directories, symbolic links and clipboard data marked private.
+- Click an item to review the snapshot. Clearing the backpack removes only the stored copies. Choose **导出 ZIP** and a new filename. Duplicate attachment names get a number. Drag the exported archive into an app that accepts files or click to reveal it. Check for private data before sharing. The ZIP is unencrypted.
+- These features need no extra model or key. Your configured recognizer still processes the audio. Project hints, personal vocabulary and backpack files stay local. Project dictation, results corrected with personal terms and form answers are excluded from subsequent recognition context.
 
 ## Voice rewind and temporary notes
 
@@ -101,6 +127,10 @@ Copy a **plain-text path** and say “交接文档放在，猫猫，叼过来，
 The screenshots use a GNOME 51 test session with sample data. Select a companion on the home page or in the top bar. After upgrading, sign out and back in to refresh the bundled extension.
 
 ![Pick a voice companion](docs/assets/koe-companions.png)
+
+| Project vocabulary | Review a report | Backpack |
+| --- | --- | --- |
+| ![Candidate after one correction](docs/assets/koe-project-memory.png) | ![A report with three editable answers](docs/assets/koe-report.png) | ![A report, screenshot and log ready to archive](docs/assets/koe-backpack.png) |
 
 ### GTK4 + Libadwaita Desktop App (GNOME 51 Settings-Style Captures)
 
@@ -261,6 +291,8 @@ auto_submit = true                   # true: auto-submit; false: clipboard only
 gain = 0                             # software gain (0..=10)
 resay = true                         # correct a repeated technical term
 remember_resay = true                # keep verified corrections locally across restarts
+project_memory = true                # keep vocabulary separate by project
+pinned_project = ""                  # leave blank for editor-based detection
 stop_delay_ms = 0                    # stop delay in ms (0..=5000, 200–350 recommended)
 enable_ddc = true                    # Doubao 2.0 cloud semantic smoothing (filler removal)
 tidy_text = true                     # local sentence tidying & hotword canonical casing
@@ -306,6 +338,7 @@ See [config.toml.example](config.toml.example) and [docs/CUSTOM_ASR_PROTOCOL.md]
   - Autostart entry: `~/.config/autostart/koe.desktop`
   - History & stats: `~/.local/state/koe/history.json`, `~/.local/state/koe/stats.json`
   - Local correction counts in `~/.local/state/koe/resay.json` (mode `0600`)
+  - Up to 256 personal entries in `~/.local/state/koe/project-memory.json` and local snapshots in `~/.local/state/koe/backpack/`. Files use mode `0600` and the backpack directory uses `0700`. These files are unencrypted.
   - Clipboard history: `~/.local/state/koe/clipboard/`
   - Update state & cache: `~/.local/state/koe/last-update-check`, `~/.cache/koe/updates/`
   - Runtime log: `/tmp/koe.log` (use `koe --verbose` for debug logs)
