@@ -62,23 +62,6 @@ export function restoreFile(model, bridge) {
     return model.files;
 }
 
-// Keep preview and submission in sync. Never append a spoken period to a
-// standalone path or to the final entry of a block of files.
-export function fileDraft(draft, model) {
-    if (!model?.files || draft.commands.length !== 1)
-        return draft;
-    const [before, after] = draft.parts;
-    const [value] = model.values;
-    if (value === draft.commands[0] || !model.options.some(o => o.text === value) ||
-        !/^[\s。！？.!?]*$/.test(after))
-        return draft;
-    if (!before.trim())
-        return {...draft, parts: ['', '']};
-    if (value.includes('\n'))
-        return {...draft, parts: [before.trimEnd() + '\n', '']};
-    return draft;
-}
-
 // Negative IDs are private to the Shell and never sent to the SQLite store.
 // Keep original copy offers, never file bytes or move instructions.
 export class FileShelf {

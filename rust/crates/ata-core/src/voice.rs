@@ -2530,7 +2530,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn voice_clip_selection_redacts_history_and_does_not_dispatch_partial_or_cancelled_text() {
+    async fn voice_clip_selection_redacts_history_and_does_not_dispatch_partial_or_cancelled_text()
+    {
         for accepted in [true, false] {
             let dir = tempdir().unwrap();
             let state = AppState::new(Config::default(), dir.path().join("stats.json"));

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {FileShelf, fileDraft, fileMime, decodeFiles, fileOptions, restoreFile} from '../packaging/gnome-extension/koe@silverkurali.org/voiceFiles.js';
-import {captureSources, slotMenu} from '../packaging/gnome-extension/koe@silverkurali.org/voiceSources.js';
+import {FileShelf, fileMime, decodeFiles, fileOptions, restoreFile} from '../packaging/gnome-extension/koe@silverkurali.org/voiceFiles.js';
+import {captureSources, outputDraft, slotMenu} from '../packaging/gnome-extension/koe@silverkurali.org/voiceSources.js';
 import {compose} from '../packaging/gnome-extension/koe@silverkurali.org/voiceClip.js';
 
 const gnome = 'x-special/gnome-copied-files';
@@ -84,20 +84,20 @@ test('never read protected file offers or use a different owner after an asynchr
 test('a standalone file and a final list stay free of ASR punctuation in the preview and output', async () => {
     const standalone = {parts: ['', '。'], commands: draft.commands};
     const single = await captureSources(standalone, bridge(data('copy\n' + uris[0])), [], 10);
-    const projected = fileDraft(standalone, single);
+    const projected = outputDraft(standalone, single);
     assert.equal(compose(projected, single.values), paths[0]);
     assert.deepEqual(standalone.parts, ['', '。']);
     single.values[0] = standalone.commands[0];
-    assert.equal(compose(fileDraft(standalone, single), single.values), '小鲸鱼叼过来。');
-    assert.equal(fileDraft(standalone, null), standalone);
+    assert.equal(compose(outputDraft(standalone, single), single.values), '小鲸鱼叼过来。');
+    assert.equal(outputDraft(standalone, null), standalone);
     const list = await captureSources(draft, bridge(), [], 10);
     list.values[0] = list.options[2].text;
-    assert.equal(compose(fileDraft(draft, list), list.values), '资料是\n- ' + paths.join('\n- '));
+    assert.equal(compose(outputDraft(draft, list), list.values), '资料是\n- ' + paths.join('\n- '));
     list.values[0] = '历史里的文字';
-    assert.equal(fileDraft(draft, list), draft);
+    assert.equal(outputDraft(draft, list), draft);
     const middle = {...draft, parts: ['放在', '，明天看。']};
     list.values[0] = paths[0];
-    assert.equal(compose(fileDraft(middle, list), list.values), '放在 ' + paths[0] + '，明天看。');
+    assert.equal(compose(outputDraft(middle, list), list.values), '放在 ' + paths[0] + '，明天看。');
 });
 
 test('only five local copy groups survive in memory, with stable deletion, deduplication and no pin', async () => {
@@ -155,7 +155,7 @@ test('file names read naturally inside a sentence and stay on their own lines wh
     const middle = {parts: ['交接文档放在', '，明天用。'], commands: draft.commands};
     const m = await captureSources(middle,bridge(),[],10);
     m.values[0] = m.options[1].text;
-    assert.equal(compose(fileDraft(middle,m),m.values), '交接文档放在 交接 50%+ #.md、WaylandHelper.rs，明天用。');
+    assert.equal(compose(outputDraft(middle,m),m.values), '交接文档放在 交接 50%+ #.md、WaylandHelper.rs，明天用。');
     const single = await captureSources({...draft, parts: ['', '。']},bridge(),[],10);
     assert.equal(single.options[1].text, '交接 50%+ #.md\nWaylandHelper.rs');
 });

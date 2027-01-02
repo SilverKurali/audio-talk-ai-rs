@@ -6,8 +6,8 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {canConfirm, canRestore, compose, label, previewParts} from './voiceClip.js';
-import {captureSources, sourceSlots, slotMenu, canPasteSelection} from './voiceSources.js';
-import {fileDraft, restoreFile} from './voiceFiles.js';
+import {captureSources, outputDraft, sourceSlots, slotMenu, canPasteSelection} from './voiceSources.js';
+import {restoreFile} from './voiceFiles.js';
 import {fileSummary} from './fileSummary.js';
 import {animationSlot} from './voiceCompanions.js';
 import {deliverNote, motionReduced, stageHeight} from './voiceDelivery.js';
@@ -173,7 +173,7 @@ export class VoicePreview {
             row.add_child(actor);
             used += width + 6 * this.scale;
         };
-        previewParts(fileDraft(this.draft, this.model)).forEach(({spoken: text, suffix}, i) => {
+        previewParts(outputDraft(this.draft, this.model)).forEach(({spoken: text, suffix}, i) => {
             const separate = text.endsWith('\n') && (this.sources[i] === 'selection' || !!this.model?.files);
             if (text) {
                 const part = new St.Label({text: separate ? text.trimEnd() : text, y_align: Clutter.ActorAlign.CENTER});
@@ -320,7 +320,7 @@ export class VoicePreview {
     _confirm(copyOnly = false) {
         if (this.submitting || this.handoff || !this.reply)
             return;
-        const text = this.recall ? this.draft.parts[0] : compose(fileDraft(this.draft, this.model), this.values);
+        const text = this.recall ? this.draft.parts[0] : compose(outputDraft(this.draft, this.model), this.values);
         if (this.hold)
             return this.close(this.bridge.notes.add(text, this.companion));
         if (this.move && !copyOnly)

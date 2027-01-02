@@ -24,7 +24,18 @@ pub(crate) struct CommandEditor {
 // Only the text matcher runs here. No microphone, clipboard, history or network.
 fn try_phrase(text: &str, rules: &CommandSet) -> String {
     let (spoken, time) = ata_core::rewind::correct_times_with(text, rules);
-    let draft = Draft::parse_with(&spoken, str::to_owned, rules);
+    let mut draft = Draft::parse_with(&spoken, str::to_owned, rules);
+    // The Shell drops an ASR stop after a standalone insertion, while
+    // retaining it on a sentence or an escaped command.
+    if let [before, after] = draft.parts.as_mut_slice()
+        && before.trim().is_empty()
+        && after
+            .chars()
+            .all(|ch| ch.is_whitespace() || "。！？.!?".contains(ch))
+    {
+        before.clear();
+        after.clear();
+    }
     let output = draft.history();
     let kind = if draft.hold {
         "暂存纸条"
@@ -297,6 +308,8 @@ mod tests {
         let rules = cfg.compile().unwrap();
         for (sample, result) in [
             ("路径，小鲸鱼，叼过来。", "搭档递送 · 路径〔剪贴板内容〕。"),
+            ("小鲸鱼，叼过来。", "搭档递送 · 〔剪贴板内容〕"),
+            ("插入刚才那条！", "直接预览 · 〔剪贴板内容〕"),
             (
                 "看这段代码，检查死锁。",
                 "搭档递送 · 检查死锁。\n〔选中内容〕",

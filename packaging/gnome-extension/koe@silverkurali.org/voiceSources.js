@@ -94,6 +94,23 @@ export async function captureSources(draft, bridge, history, stopped, previousFi
     return {values, items, selection, reasons, files, options, clipSerial};
 }
 
+// Apply the same presentation rule to the preview and the eventual paste.
+// Only discard ASR punctuation, never characters from the selected source.
+// Keep the original draft available if the user restores the spoken command.
+export function outputDraft(draft, model) {
+    if (!model || draft.commands.length !== 1)
+        return draft;
+    const [before, after] = draft.parts;
+    const [value] = model.values;
+    if (!value || value === draft.commands[0] || !/^[\s。！？.!?]*$/.test(after))
+        return draft;
+    if (!before.trim())
+        return {...draft, parts: ['', '']};
+    if (model.files && value.includes('\n') && model.options.some(o => o.text === value))
+        return {...draft, parts: [before.trimEnd() + '\n', '']};
+    return draft;
+}
+
 export function slotMenu(draft, model, index) {
     const candidates = sourceSlots(draft)[index] === 'selection'
         ? (model.selection ? [model.selection] : [])

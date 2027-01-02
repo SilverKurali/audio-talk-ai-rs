@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 
 import {compose} from '../packaging/gnome-extension/koe@silverkurali.org/voiceClip.js';
 import {
-    sourceSlots, captureSources, canPasteSelection, slotMenu,
+    outputDraft, sourceSlots, captureSources, canPasteSelection, slotMenu,
 } from '../packaging/gnome-extension/koe@silverkurali.org/voiceSources.js';
 
 const code = '  fn 示例() {\r\n\t// 猫猫，叼过来\r\n}  ';
@@ -106,4 +106,17 @@ test('selection handoff requires a different focused window, restorable offer an
     assert.ok(!canPasteSelection(null, other, false, []));
     assert.ok(!canPasteSelection(source, other, true, []));
     assert.ok(!canPasteSelection(source, other, false, ['application/octet-stream']));
+});
+
+test('a standalone custom trigger pastes the exact source without its ASR period', async () => {
+    for (const value of [code, '/tmp/下载/50% + #.md', 'https://example.test/a?q=C%2B%2B', '结尾有句号。']) {
+        const only = {parts: ['', '。'], commands: ['小鲸鱼，叼过来']};
+        const model = await captureSources(only, bridge({readClipboard: async () => bytes(value)}), [], 10);
+        assert.equal(compose(outputDraft(only, model), model.values), value);
+        assert.deepEqual(only.parts, ['', '。']);
+        model.values[0] = only.commands[0];
+        assert.equal(compose(outputDraft(only, model), model.values), '小鲸鱼，叼过来。');
+    }
+    const model = await captureSources(plain, bridge(), [], 10);
+    assert.equal(compose(outputDraft(plain, model), model.values), '路径 /tmp/a.md。');
 });

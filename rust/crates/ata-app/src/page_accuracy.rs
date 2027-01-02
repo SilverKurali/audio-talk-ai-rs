@@ -129,9 +129,7 @@ impl AccuracyPage {
         root_content.append(&opt_group);
 
         let commands = CommandEditor::new(&initial_cfg.voice.commands);
-        let editor_group = adw::PreferencesGroup::builder()
-            .title("口令与词库")
-            .build();
+        let editor_group = adw::PreferencesGroup::builder().title("口令与词库").build();
         let commands_nav_row = adw::ActionRow::builder()
             .title("自定义语音口令")
             .subtitle("改搭档称呼和整句口令，试试看会触发什么")
