@@ -7,14 +7,19 @@ const codeEditors = new Map([
     ['cursor', 'cursor'], ['antigravity', 'antigravity'], ['windsurf', 'windsurf'],
 ]);
 const otherEditors = /^(?:dev\.zed\.zed|zed|jetbrains-(?:idea(?:-ce)?|goland|rustrover|pycharm(?:-ce)?|webstorm|clion|rider|phpstorm))$/;
-const sourceFile = /\.(?:rs|go|[jt]sx?|py|java|kt|swift|vue|rb|cpp|cc|c|cs|h|zig|dart|php|svelte|ts|ex|scala)$/i;
+const sourceFile = /\.(?:rs|go|[jt]sx?|[cm][jt]s|py|java|kts?|swift|vue|rb|cpp|cc|c|cs|h|hpp|zig|dart|php|svelte|ex|scala)$/i;
+const documentFile = /\.(?:md|txt|jsonc?|toml|ya?ml|lock|env|code-workspace)$/i;
+// Keep credential checks aligned with ata-core's project vocabulary filter.
+const credentialPrefix = /(?:^|[^a-z0-9])(?:gh[pousr]_|(?:sk|pk)[_-]|glpat-|xox[baprs]-|AKIA|ASIA[A-Z0-9]{16}|bearer)/i;
+const credentialName = /(?:^|[^a-z0-9])(?:(?:(?:access|auth|refresh)[_-]?)?token|(?:api|access)[_-]?key)(?:[._-]|$)/i;
 const safeLabel = word => /^[\p{L}][\p{L}\p{N}_.-]{0,47}$/u.test(word) &&
-    !word.includes('..') &&
-    !/(?:^gh[pousr]_|github_pat_|^(?:sk|pk)[_-]|^token(?:[._-]|$)|password|secret|^AKIA|^private|^bearer|[0-9]{6}|[A-Za-z0-9]{28}|密码|口令|密钥|验证码)/i.test(word);
+    !word.includes('..') && !credentialPrefix.test(word) && !credentialName.test(word) &&
+    !/(?:github_pat_|password|secret|^private|[0-9]{6}|[A-Za-z0-9]{28}|密码|口令|密钥|验证码)/i.test(word);
 
 export function projectHint(app, title) {
     const none = ['', ''];
-    if (!app || !title || title.length > 512 || /[\n\r\t]/.test(title))
+    if (!app || !title || title.length > 512 ||
+        /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(title) || title.includes('://'))
         return none;
     const id = app.toLowerCase();
     const suffix = codeEditors.get(id);
@@ -28,19 +33,22 @@ export function projectHint(app, title) {
         if (parts.length !== 2)
             return none;
         [file, project] = parts;
-        project = project.replace(/ \(Workspace\)$/i, '');
+        project = project.replace(/(?: \((?:Workspace|工作区)\)| ?（工作区）)$/i, '');
     } else if (otherEditors.test(id)) {
         const parts = title.split(/ [–—-] /);
-        if (parts.length !== 2 || !sourceFile.test(parts[1]))
+        if (parts.length !== 2)
             return none;
         [project, file] = parts;
     } else {
         return none;
     }
-    if (!safeLabel(project))
+    if (!safeLabel(project) || sourceFile.test(project) || documentFile.test(project))
         return none;
 
-    const base = file.split('/').pop().replace(/^[●•* ]+/, '');
+    const base = file.split('/').pop().replace(/^[●•* ]+| ?\*$/g, '');
     const stem = base.replace(sourceFile, '');
+    // Without a known editor suffix, require a source file in the second slot.
+    if (!base || (!suffix && base === stem))
+        return none;
     return [project, base !== stem && safeLabel(stem) ? stem : ''];
 }
