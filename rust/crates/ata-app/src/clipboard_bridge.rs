@@ -41,6 +41,10 @@ pub const BRIDGE_INTROSPECT_XML: &str = r#"
       <arg type="s" direction="out" name="project"/>
       <arg type="s" direction="out" name="module"/>
     </method>
+    <method name="CopyDictation">
+      <arg type="s" direction="in" name="text"/>
+      <arg type="b" direction="out" name="accepted"/>
+    </method>
     <method name="SelectVoiceCompanion">
       <arg type="s" direction="in" name="id"/>
       <arg type="b" direction="out" name="accepted"/>
@@ -1279,6 +1283,8 @@ mod tests {
         assert!(BRIDGE_INTROSPECT_XML.contains(&format!(r#"name="{KOE_CLIPBOARD_BRIDGE_INTERFACE}""#)));
 
         for method in [
+            "CurrentProject",
+            "CopyDictation",
             "SelectVoiceCompanion",
             "PreviewSelection",
             "HoldDictation",

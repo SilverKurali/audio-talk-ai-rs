@@ -12,7 +12,7 @@ use ata_core::OutputDispatcher;
 use koe_copylite_core::{ClipboardStore, ClipboardSuppressor, DEFAULT_SUPPRESSION_COOLDOWN};
 use tracing::debug;
 
-use crate::clipboard::{clipboard_read, clipboard_write};
+use crate::clipboard::{clipboard_read, clipboard_write, copy_dictation};
 
 const UINPUT_DEV: &str = "/dev/uinput";
 const EV_SYN: u16 = 0x00;
@@ -66,13 +66,14 @@ const UI_SET_KEYBIT: libc::c_ulong = ioc(1, b'U', 101, mem::size_of::<libc::c_in
 pub struct WaylandOutputDispatcher {
     store: Option<Arc<ClipboardStore>>,
     clipboard_suppressor: Option<Arc<ClipboardSuppressor>>,
+    copy_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl WaylandOutputDispatcher {
     pub fn with_clipboard_suppressor(suppressor: Arc<ClipboardSuppressor>) -> Self {
         Self {
             clipboard_suppressor: Some(suppressor),
-            store: None,
+            ..Self::default()
         }
     }
 
@@ -182,7 +183,9 @@ impl OutputDispatcher for WaylandOutputDispatcher {
     }
 
     async fn copy_clipboard(&self, text: &str) -> Result<(), String> {
-        self.copy_clipboard_with(text, |s| async move { clipboard_write(&s).await })
+        // Make consecutive copies observe each other's updated clipboard serial.
+        let _guard = self.copy_lock.lock().await;
+        self.copy_clipboard_with(text, |s| async move { copy_dictation(&s).await })
             .await
     }
 

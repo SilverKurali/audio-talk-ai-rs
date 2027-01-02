@@ -55,6 +55,10 @@ function buildInterfaceXml(interfaceName) {
       <arg type="s" direction="out" name="project"/>
       <arg type="s" direction="out" name="module"/>
     </method>
+    <method name="CopyDictation">
+      <arg type="s" direction="in" name="text"/>
+      <arg type="b" direction="out" name="accepted"/>
+    </method>
     <method name="SelectVoiceCompanion">
       <arg type="s" direction="in" name="id"/>
       <arg type="b" direction="out" name="accepted"/>
@@ -942,6 +946,23 @@ export class ClipboardBridge {
                         return reply(['', '']);
                     return reply(projectHint(win.get_wm_class(), win.get_title()));
                 }).catch(() => reply(['', '']));
+            },
+            // Copy-only dictation must not change PRIMARY, activate a window or
+            // synthesize keys. History may be disabled independently of voice.
+            CopyDictationAsync([text], invocation) {
+                const serial = self.clipSerial;
+                const expires = GLib.get_monotonic_time() + 1_500_000;
+                const reply = ok => invocation.return_value(new GLib.Variant('(b)', [ok]));
+                self._fromKoe(invocation).then(ok => {
+                    if (!ok || self._destroyed || !text || self.clipSerial !== serial ||
+                        GLib.get_monotonic_time() >= expires || text.length > MAX_CLIPBOARD_BYTES)
+                        return false;
+                    const bytes = new TextEncoder().encode(text);
+                    if (bytes.length > MAX_CLIPBOARD_BYTES)
+                        return false;
+                    self.setClipboard('text/plain;charset=utf-8', bytes);
+                    return true;
+                }).then(reply, () => reply(false));
             },
             SelectVoiceCompanionAsync([id], invocation) {
                 self._fromKoe(invocation).then(ok => {

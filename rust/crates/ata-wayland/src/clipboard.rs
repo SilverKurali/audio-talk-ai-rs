@@ -1,6 +1,7 @@
 use std::process::Stdio;
 use std::time::Duration;
 
+use koe_copylite_core::{BRIDGE_INTERFACE, BRIDGE_OBJECT_PATH};
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
@@ -37,6 +38,62 @@ async fn run_clipboard_read_cmd(
 
 const WL_COPY_CLIPBOARD_ARGS: &[&str] = &["--type", "text/plain;charset=utf-8"];
 const WL_COPY_PRIMARY_ARGS: &[&str] = &["--primary", "--type", "text/plain;charset=utf-8"];
+
+#[derive(Debug, PartialEq, Eq)]
+enum CopyRoute {
+    Done,
+    Legacy,
+}
+
+fn copy_reply(result: zbus::Result<zbus::Message>) -> Result<CopyRoute, &'static str> {
+    match result {
+        Ok(message) => match message.body().deserialize::<bool>() {
+            Ok(true) => Ok(CopyRoute::Done),
+            Ok(false) => Err("桌面未接受此次复制，请从转写历史取回。"),
+            Err(_) => Err("无法确认复制结果，请检查剪贴板。"),
+        },
+        // A lost reply does not imply a failed copy. Only retry if the
+        // method was unavailable and could not have changed the clipboard.
+        Err(zbus::Error::MethodError(name, _, _))
+            if matches!(
+                name.as_str(),
+                "org.freedesktop.DBus.Error.UnknownMethod"
+                    | "org.freedesktop.DBus.Error.UnknownObject"
+                    | "org.freedesktop.DBus.Error.UnknownInterface"
+                    | "org.freedesktop.DBus.Error.ServiceUnknown"
+                    | "org.freedesktop.DBus.Error.NameHasNoOwner"
+            ) =>
+        {
+            Ok(CopyRoute::Legacy)
+        }
+        Err(_) => Err("无法确认复制结果，请检查剪贴板。"),
+    }
+}
+
+// A regular copy should preserve the user's selected code. Only the legacy
+// Shift+Insert path below needs to take ownership of both Wayland selections.
+pub(super) async fn copy_dictation(text: &str) -> Result<(), String> {
+    let timeout = Duration::from_secs(2);
+    if let Ok(Ok(bus)) = tokio::time::timeout(timeout, zbus::Connection::session()).await {
+        let args = (text,);
+        let request = bus.call_method(
+            Some("org.gnome.Shell"),
+            BRIDGE_OBJECT_PATH,
+            Some(BRIDGE_INTERFACE),
+            "CopyDictation",
+            &args,
+        );
+        let reply = tokio::time::timeout(timeout, request)
+            .await
+            .map_err(|_| "复制回执超时，请检查剪贴板。")?;
+        if copy_reply(reply)? == CopyRoute::Done {
+            return Ok(());
+        }
+    }
+    tokio::time::timeout(timeout, pipe_to_wl_copy(text, WL_COPY_CLIPBOARD_ARGS))
+        .await
+        .map_err(|_| "复制超时，请检查剪贴板。")?
+}
 
 pub async fn clipboard_write(text: &str) -> Result<(), String> {
     pipe_to_wl_copy(text, WL_COPY_CLIPBOARD_ARGS).await?;
@@ -82,6 +139,54 @@ async fn pipe_to_cmd(program: &str, text: &str, args: &[&str]) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_dictation_only_falls_back_when_the_method_is_missing() {
+        use zbus::Message;
+        let request = Message::method_call("/", "CopyDictation")
+            .unwrap()
+            .build(&("仅用于本地测试",))
+            .unwrap();
+        let reply = |accepted: bool| {
+            Message::method_return(&request.header())
+                .unwrap()
+                .build(&(accepted,))
+                .unwrap()
+        };
+        assert_eq!(copy_reply(Ok(reply(true))), Ok(CopyRoute::Done));
+        assert!(copy_reply(Ok(reply(false))).is_err());
+        assert!(copy_reply(Ok(request.clone())).is_err());
+        let failure = |code: &str| {
+            let msg = Message::error(
+                &request.header(),
+                format!("org.freedesktop.DBus.Error.{code}"),
+            )
+            .unwrap()
+            .build(&("private content",))
+            .unwrap();
+            copy_reply(Err(zbus::Error::from(msg)))
+        };
+        for code in [
+            "UnknownMethod",
+            "UnknownObject",
+            "UnknownInterface",
+            "ServiceUnknown",
+            "NameHasNoOwner",
+        ] {
+            assert_eq!(failure(code), Ok(CopyRoute::Legacy), "{code}");
+        }
+        for code in [
+            "NoReply",
+            "Timeout",
+            "AccessDenied",
+            "Failed",
+            "InvalidArgs",
+            "Disconnected",
+        ] {
+            let err = failure(code).unwrap_err();
+            assert!(!err.contains("private content"), "{code}");
+        }
+    }
 
     #[test]
     fn wl_paste_requests_text_mime_type_only() {
