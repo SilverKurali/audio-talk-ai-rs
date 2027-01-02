@@ -77,6 +77,9 @@ install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceClip.js \
 install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceCat.js \
     %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceCat.js
 
+install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceCatMotion.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceCatMotion.js
+
 install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voicePreview.js \
     %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voicePreview.js
 
@@ -128,6 +131,7 @@ update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/clipboardPopup.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceClip.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceCat.js
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceCatMotion.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voicePreview.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/stylesheet.css
 /usr/lib/udev/rules.d/70-koe-uinput.rules

@@ -37,8 +37,9 @@ check: test clippy
 	node --check packaging/gnome-extension/koe@silverkurali.org/clipboardPopup.js
 	node --check packaging/gnome-extension/koe@silverkurali.org/voiceClip.js
 	node --check packaging/gnome-extension/koe@silverkurali.org/voiceCat.js
+	node --check packaging/gnome-extension/koe@silverkurali.org/voiceCatMotion.js
 	node --check packaging/gnome-extension/koe@silverkurali.org/voicePreview.js
-	node --test tests/voiceClip.test.mjs
+	node --test tests/voiceClip.test.mjs tests/voiceCatMotion.test.mjs
 	! rg -q 'async\s+disable\b' packaging/gnome-extension/koe@silverkurali.org/
 	! rg -q 'vertical:\s*true' packaging/gnome-extension/koe@silverkurali.org/
 	! rg -q 'global\.stage\.connect\(' packaging/gnome-extension/koe@silverkurali.org/
