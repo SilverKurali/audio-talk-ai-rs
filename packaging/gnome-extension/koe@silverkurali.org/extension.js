@@ -248,11 +248,13 @@ class KoeCapsule {
         if (!this._container)
             return;
 
+        const appearing = !this._visible;
+        // Mark the new caption live before cancelling a pending fade-out.
+        this._visible = true;
         this._container.remove_all_transitions();
 
         const animate = this._animationsEnabled();
-        if (!this._visible) {
-            this._visible = true;
+        if (appearing) {
             this._container.opacity = animate ? 0 : 255;
             this._container.show();
             this._container.ensure_style();
@@ -344,6 +346,18 @@ class KoeCapsule {
         if (!this._container)
             return;
 
+        const finish = () => {
+            if (this._visible || !this._container)
+                return;
+            this._container.hide();
+            this._container.translation_y = 0;
+            // The capsule outlives the recording. Drop the last transcript,
+            // correction or error as soon as it is no longer on screen.
+            this._stateLabel.text = '';
+            this._partialLabel.text = '';
+            this._partialLabel.hide();
+            this._separator.hide();
+        };
         this._container.remove_all_transitions();
         if (this._animationsEnabled()) {
             this._container.ease({
@@ -351,17 +365,11 @@ class KoeCapsule {
                 translation_y: this._position === 'top-center' ? -6 : 6,
                 duration: CAPSULE_ANIM_MS,
                 mode: Clutter.AnimationMode.EASE_IN_QUAD,
-                onComplete: () => {
-                    if (!this._visible && this._container) {
-                        this._container.hide();
-                        this._container.translation_y = 0;
-                    }
-                },
+                onComplete: finish,
             });
         } else {
             this._container.opacity = 0;
-            this._container.translation_y = 0;
-            this._container.hide();
+            finish();
         }
     }
 
