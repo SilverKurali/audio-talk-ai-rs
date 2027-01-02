@@ -163,9 +163,12 @@ impl Report {
             return Err("没有听清，仍在这一项。");
         }
         if !literal && text.chars().count() <= 24 {
+            // Only a trailing full stop is punctuation. An internal dot
+            // can be part of a name such as 取消.填表.
             let command: String = text
+                .trim_end_matches(|c: char| c.is_whitespace() || "，,、。.!！".contains(c))
                 .chars()
-                .filter(|c| !c.is_whitespace() && !"，,、。.!！".contains(*c))
+                .filter(|c| !c.is_whitespace() && !"，,、".contains(*c))
                 .collect();
             match command.as_str() {
                 "取消填表" => {
@@ -285,6 +288,18 @@ mod tests {
             "解释猫猫打个包",
             "这句口令是，猫猫，打个包。",
             "比如说，猫猫，打个包。",
+            "命令是，猫猫，打个包。",
+            "文件名是，猫猫，打个包。",
+            "请重复，猫猫，打个包。",
+            "请复述一遍，猫猫，打个包。",
+            "请介绍一下，猫猫，打个包。",
+            "这个指令叫做，猫猫，打个包。",
+            "猫猫.打个包",
+            "提交一个.Bug",
+            "提交一个.Bug。",
+            "提交一个?Bug",
+            "提交一个：Bug",
+            "提交。一个 Bug",
             "别，猫猫，打个包。",
             "猫猫打个包以后再说。",
             "猫猫，打个包.png",
@@ -341,6 +356,29 @@ mod tests {
     }
 
     #[test]
+    fn a_punctuated_filename_cannot_erase_a_report() {
+        for filename in [
+            "取消.填表",
+            "取消。填表",
+            "跳.过",
+            "上一.项",
+            "跳过.txt",
+            "上一步.md",
+        ] {
+            let mut report = Report::default();
+            report.answer("已填的答案", false).unwrap();
+            assert_eq!(
+                report.answer(filename, false),
+                Ok(Effect::Changed),
+                "{filename}"
+            );
+            assert_eq!(report.step(), 2);
+            assert_eq!(report.answers()[1], filename);
+            assert_eq!(report.answers()[0], "已填的答案");
+        }
+    }
+
+    #[test]
     fn an_english_literal_marker_does_not_consume_an_identifier_or_word_prefix() {
         let commands = VoiceCommands {
             literal: "Raw".into(),
@@ -348,7 +386,16 @@ mod tests {
         }
         .compile()
         .unwrap();
-        for input in ["rawBuffer", "RAW_KEY", "raw-data", "raw/path", "raw1"] {
+        for input in [
+            "rawBuffer",
+            "RAW_KEY",
+            "raw-data",
+            "raw/path",
+            "raw1",
+            "raw.txt",
+            "raw.报告",
+            "raw.rs:42",
+        ] {
             assert_eq!(commands.answer(input), (input, false));
         }
         assert_eq!(commands.answer("raw, 上一项"), ("上一项", true));

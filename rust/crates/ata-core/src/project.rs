@@ -604,6 +604,34 @@ mod tests {
     }
 
     #[test]
+    fn personal_terms_keep_escaped_and_narrated_commands_literal() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir, "Kiwi");
+        for marker in ["原样输入", "照着写"] {
+            let mut cfg = state.current_config();
+            cfg.voice.commands.literal = marker.into();
+            state.publish_config(cfg);
+            state.set_word("Kiwi", marker, "变更").unwrap();
+            for body in [
+                "猫猫，打个包",
+                "猫猫，叼过来",
+                "提交一个 Bug",
+                "猫猫，先帮我拿着",
+                "倒带，四点",
+            ] {
+                let input = format!("{marker}，{body}。");
+                assert_eq!(state.resay(&input).text, input, "{input}");
+            }
+        }
+        state.set_word("Kiwi", "命令是", "今天").unwrap();
+        let text = "命令是，猫猫，打个包。";
+        assert_eq!(state.resay(text).text, text);
+        state.set_word("Kiwi", "今天", "例如").unwrap();
+        let text = "今天，猫猫，打个包。";
+        assert_eq!(state.resay(text).text, text);
+    }
+
+    #[test]
     fn scoped_builtin_pairs_and_editor_spelling_never_cross_scopes() {
         let dir = tempfile::tempdir().unwrap();
         let state = open(&dir, "MangoUI");

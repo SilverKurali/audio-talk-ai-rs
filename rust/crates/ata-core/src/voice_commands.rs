@@ -154,6 +154,17 @@ impl VoiceCommands {
                     return Err(format!("「{}」最多可填 4 种说法", action.label()));
                 }
                 let alias = self.expand(alias);
+                if matches!(action, Action::Pack | Action::Form)
+                    && alias
+                        .trim_end_matches(pause)
+                        .chars()
+                        .any(|c| pause(c) && !soft_pause(c))
+                {
+                    return Err(format!(
+                        "「{}」口令中间只能用空格、逗号或顿号",
+                        action.label()
+                    ));
+                }
                 let word: String = alias
                     .chars()
                     .filter(|&c| !pause(c))
@@ -225,6 +236,10 @@ impl VoiceCommands {
     }
 }
 
+fn soft_pause(c: char) -> bool {
+    c.is_whitespace() || "，、,".contains(c)
+}
+
 fn pause(c: char) -> bool {
     c.is_whitespace() || "，、,。.!！?？；;：:".contains(c)
 }
@@ -239,6 +254,10 @@ pub struct CommandSet {
 }
 
 impl CommandSet {
+    pub fn enabled(&self, action: Action) -> bool {
+        self.rules.iter().any(|(kind, _)| *kind == action)
+    }
+
     pub(crate) fn at(&self, text: &str, pos: usize, rewind: bool) -> Option<(Action, usize)> {
         let rest = &text[pos..];
         let first = rest.chars().next()?.to_ascii_lowercase();
@@ -261,8 +280,15 @@ impl CommandSet {
                 continue;
             }
             let mut tail = rest;
+            // New desktop actions are whole requests. A filename, URL or
+            // sentence break inside the phrase must not become a request.
+            let separator = if matches!(action, Action::Pack | Action::Form) {
+                soft_pause
+            } else {
+                pause
+            };
             if !word.chars().all(|expected| {
-                tail = tail.trim_start_matches(pause);
+                tail = tail.trim_start_matches(separator);
                 let Some(actual) = tail.chars().next() else {
                     return false;
                 };
@@ -289,15 +315,31 @@ impl CommandSet {
         fn controls<'a>(
             set: &'a CommandSet,
             text: &'a str,
-        ) -> impl Iterator<Item = (Action, &'a str)> {
+        ) -> impl Iterator<Item = (Action, &'a str, bool)> {
             text.char_indices().filter_map(move |(pos, _)| {
                 let (action, end) = set
                     .at(text, pos, false)
                     .or_else(|| set.at(text, pos, true))?;
-                Some((action, &text[pos..end]))
+                let escaped = set.strip_literal(&text[..pos]).is_some();
+                Some((action, &text[pos..end], escaped))
             })
         }
-        controls(self, first).eq(controls(self, second))
+        let mut original = controls(self, first).peekable();
+        let has_command = original.peek().is_some();
+        if !original.eq(controls(self, second)) {
+            return false;
+        }
+        if !has_command {
+            return true;
+        }
+        // Matching the same trigger words is insufficient. Rewriting a
+        // literal marker or a narrated prefix can turn a mention into an action.
+        let effect = |raw: &str| {
+            let (spoken, rewind) = crate::rewind::correct_times_with(raw, self);
+            let draft = crate::voice_clip::Draft::parse_with(&spoken, |_| String::new(), self);
+            (rewind.is_some(), draft.hold, draft.task, draft.commands)
+        };
+        effect(first) == effect(second)
     }
 
     pub(crate) fn answer<'a>(&self, raw: &'a str) -> (&'a str, bool) {
@@ -313,6 +355,12 @@ impl CommandSet {
                 .strip_literal(&raw[..pos])
                 .is_some_and(|p| p.trim().is_empty())
             {
+                if raw[pos..]
+                    .strip_prefix('.')
+                    .is_some_and(|suffix| suffix.starts_with(char::is_alphanumeric))
+                {
+                    return (raw, false);
+                }
                 let literal = raw[pos..].trim_start_matches(pause);
                 if !literal.is_empty() {
                     return (literal, true);

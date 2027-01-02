@@ -35,6 +35,47 @@ fn pause(c: char) -> bool {
     c.is_whitespace() || matches!(c, '，' | ',' | '、')
 }
 
+// Guard common ways of quoting a voice command when ASR omits quotes.
+// Check only the words immediately before the command, so an actual note
+// about e.g. a file can still be packed.
+fn narrates_command(before: &str) -> bool {
+    let before = before.trim_end_matches(|c| pause(c) || "。！!；;：:".contains(c));
+    let lead = ["一遍", "一下", "叫做", "叫", "为", "是"]
+        .iter()
+        .find_map(|ending| before.strip_suffix(ending))
+        .unwrap_or(before)
+        .trim_end();
+    [
+        "口令",
+        "命令",
+        "指令",
+        "触发词",
+        "文件名",
+        "文件名称",
+        "文件叫",
+        "名字",
+        "介绍",
+        "解释",
+        "演示",
+        "例如",
+        "比如",
+        "别",
+        "不要",
+        "这句",
+        "这句话",
+        "原话",
+        "说",
+        "重复",
+        "复述",
+        "念",
+        "读作",
+        "写作",
+        "输入这句",
+    ]
+    .iter()
+    .any(|suffix| lead.ends_with(suffix))
+}
+
 impl Draft {
     pub(crate) fn answer(text: &str, literal: bool, target: Target) -> Self {
         Self {
@@ -110,28 +151,7 @@ impl Draft {
                     || (action == Action::Form && !before.is_empty())
                     || (!before.is_empty()
                         && !prefix.ends_with(|c: char| pause(c) || "。！!；;".contains(c)))
-                    || [
-                        "口令",
-                        "口令是",
-                        "口令叫",
-                        "口令为",
-                        "别",
-                        "介绍",
-                        "例如",
-                        "比如",
-                        "不要",
-                        "解释",
-                        "这句",
-                        "这句话",
-                        "原话",
-                        "说",
-                    ]
-                    .iter()
-                    .any(|w| {
-                        before
-                            .trim_end_matches(['。', '！', '!', '；', ';'])
-                            .ends_with(w)
-                    })
+                    || narrates_command(before)
                 {
                     continue;
                 }

@@ -61,6 +61,14 @@ fn try_phrase(text: &str, rules: &CommandSet) -> String {
     format!("{kind} · {output}")
 }
 
+fn inherited_hint(settings: &VoiceCommands, action: Action, rules: Option<&CommandSet>) -> String {
+    if rules.is_some_and(|set| !set.enabled(action)) {
+        "与已有口令冲突，请填新说法".into()
+    } else {
+        settings.inherited(action)
+    }
+}
+
 fn field(group: &adw::PreferencesGroup, name: &str, max_length: i32) -> gtk4::Entry {
     let line = gtk4::Box::builder()
         .spacing(12)
@@ -277,10 +285,11 @@ impl CommandEditor {
             return;
         }
         let settings = self.values();
-        for (action, entry) in &self.phrases {
-            entry.set_placeholder_text(Some(&settings.inherited(*action)));
-        }
         let matches = settings.compile();
+        for (action, entry) in &self.phrases {
+            let hint = inherited_hint(&settings, *action, matches.as_ref().ok());
+            entry.set_placeholder_text(Some(&hint));
+        }
         self.save
             .set_sensitive(matches.is_ok() && *self.saved.borrow() != settings);
         self.error.set_visible(matches.is_err());
@@ -316,6 +325,32 @@ impl CommandEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inherited_hints_match_the_actual_legacy_vocabulary() {
+        let settings = VoiceCommands {
+            hold: "@，打个包".into(),
+            insert: "提交一个 Bug".into(),
+            ..Default::default()
+        };
+        let compiled = settings.compile().unwrap();
+        for action in [Action::Pack, Action::Form] {
+            assert!(inherited_hint(&settings, action, Some(&compiled)).contains("冲突"));
+        }
+        let renamed = VoiceCommands {
+            nickname: "星星".into(),
+            ..Default::default()
+        };
+        let compiled = renamed.compile().unwrap();
+        assert_eq!(
+            inherited_hint(&renamed, Action::Pack, Some(&compiled)),
+            "星星，打个包"
+        );
+        assert_eq!(
+            inherited_hint(&renamed, Action::Literal, Some(&compiled)),
+            "原样输入"
+        );
+    }
 
     #[test]
     fn command_tryout_shows_effects_without_any_real_source() {
