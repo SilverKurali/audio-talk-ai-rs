@@ -2,6 +2,10 @@
 
 All notable project changes are tracked here.
 
+## [Unreleased]
+
+- 增加本地剪贴板语音口令、候选预览与反重力猫动效。口令触发的句子只在确认后提交，剪贴板正文不进入转写历史或后续识别上下文。需要同步更新 GNOME 扩展。
+
 ## [0.5.0] - 2027-01-02
 
 ### Added

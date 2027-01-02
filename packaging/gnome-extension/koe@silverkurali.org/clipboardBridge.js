@@ -3,6 +3,8 @@ import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 
+import {canRestore, textMime} from './voiceClip.js';
+import {VoicePreview} from './voicePreview.js';
 import {ClipboardOverlayPopup} from './clipboardPopup.js';
 
 export const DEFAULT_SERVICE_NAME = 'org.silverkurali.Koe.ClipboardBridge';
@@ -46,6 +48,10 @@ function buildInterfaceXml(interfaceName) {
     return `
 <node>
   <interface name="${interfaceName}">
+    <method name="PreviewDictation">
+      <arg type="s" direction="in" name="payload"/>
+      <arg type="b" direction="out" name="accepted"/>
+    </method>
     <method name="GetClipboardFormats">
       <arg type="as" direction="out" name="mime_types"/>
     </method>
@@ -161,6 +167,14 @@ export class ClipboardBridge {
         this._pendingPosition = null;
         this._windowWatchers = new Map();
 
+        this.clipSerial = 0;
+        this.clipChangedUs = GLib.get_real_time();
+        this.focusChangedUs = 0;
+        this.lastRecordingUs = 0;
+        this.recording = false;
+        this.voiceEnabled = true;
+        this.preview = null;
+        this._restoreVoice = null;
         this._ownSources = new WeakSet();
         this._cancellables = new Set();
         this._pasteTimeoutId = 0;
@@ -197,12 +211,24 @@ export class ClipboardBridge {
         this._enabled = Boolean(enabled);
     }
 
+    updateVoiceState({voiceEnabled, state}) {
+        const recording = state === 'connecting' || state === 'recording';
+        if (recording && !this.recording)
+            this.lastRecordingUs = GLib.get_real_time();
+        this.recording = recording;
+        this.voiceEnabled = voiceEnabled;
+        if (recording || !voiceEnabled)
+            this.preview?.close(false);
+    }
+
     /**
      * Strictly synchronous cleanup invoked on extension disable (including screen lock).
      */
     destroy() {
         if (this._destroyed)
             return;
+        this.preview?.close(false);
+        this._restoreVoice?.();
         this._destroyed = true;
         this._enabled = false;
 
@@ -250,6 +276,68 @@ export class ClipboardBridge {
         const source = Meta.SelectionSourceMemory.new(mime, gbytes);
         this._ownSources.add(source);
         this._selection.set_owner(Meta.SelectionType.SELECTION_CLIPBOARD, source);
+    }
+
+    // Preserve the current text/image. Never replace a newer copy during restoration.
+    async commitVoiceText(text, target, paste) {
+        const bytes = new TextEncoder().encode(text);
+        const utf8 = 'text/plain;charset=utf-8';
+        if (!paste) {
+            this.setClipboard(utf8, bytes);
+            return true;
+        }
+        const serial = this.clipSerial;
+        const preview = this.preview;
+        const formats = this.getClipboardFormats();
+        if (!canRestore(formats))
+            return false;
+        const mime = formats.find(m => m.startsWith('image/')) ??
+            textMime(formats);
+        const previous = mime ? await this.readClipboard(mime) : null;
+        if (this._destroyed || this.clipSerial !== serial || !preview || this.preview !== preview ||
+            !target || global.display.get_focus_window() !== target || !this._ensureVirtualKeyboard())
+            return false;
+        this.setClipboard(utf8, bytes);
+        const ours = this.clipSerial;
+        const restore = () => {
+            this._restoreVoice = null;
+            if (this.clipSerial === ours) {
+                if (previous)
+                    this.setClipboard(mime, previous);
+                else
+                    // Mutter can resurrect the last storable offer after unset_owner().
+                    // Keep an empty offer instead of leaving the full sentence behind.
+                    this.setClipboard(utf8, new Uint8Array());
+            }
+            return GLib.SOURCE_REMOVE;
+        };
+        const timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 350, restore);
+        this._restoreVoice = () => {
+            GLib.Source.remove(timer);
+            restore();
+        };
+        // The Wayland client must receive the new offer before the key event.
+        return new Promise(resolve => {
+            preview._after(60, () => {
+                if (this.clipSerial !== ours || global.display.get_focus_window() !== target) {
+                    resolve(false);
+                    return;
+                }
+                // Submit the Linux key codes directly. Reverse mapping a keysym
+                // through Mutter's current layout can silently drop the chord.
+                const ctrl = 29, shift = 42, v = 47;
+                const keys = isTerminalWmClass(target.get_wm_class()) ? [ctrl, shift, v] : [ctrl, v];
+                const kb = this._virtualKeyboard;
+                try {
+                    for (const code of keys)
+                        kb.notify_key(GLib.get_monotonic_time(), code, Clutter.KeyState.PRESSED);
+                } finally {
+                    for (const code of keys.reverse())
+                        kb.notify_key(GLib.get_monotonic_time(), code, Clutter.KeyState.RELEASED);
+                }
+                resolve(true);
+            });
+        });
     }
 
     getPlacementSnapshot() {
@@ -363,7 +451,7 @@ export class ClipboardBridge {
     }
 
     showNativePopup(x, y, itemsJson) {
-        if (this._destroyed)
+        if (this._destroyed || this.preview)
             return;
         let payload;
         try {
@@ -424,11 +512,11 @@ export class ClipboardBridge {
         this._selectionChangedId = this._selection.connect(
             'owner-changed',
             (_selection, selectionType, source) => {
-                if (this._destroyed || !this._enabled)
+                if (this._destroyed || selectionType !== Meta.SelectionType.SELECTION_CLIPBOARD)
                     return;
-                if (selectionType !== Meta.SelectionType.SELECTION_CLIPBOARD)
-                    return;
-                if (source && this._ownSources.has(source))
+                this.clipSerial++;
+                this.clipChangedUs = GLib.get_real_time();
+                if (!this._enabled || (source && this._ownSources.has(source)))
                     return;
 
                 const mimes = this._selection.get_mimetypes(
@@ -444,6 +532,7 @@ export class ClipboardBridge {
 
     _connectDisplaySignals() {
         this._focusWindowId = global.display.connect('notify::focus-window', () => {
+            this.focusChangedUs = GLib.get_real_time();
             if (this._destroyed)
                 return;
             const win = global.display.get_focus_window();
@@ -666,9 +755,46 @@ export class ClipboardBridge {
         }
     }
 
+    // The preview client and the existing Shell service are different connections
+    // in one Koe process. Do not display prompts from other desktop clients.
+    async _previewDictation(json, invocation) {
+        const processId = async name => {
+            const result = await Gio.DBus.session.call(
+                'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                'GetConnectionUnixProcessID', new GLib.Variant('(s)', [name]),
+                new GLib.VariantType('(u)'), Gio.DBusCallFlags.NONE, 1500, null);
+            return result.deepUnpack()[0];
+        };
+        const [caller, koe] = await Promise.all([
+            processId(invocation.get_sender()), processId('org.silverkurali.Koe.Shell'),
+        ]);
+        if (caller !== koe || this._destroyed || this.preview || !this.voiceEnabled ||
+            this.isNativePopupVisible() || this._restoreVoice) {
+            invocation.return_value(new GLib.Variant('(b)', [false]));
+            return;
+        }
+        const preview = new VoicePreview(this, json, accepted => {
+            this.preview = null;
+            invocation.return_value(new GLib.Variant('(b)', [accepted]));
+        });
+        this.preview = preview;
+        // The previous recognition can finish after a new recording has begun.
+        if (this.lastRecordingUs > preview.options.stopped_us ||
+            (preview.options.auto_submit &&
+            (!preview.target || this.focusChangedUs > preview.options.stopped_us))) {
+            preview.close(false);
+            return;
+        }
+        await preview.show().catch(() => preview.close(false));
+    }
+
     _exportDbus() {
         const self = this;
         const handler = {
+            PreviewDictationAsync([json], invocation) {
+                self._previewDictation(json, invocation).catch(() =>
+                    invocation.return_value(new GLib.Variant('(b)', [false])));
+            },
             GetClipboardFormats() {
                 return self.getClipboardFormats();
             },

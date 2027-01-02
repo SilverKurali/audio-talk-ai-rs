@@ -697,6 +697,7 @@ export default class KoeExtension extends Extension {
         if (!this._enabled)
             return;
 
+        this._clipboardBridge?.preview?.close(false);
         this._clipboardBridge?.setConfig({enabled: false});
         this._teardownProxy();
         this._capsule?.hide();
@@ -744,6 +745,7 @@ export default class KoeExtension extends Extension {
     }
 
     _applySnapshot(snapshot) {
+        this._clipboardBridge?.updateVoiceState(snapshot);
         this._indicator?.updateSnapshot(snapshot);
         this._capsule?.update(snapshot);
     }

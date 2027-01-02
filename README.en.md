@@ -29,6 +29,16 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** **voice-to-text input 
 > - **Buffered Automatic Failover** (`voice.backup_provider`): seamlessly retries using already-recorded audio if the primary provider disconnects, times out, or returns an error.
 > - **Custom Correction Replacements** (`voice.replacements`): applies single-pass longest-match text corrections and developer snippet expansions across all 16 engines.
 
+## Voice clipboard insertion (development build)
+
+Copy a **plain-text path** and say “交接文档放在，猫猫，叼过来，里面有下一步计划。” After recording, Koe replaces the command locally with a selectable path chip. “插入刚才那条” works without the cat animation. Ordinary dictation keeps its usual output behavior.
+
+- **Enter** confirms paste or copy-only mode. Click a chip or press **Tab** to choose another item with **↑ ↓** and **Enter**. **Esc** goes back or cancels. Prefix a command with “原样输入” to dictate it literally.
+- If the clipboard changes after recording, choose the item manually. Multiple commands can use file or URL hints to pick recent matching entries in copy order. Up to 16 slots and 12 recent text candidates are supported.
+- Insertions bypass speech corrections. Transcript history and future ASR context contain placeholders. Existing clipboard history preferences still apply. Images, file objects, protected data, suspected credentials and text over 1 MiB are excluded from automatic selection. Check before confirming as detection can miss sensitive content.
+- When the clipboard holds files, protected formats or data that cannot be backed up, the preview offers copy-only mode. Confirming replaces the clipboard. Press **Esc** to cancel.
+- Update the companion GNOME extension too. If preview is unavailable, commands will not auto-paste.
+
 ## Screenshots & Previews
 
 ### Native GNOME Shell 50 / 51 OSD Capsule & Top Bar Menu (Desktop Preview)

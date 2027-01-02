@@ -12,6 +12,7 @@ use crate::hotkey::{
     Combo, HotkeyEvent, HotkeyEventKind, KeyCode, Modifier, parse_hotkey, validate_voice_hotkey,
 };
 use crate::state::{AppState, TranscriptionEvent, VoiceState};
+use crate::voice_clip::{Draft, PreviewOptions};
 use crate::{
     AsrClient, AsrCommon, AsrError, AsrRegistry, AudioRecorder, AudioRecorderFactory,
     HotkeyRegistrar, OutputDispatcher,
@@ -115,6 +116,7 @@ struct ActiveSession {
     common: AsrCommon,
     is_streaming: bool,
     auto_submit: bool,
+    stopped_us: Option<u64>,
     user_stopped: bool,
     stopping: bool,
     stop_at: Option<Instant>,
@@ -133,6 +135,7 @@ struct DetachedSession {
     common: AsrCommon,
     is_streaming: bool,
     auto_submit: bool,
+    stopped_us: Option<u64>,
     user_stopped: bool,
     asr_client: Option<Arc<dyn AsrClient>>,
     connect_cancel: CancellationToken,
@@ -381,6 +384,20 @@ impl VoiceCoordinator {
         }
 
         debug!(combo = %evt.combo, kind = %evt.kind, mode = %self.mode, "handling voice hotkey");
+
+        // Record only the stop boundary, never read clipboard contents while recording.
+        let hold = self.mode == "hold";
+        if let Some(active) = self.active.as_mut()
+            && !active.stopping
+        {
+            if hold && evt.kind == HotkeyEventKind::KeyDown {
+                active.stopped_us = None;
+            } else if (hold && evt.kind == HotkeyEventKind::KeyUp)
+                || (!hold && evt.kind == HotkeyEventKind::KeyDown)
+            {
+                active.stopped_us.get_or_insert_with(now_us);
+            }
+        }
 
         match self.mode.as_str() {
             "hold" => match evt.kind {
@@ -668,6 +685,7 @@ impl VoiceCoordinator {
             common: common.clone(),
             is_streaming,
             auto_submit: self.auto_submit,
+            stopped_us: None,
             user_stopped: false,
             stopping: false,
             stop_at: None,
@@ -809,6 +827,7 @@ impl VoiceCoordinator {
             }
             active.stopping = false;
             active.user_stopped = false;
+            active.stopped_us = None;
             active.stop_at = None;
         }
         self.hold_released = false;
@@ -882,6 +901,7 @@ impl VoiceCoordinator {
             common: active.common,
             is_streaming: active.is_streaming,
             auto_submit: active.auto_submit,
+            stopped_us: active.stopped_us,
             user_stopped: active.user_stopped,
             asr_client: active.asr_client,
             connect_cancel: active.connect_cancel,
@@ -915,6 +935,7 @@ impl VoiceCoordinator {
             backup_cfg,
             session_id: session.session_id,
             started_at: session.started_at,
+            stopped_us: session.stopped_us,
             auto_submit: session.auto_submit,
         };
 
@@ -1011,6 +1032,7 @@ impl VoiceCoordinator {
             if let Some(client) = session.asr_client {
                 let mut primary_failure: Option<String> = None;
                 let mut skip_wait_final = false;
+                let mut received_final = false;
                 debug!(
                     session_id = session.session_id,
                     bytes = remaining.len(),
@@ -1077,7 +1099,10 @@ impl VoiceCoordinator {
                         tokio::select! {
                             wait_res = tokio::time::timeout(wait_timeout, client.wait_final()) => {
                                 match wait_res {
-                                    Ok(Ok(())) => debug!(session_id = session.session_id, "finish: ASR final received"),
+                                    Ok(Ok(())) => {
+                                        received_final = true;
+                                        debug!(session_id = session.session_id, "finish: ASR final received");
+                                    }
                                     Ok(Err(err)) => {
                                         debug!(session_id = session.session_id, "finish: ASR ended with {err}");
                                         if primary_failure.is_none() {
@@ -1105,10 +1130,17 @@ impl VoiceCoordinator {
 
                 let is_canceled = ledger.lock().unwrap().is_canceled(session.session_id);
                 let text = if is_canceled {
-                    String::new()
+                    Draft::default()
                 } else {
                     let raw_text = client.last_text();
-                    format_transcription(&raw_text, tidy_text, &hotwords, &replacements)
+                    let draft = format_transcription(&raw_text, tidy_text, &hotwords, &replacements);
+                    // Some engines keep the last partial even on a failed wait_final.
+                    // Preserve ordinary dictation recovery, but never act on a partial command.
+                    if !received_final && !draft.commands.is_empty() {
+                        Draft::default()
+                    } else {
+                        draft
+                    }
                 };
 
                 debug!(session_id = session.session_id, "finish: closing ASR client");
@@ -1128,6 +1160,7 @@ impl VoiceCoordinator {
                             session.started_at,
                             &session.provider_name,
                             session.auto_submit,
+                            session.stopped_us,
                             text,
                         );
                     } else if let Some(backup_cfg) = backup_cfg
@@ -1149,6 +1182,7 @@ impl VoiceCoordinator {
                             backup_cfg,
                             session_id: session.session_id,
                             started_at: session.started_at,
+                            stopped_us: session.stopped_us,
                             auto_submit: session.auto_submit,
                         };
                         match run_backup_failover(ctx, &primary_reason, recorded_pcm).await {
@@ -1368,21 +1402,31 @@ async fn wait_until_canceled(
     }
 }
 
+fn now_us() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_micros() as u64
+}
+
 fn format_transcription(
     raw_text: &str,
     tidy_text: bool,
     hotwords: &[String],
     replacements: &[TextReplacement],
-) -> String {
-    let mut out = if tidy_text {
-        crate::tidy_transcription(raw_text, hotwords)
-    } else {
-        raw_text.to_string()
-    };
-    if !replacements.is_empty() {
-        out = crate::apply_text_replacements(&out, replacements);
-    }
-    out
+) -> Draft {
+    Draft::parse(raw_text, |spoken| {
+        let text = if tidy_text {
+            crate::tidy_transcription(spoken, hotwords)
+        } else {
+            spoken.to_string()
+        };
+        if replacements.is_empty() {
+            text
+        } else {
+            crate::apply_text_replacements(&text, replacements)
+        }
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1394,9 +1438,46 @@ fn deliver_transcription(
     started_at: Instant,
     provider_name: &str,
     auto_submit: bool,
-    text: String,
+    stopped_us: Option<u64>,
+    draft: Draft,
 ) {
-    if !text.is_empty() && ledger.lock().unwrap().claim_output(session_id) {
+    if !draft.is_empty() && ledger.lock().unwrap().claim_output(session_id) {
+        if !draft.commands.is_empty() {
+            let Some(stopped_us) = stopped_us else {
+                // The primary connection may have failed before the user stopped.
+                return;
+            };
+            let cfg = state.current_config();
+            let options = PreviewOptions {
+                stopped_us,
+                auto_submit,
+                history_enabled: cfg.clipboard.enabled,
+                top: cfg.app.capsule_position == "top-center",
+            };
+            let state = state.clone();
+            let output = output.clone();
+            let provider = provider_name.to_owned();
+            let elapsed = started_at.elapsed();
+            tokio::spawn(async move {
+                match output.submit_preview(&draft, options).await {
+                    Ok(true) => {
+                        let text = draft.history();
+                        state.record_transcription_stats(&draft.parts.concat(), elapsed);
+                        state.emit_transcription(TranscriptionEvent {
+                            text,
+                            provider,
+                            duration_secs: elapsed.as_secs_f64(),
+                        });
+                    }
+                    Ok(false) => state.push_log("已取消剪贴板预览".into()),
+                    Err(_) => {
+                        state.push_log("未能交付剪贴板预览，请检查 Koe 桌面扩展和目标窗口".into())
+                    }
+                }
+            });
+            return;
+        }
+        let text = draft.history();
         let elapsed = started_at.elapsed();
         state.record_transcription_stats(&text, elapsed);
         state.emit_transcription(TranscriptionEvent {
@@ -1443,6 +1524,7 @@ struct FailoverContext {
     backup_cfg: AsrProviderConfig,
     session_id: u64,
     started_at: Instant,
+    stopped_us: Option<u64>,
     auto_submit: bool,
 }
 
@@ -1596,7 +1678,7 @@ async fn run_backup_failover(
     let text = format_transcription(&raw_text, ctx.tidy_text, &ctx.hotwords, &ctx.replacements);
     close_backup(backup_client).await;
 
-    if text.trim().is_empty() {
+    if text.is_empty() {
         return Err(combined_err("返回空结果"));
     }
 
@@ -1608,6 +1690,7 @@ async fn run_backup_failover(
         ctx.started_at,
         &backup_name,
         ctx.auto_submit,
+        ctx.stopped_us,
         text,
     );
     Ok(())
@@ -1914,12 +1997,23 @@ mod tests {
 
     #[derive(Default)]
     struct MockOutputDispatcher {
+        accept_preview: bool,
+        preview_calls: AtomicUsize,
         pasted: Mutex<Vec<String>>,
         copied: Mutex<Vec<String>>,
     }
 
     #[async_trait]
     impl OutputDispatcher for MockOutputDispatcher {
+        async fn submit_preview(
+            &self,
+            _draft: &Draft,
+            _options: PreviewOptions,
+        ) -> Result<bool, String> {
+            self.preview_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(self.accept_preview)
+        }
+
         async fn copy_clipboard(&self, text: &str) -> Result<(), String> {
             self.copied.lock().unwrap().push(text.to_string());
             Ok(())
@@ -1964,6 +2058,101 @@ mod tests {
                 .unwrap()
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn voice_clip_tidy_keeps_post_command_punctuation() {
+        let draft = format_transcription(
+            "交接文档放在，猫猫，叼过来，里面有下一步计划。",
+            true,
+            &[],
+            &[],
+        );
+        assert_eq!(draft.parts, ["交接文档放在", "，里面有下一步计划。"]);
+        let draft = format_transcription("地址，猫猫。叼过来，，再试一次。", true, &[], &[]);
+        assert_eq!(draft.parts, ["地址", "，再试一次。"]);
+        let draft = format_transcription(
+            "原样输入，猫猫，叼过来",
+            true,
+            &[],
+            &[TextReplacement {
+                from: "猫猫".into(),
+                to: "小猫".into(),
+            }],
+        );
+        assert_eq!(draft.history(), "猫猫，叼过来");
+    }
+
+    #[tokio::test]
+    async fn voice_clip_records_only_redacted_spoken_text_once() {
+        let dir = tempdir().unwrap();
+        let state = AppState::new(base_config("toggle", 0), dir.path().join("stats.json"));
+        let mut rx = state.transcription_rx();
+        let output: Arc<dyn OutputDispatcher> = Arc::new(MockOutputDispatcher {
+            accept_preview: true,
+            ..Default::default()
+        });
+        let ledger = Arc::new(Mutex::new(SessionLedger::default()));
+        for _ in 0..2 {
+            let draft = format_transcription("路径，插入刚才那条，确认。", true, &[], &[]);
+            deliver_transcription(
+                &state,
+                &output,
+                &ledger,
+                1,
+                Instant::now(),
+                "backup",
+                true,
+                Some(now_us()),
+                draft,
+            );
+        }
+        let event = tokio::time::timeout(Duration::from_secs(1), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.text, "路径〔剪贴板内容〕，确认。");
+        assert_eq!(state.recent_transcriptions(3), [event.text]);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn voice_clip_does_not_autopaste_or_log_unconfirmed_commands() {
+        let dir = tempdir().unwrap();
+        let state = AppState::new(base_config("toggle", 0), dir.path().join("stats.json"));
+        let output = Arc::new(MockOutputDispatcher::default());
+        let registry = Arc::new(MockAsrRegistry::with_clients(vec![MockAsrClient::new(
+            Duration::ZERO,
+            Duration::ZERO,
+            "交接文档放在，猫猫，叼过来，里面有下一步计划。",
+        )]));
+        let (tx, rx) = mpsc::channel(8);
+        let shutdown = CancellationToken::new();
+        let coord = VoiceCoordinator::new(
+            state.clone(),
+            registry,
+            Arc::new(MockRecorderFactory::new(0)),
+            Arc::new(MockHotkeyRegistrar::default()),
+            output.clone(),
+        );
+        let handle = tokio::spawn(coord.run(rx, shutdown.clone()));
+        for next in [VoiceState::Recording, VoiceState::Idle] {
+            tx.send(HotkeyEvent {
+                combo: parse_hotkey("F9").unwrap(),
+                kind: HotkeyEventKind::KeyDown,
+                at: Instant::now(),
+            })
+            .await
+            .unwrap();
+            wait_for_state(&state, next, Duration::from_secs(2)).await;
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(output.preview_calls.load(Ordering::SeqCst), 1);
+        assert!(state.recent_transcriptions(2).is_empty());
+        assert!(output.pasted.lock().unwrap().is_empty());
+        assert!(output.copied.lock().unwrap().is_empty());
+        shutdown.cancel();
+        handle.await.unwrap();
     }
 
     #[tokio::test]
@@ -4018,8 +4207,8 @@ mod tests {
 
     #[tokio::test]
     async fn voice_coordinator_auto_fails_over_to_backup_provider_using_recorded_pcm() {
-        // Case 1: primary fails during wait_final with empty text.
-        {
+        // Neither an empty reply nor a partial clipboard command is a final result.
+        for partial in ["", "交接文档放在，猫猫，叼过来"] {
             let dir = tempdir().unwrap();
             let mut cfg = failover_config();
             cfg.voice.replacements.push(crate::TextReplacement {
@@ -4035,6 +4224,7 @@ mod tests {
                 Some(AsrError::Network("socket reset".to_string())),
                 "",
             );
+            *primary.text_store.lock().unwrap() = partial.into();
             let backup = FailoverMockClient::new(Duration::ZERO, None, None, "回退 AS2 成功");
             let backup_pcm = backup.received_pcm.clone();
             let backup_closed = backup.closed.clone();

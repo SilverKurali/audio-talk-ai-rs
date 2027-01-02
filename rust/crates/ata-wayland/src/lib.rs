@@ -4,6 +4,7 @@ pub mod doctor;
 pub mod env;
 pub mod hotkey;
 pub mod recorder;
+mod voice_preview;
 
 pub use autotype::{WaylandOutputDispatcher, simulate_paste_shortcut_uinput};
 pub use clipboard::{clipboard_read, clipboard_write};

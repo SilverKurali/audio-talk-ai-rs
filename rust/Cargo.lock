@@ -282,10 +282,12 @@ dependencies = [
  "koe-copylite-core",
  "libc",
  "notify",
+ "serde_json",
  "tempfile",
  "tokio",
  "tokio-util",
  "tracing",
+ "zbus",
 ]
 
 [[package]]

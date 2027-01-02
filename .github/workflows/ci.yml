@@ -41,6 +41,10 @@ jobs:
           node --check packaging/gnome-extension/koe@silverkurali.org/extension.js
           node --check packaging/gnome-extension/koe@silverkurali.org/clipboardBridge.js
           node --check packaging/gnome-extension/koe@silverkurali.org/clipboardPopup.js
+          node --check packaging/gnome-extension/koe@silverkurali.org/voiceClip.js
+          node --check packaging/gnome-extension/koe@silverkurali.org/voiceCat.js
+          node --check packaging/gnome-extension/koe@silverkurali.org/voicePreview.js
+          node --test tests/voiceClip.test.mjs
           jq -e '.uuid == "koe@silverkurali.org" and (."shell-version" | index("50") != null and index("51") != null)' \
             packaging/gnome-extension/koe@silverkurali.org/metadata.json
           ! rg -q 'async\s+disable\b' packaging/gnome-extension/koe@silverkurali.org/

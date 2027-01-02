@@ -7,9 +7,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ata_core::OutputDispatcher;
 use async_trait::async_trait;
-use koe_copylite_core::{ClipboardSuppressor, DEFAULT_SUPPRESSION_COOLDOWN};
+use ata_core::OutputDispatcher;
+use koe_copylite_core::{ClipboardStore, ClipboardSuppressor, DEFAULT_SUPPRESSION_COOLDOWN};
 use tracing::debug;
 
 use crate::clipboard::{clipboard_read, clipboard_write};
@@ -62,8 +62,9 @@ const UI_DEV_SETUP: libc::c_ulong = ioc(1, b'U', 3, mem::size_of::<UinputSetup>(
 const UI_SET_EVBIT: libc::c_ulong = ioc(1, b'U', 100, mem::size_of::<libc::c_int>());
 const UI_SET_KEYBIT: libc::c_ulong = ioc(1, b'U', 101, mem::size_of::<libc::c_int>());
 
-#[derive(Debug, Default, Clone)]
+#[derive(Default, Clone)]
 pub struct WaylandOutputDispatcher {
+    store: Option<Arc<ClipboardStore>>,
     clipboard_suppressor: Option<Arc<ClipboardSuppressor>>,
 }
 
@@ -71,7 +72,13 @@ impl WaylandOutputDispatcher {
     pub fn with_clipboard_suppressor(suppressor: Arc<ClipboardSuppressor>) -> Self {
         Self {
             clipboard_suppressor: Some(suppressor),
+            store: None,
         }
+    }
+
+    pub fn with_history(mut self, store: Arc<ClipboardStore>) -> Self {
+        self.store = Some(store);
+        self
     }
 
     async fn paste_autotype_with<RFut, WFut, PFut>(
@@ -160,6 +167,14 @@ impl WaylandOutputDispatcher {
 
 #[async_trait]
 impl OutputDispatcher for WaylandOutputDispatcher {
+    async fn submit_preview(
+        &self,
+        draft: &ata_core::voice_clip::Draft,
+        options: ata_core::voice_clip::PreviewOptions,
+    ) -> Result<bool, String> {
+        crate::voice_preview::submit(self.store.clone(), draft, options).await
+    }
+
     async fn copy_clipboard(&self, text: &str) -> Result<(), String> {
         self.copy_clipboard_with(text, |s| async move { clipboard_write(&s).await })
             .await
