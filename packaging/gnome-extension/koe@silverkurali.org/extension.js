@@ -10,7 +10,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {ClipboardBridge} from './clipboardBridge.js';
-import {correctionLabel} from './voiceReactions.js';
+import {correctionLabel, recordingLabel} from './voiceReactions.js';
 import {VoiceBuddy} from './voiceBuddy.js';
 import {CompanionPicker} from './voiceDelivery.js';
 
@@ -144,7 +144,7 @@ class KoeCapsule {
         switch (snapshot.state) {
         case 'recording':
             waveClass = 'koe-wave koe-wave-recording';
-            primaryText = '正在录音';
+            primaryText = recordingLabel(snapshot);
             secondaryText = snapshot.partialText.trim();
             shouldPulse = true;
             break;
@@ -175,7 +175,7 @@ class KoeCapsule {
 
         this._wave.style_class = waveClass;
         const correction = correctionLabel(snapshot);
-        this._showCorrection(correction);
+        this._showCorrection(correction, primaryText);
         this._stateLabel.text = this._rewindSourceId ? correction : primaryText;
         this._partialLabel.clutter_text.ellipsize = snapshot.state === 'error'
             ? Pango.EllipsizeMode.END
@@ -202,7 +202,7 @@ class KoeCapsule {
 
     // Repeated streaming updates may include the same correction. Show it
     // once, without hiding the recording indicator or holding back the new text.
-    _showCorrection(detail) {
+    _showCorrection(detail, primaryText) {
         if (this._rewindDetail === detail)
             return;
         this._rewindDetail = detail;
@@ -228,7 +228,7 @@ class KoeCapsule {
         this._rewindSourceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1350, () => {
             this._rewindSourceId = 0;
             this._stateLabel.remove_style_class_name('koe-rewound');
-            this._stateLabel.text = '正在录音';
+            this._stateLabel.text = primaryText;
             this._buddy.finishRewind();
             this._reposition();
             return GLib.SOURCE_REMOVE;

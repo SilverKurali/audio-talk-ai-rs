@@ -1,4 +1,5 @@
 //! Only final ASR output passes through this parser. Clipboard data never enters it.
+use crate::forms::{Target, Task};
 use crate::voice_commands::{Action, CommandSet, VoiceCommands};
 use serde::Serialize;
 
@@ -16,6 +17,10 @@ pub struct Draft {
     sources: Vec<Source>,
     animated: Vec<bool>,
     pub hold: bool,
+    #[serde(skip)]
+    pub task: Option<Task>,
+    #[serde(skip)]
+    pub(crate) target: Target,
 }
 
 #[derive(Serialize)]
@@ -31,6 +36,15 @@ fn pause(c: char) -> bool {
 }
 
 impl Draft {
+    pub(crate) fn answer(text: &str, literal: bool, target: Target) -> Self {
+        Self {
+            parts: vec![text.to_owned()],
+            task: Some(Task::Answer { literal }),
+            target,
+            ..Self::default()
+        }
+    }
+
     pub fn summons_companion(&self) -> bool {
         self.animated.contains(&true) || self.hold
     }
@@ -65,7 +79,7 @@ impl Draft {
             let Some((action, end)) = rules.at(raw, i, false) else {
                 continue;
             };
-            if action == Action::Hold
+            if matches!(action, Action::Hold | Action::Pack | Action::Form)
                 && !raw[end..]
                     .chars()
                     .all(|ch| pause(ch) || matches!(ch, '。' | '！' | '!' | '.'))
@@ -87,6 +101,48 @@ impl Draft {
             if let Some(prefix) = rules.strip_literal(escape_prefix) {
                 spoken.push_str(&segment(prefix, start > 0));
                 spoken.push_str(command);
+            } else if matches!(action, Action::Pack | Action::Form) {
+                let prefix = &raw[..i];
+                // Form creation is a whole utterance. A voice note for the bag
+                // requires a clear pause and no other clipboard instructions.
+                if start != 0
+                    || !result.commands.is_empty()
+                    || (action == Action::Form && !before.is_empty())
+                    || (!before.is_empty()
+                        && !prefix.ends_with(|c: char| pause(c) || "。！!；;".contains(c)))
+                    || [
+                        "口令",
+                        "口令是",
+                        "口令叫",
+                        "口令为",
+                        "别",
+                        "介绍",
+                        "例如",
+                        "比如",
+                        "不要",
+                        "解释",
+                        "这句",
+                        "这句话",
+                        "原话",
+                        "说",
+                    ]
+                    .iter()
+                    .any(|w| {
+                        before
+                            .trim_end_matches(['。', '！', '!', '；', ';'])
+                            .ends_with(w)
+                    })
+                {
+                    continue;
+                }
+                result.task = Some(if action == Action::Pack {
+                    Task::Pack
+                } else {
+                    Task::StartReport
+                });
+                spoken.push_str(&format(before));
+                start = raw.len();
+                break;
             } else if action == Action::Hold {
                 spoken.push_str(&segment(before, start > 0));
                 result.hold = true;
@@ -167,7 +223,9 @@ impl Draft {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.commands.is_empty() && self.parts.iter().all(|part| part.trim().is_empty())
+        self.task.is_none()
+            && self.commands.is_empty()
+            && self.parts.iter().all(|part| part.trim().is_empty())
     }
 }
 

@@ -14,6 +14,7 @@ mod page_commands;
 pub mod page_doctor;
 pub mod page_history;
 mod page_projects;
+mod page_report;
 pub mod page_system;
 pub mod page_voice;
 mod voice_home;

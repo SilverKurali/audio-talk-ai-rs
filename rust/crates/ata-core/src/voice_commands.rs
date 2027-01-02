@@ -12,10 +12,12 @@ pub enum Action {
     Selection,
     Rewind,
     Literal,
+    Pack,
+    Form,
 }
 
 impl Action {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 9] = [
         Self::Fetch,
         Self::Excerpt,
         Self::Hold,
@@ -23,6 +25,8 @@ impl Action {
         Self::Selection,
         Self::Rewind,
         Self::Literal,
+        Self::Pack,
+        Self::Form,
     ];
 
     pub fn label(self) -> &'static str {
@@ -34,6 +38,8 @@ impl Action {
             Self::Selection => "插入选中内容",
             Self::Rewind => "语音倒带",
             Self::Literal => "原样输入",
+            Self::Pack => "打开背包",
+            Self::Form => "开始填表",
         }
     }
 }
@@ -51,6 +57,8 @@ pub struct VoiceCommands {
     pub selection: String,
     pub rewind: String,
     pub literal: String,
+    pub pack: String,
+    pub form: String,
 }
 
 impl VoiceCommands {
@@ -73,6 +81,8 @@ impl VoiceCommands {
             Selection => "插入选中内容 | 插入选中的内容".into(),
             Rewind => "倒带".into(),
             Literal => "原样输入".into(),
+            Pack => format!("{}，打个包", self.name()),
+            Form => "提交一个 Bug".into(),
         }
     }
 
@@ -86,7 +96,28 @@ impl VoiceCommands {
             Selection => &self.selection,
             Rewind => &self.rewind,
             Literal => &self.literal,
+            Pack => &self.pack,
+            Form => &self.form,
         }
+    }
+
+    /// The displayed sample follows the first active phrase, including its
+    /// user-chosen name. This also avoids advertising a legacy conflict.
+    pub fn example(&self, action: Action) -> Option<String> {
+        let set = self.active();
+        let custom = self.custom(action).trim();
+        let aliases = if custom.is_empty() {
+            self.inherited(action)
+        } else {
+            custom.to_owned()
+        };
+        aliases
+            .split(['|', '｜'])
+            .map(|p| self.expand(p).into_owned())
+            .find(|s| {
+                set.at(s, 0, action == Action::Rewind)
+                    .is_some_and(|(kind, _)| kind == action)
+            })
     }
 
     // A leading @ opts a full phrase back into nickname changes. An explicit
@@ -136,6 +167,18 @@ impl VoiceCommands {
                         "「{}」每种说法限 2 到 40 个字，@ 只能放在开头",
                         action.label()
                     ));
+                }
+                // Never disable an existing user vocabulary after an upgrade.
+                // If an old custom phrase already claimed a new default, omit
+                // that default. An explicit new override still reports conflicts.
+                if matches!(action, Action::Pack | Action::Form)
+                    && self.custom(action).trim().is_empty()
+                    && set
+                        .rules
+                        .iter()
+                        .any(|(_, prev)| word.contains(prev) || prev.contains(&word))
+                {
+                    continue;
                 }
                 for (other, prev) in &set.rules {
                     if word == *prev {
@@ -240,6 +283,28 @@ impl CommandSet {
             return Some((*action, text.len() - tail.len()));
         }
         None
+    }
+
+    pub(crate) fn answer<'a>(&self, raw: &'a str) -> (&'a str, bool) {
+        // Only an initial literal marker is special inside an answer. A mention
+        // of the normal clipboard or bag command must stay ordinary text.
+        for (pos, _) in raw.char_indices().take(256).skip(1) {
+            if raw[..pos].ends_with(|c: char| c.is_ascii_alphanumeric())
+                && raw[pos..].chars().next().is_some_and(|ch| !boundary(ch))
+            {
+                continue;
+            }
+            if self
+                .strip_literal(&raw[..pos])
+                .is_some_and(|p| p.trim().is_empty())
+            {
+                let literal = raw[pos..].trim_start_matches(pause);
+                if !literal.is_empty() {
+                    return (literal, true);
+                }
+            }
+        }
+        (raw, false)
     }
 
     pub(crate) fn strip_literal<'a>(&self, before: &'a str) -> Option<&'a str> {

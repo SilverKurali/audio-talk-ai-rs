@@ -64,6 +64,13 @@ impl ShellSnapshot {
         cfg: &Config,
         app: &ata_core::AppState,
     ) -> Self {
+        if app.desk.private_preview() {
+            let mut snapshot = Self::from_parts(doctor_healthy, status, "", cfg);
+            if doctor_healthy && status.state == VoiceState::Recording {
+                snapshot.detail = "填表中 · 只写入当前项".into();
+            }
+            return snapshot;
+        }
         if !doctor_healthy
             || !matches!(
                 status.state,
@@ -533,6 +540,26 @@ mod tests {
         assert_eq!(
             ShellSnapshot::from_parts(true, &rec, old, &cfg).partial_text,
             old
+        );
+    }
+
+    #[test]
+    fn draft_answers_do_not_broadcast_through_the_shell_snapshot() {
+        let cfg = Config::default();
+        let dir = tempfile::tempdir().unwrap();
+        let app = ata_core::AppState::new(cfg.clone(), dir.path().join("stats.json"));
+        let ticket = app.desk.capture();
+        let status = VoiceStatus {
+            state: VoiceState::Recording,
+            ..Default::default()
+        };
+        let live = ShellSnapshot::from_live(true, &status, "错误日志内容", &cfg, &app);
+        assert!(live.partial_text.is_empty());
+        assert!(live.detail.contains("填表"));
+        app.desk.pause(ticket);
+        assert_eq!(
+            ShellSnapshot::from_live(true, &status, "普通听写", &cfg, &app).partial_text,
+            "普通听写"
         );
     }
 

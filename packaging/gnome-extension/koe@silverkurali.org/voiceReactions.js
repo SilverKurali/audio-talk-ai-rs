@@ -1,3 +1,7 @@
+export function recordingLabel({detail = ''}) {
+    return detail.startsWith('填表中 · ') ? '正在填表' : '正在录音';
+}
+
 export function correctionLabel({state, detail = ''}) {
     if (state !== 'recording')
         return '';

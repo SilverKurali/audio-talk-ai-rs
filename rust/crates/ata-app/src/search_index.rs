@@ -183,6 +183,14 @@ pub const SEARCH_ENTRIES: &[SearchEntry] = &[
         keywords: "voice commands 自定义口令 自定义称呼 自定义命令 猫猫 小名 昵称 搭档 唤醒词 叼过来 帮我带上这段 帮我戴上这段 先帮我拿着 选区 倒带 原样输入",
     },
     SearchEntry {
+        id: "voice-report",
+        title: "语音填表",
+        path_label: "语音输入 → 语音填表",
+        page_id: "voice",
+        subpage_tag: Some("voice-report"),
+        keywords: "问题报告 提交一个 Bug 记录问题 反馈 复现步骤 预期结果 表单 report form Markdown",
+    },
+    SearchEntry {
         id: "voice-backpack",
         title: "猫猫背包",
         path_label: "语音输入 → 猫猫背包",

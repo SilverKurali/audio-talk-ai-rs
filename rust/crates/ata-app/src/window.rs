@@ -80,6 +80,7 @@ fn serialize_native_popup_payload(grouped: &GroupedItems, auto_paste: bool) -> O
 const KNOWN_SUBPAGE_TAGS: &[&str] = &[
     "clipboard-settings",
     "voice-backpack",
+    "voice-report",
     "accuracy-context",
     "accuracy-hotwords",
     "accuracy-commands",
@@ -89,7 +90,8 @@ const KNOWN_SUBPAGE_TAGS: &[&str] = &[
 ];
 
 struct AppUi {
-    _backpack: Rc<crate::page_backpack::BackpackPage>,
+    backpack: Rc<crate::page_backpack::BackpackPage>,
+    report: Rc<crate::page_report::ReportPage>,
     window: adw::ApplicationWindow,
     split_view: adw::NavigationSplitView,
     sidebar_list: gtk4::ListBox,
@@ -856,6 +858,36 @@ fn build_primary_ui(
     let nav = nav_view.clone();
     bag.connect_clicked(move |_| push_subpage_by_tag_safe(&nav, "voice-backpack"));
     tools.append(&bag);
+    let report_button = crate::desk_widgets::action("view-list-symbolic", "语音填表");
+    report_button.set_tooltip_text(Some("分三步填写问题报告，不会自动提交"));
+    let nav = nav_view.clone();
+    report_button.connect_clicked(move |_| push_subpage_by_tag_safe(&nav, "voice-report"));
+    tools.append(&report_button);
+    let back = ui_weak_slot.clone();
+    let collect = ui_weak_slot.clone();
+    let report = crate::page_report::ReportPage::new(
+        hooks.state.clone(),
+        toast_overlay.clone(),
+        initial_doctor.healthy(),
+        Rc::new(move || {
+            if let Some(ui) = back.borrow().as_ref().and_then(Weak::upgrade) {
+                ui.select_page("voice");
+            }
+        }),
+        Rc::new(move |markdown| {
+            if let Some(ui) = collect.borrow().as_ref().and_then(Weak::upgrade) {
+                ui.navigate_to("voice", Some("voice-backpack"));
+                ui.backpack
+                    .collect(ata_core::backpack::Source::Report(markdown));
+            }
+        }),
+    );
+    let form = Rc::downgrade(&report);
+    window.connect_is_active_notify(move |win| {
+        if let Some(page) = form.upgrade() {
+            page.focus_changed(win.is_active());
+        }
+    });
     let voice_page = VoicePage::new(
         hooks.state.clone(),
         &initial_doctor,
@@ -1145,6 +1177,7 @@ fn build_primary_ui(
     for page in [
         &voice_page.nav_page,
         &backpack.sheet.page,
+        &report.sheet.page,
         &clipboard_page.nav_page,
         &history_page.nav_page,
         &audio_page.nav_page,
@@ -1164,7 +1197,8 @@ fn build_primary_ui(
     }
 
     let ui = Rc::new(AppUi {
-        _backpack: backpack,
+        backpack,
+        report,
         window: window.clone(),
         split_view: split_view.clone(),
         sidebar_list: sidebar_list.clone(),
@@ -1174,6 +1208,45 @@ fn build_primary_ui(
         hold_guard: hold_guard.clone(),
     });
     *ui_weak_slot.borrow_mut() = Some(Rc::downgrade(&ui));
+
+    // Route local work on the GTK thread even after closing the main window
+    // to the background. Do not give a late result to a different question.
+    {
+        let weak = Rc::downgrade(&ui);
+        let state = hooks.state.clone();
+        let mut tasks = state.desk.subscribe();
+        glib::spawn_future_local(async move {
+            use ata_core::forms::Task;
+            loop {
+                let req = match tasks.recv().await {
+                    Ok(request) => request,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                };
+                let Some(ui) = weak.upgrade() else {
+                    break;
+                };
+                if !state.desk.current(req.target) {
+                    continue;
+                }
+                match req.task {
+                    Task::Pack => {
+                        ui.navigate_to("voice", Some("voice-backpack"));
+                        ui.window.present();
+                        if !req.text.trim().is_empty() {
+                            ui.backpack
+                                .collect(ata_core::backpack::Source::Voice(req.text));
+                        }
+                    }
+                    Task::StartReport => {
+                        ui.navigate_to("voice", Some("voice-report"));
+                        ui.window.present();
+                    }
+                    Task::Answer { literal } => ui.report.answer(req.target, &req.text, literal),
+                }
+            }
+        });
+    }
 
     // Dedicated action so clicking the startup diagnostics notification opens Diagnostics directly.
     let show_diag_action = gio::SimpleAction::new("show-diagnostics", None);
@@ -1441,6 +1514,7 @@ fn build_primary_ui(
                 match evt {
                     UiEvent::Status(status) => {
                         voice_page.update_status(&status);
+                        ui_ref.report.status(&status);
                         if status.state == VoiceState::Error {
                             let key = (status.session_id, status.detail.clone());
                             if last_notified_error.as_ref() != Some(&key)
@@ -1460,13 +1534,19 @@ fn build_primary_ui(
                         }
                     }
                     UiEvent::PartialText(text) => {
-                        voice_page.update_partial_text(&text);
+                        if state.desk.private_preview() {
+                            ui_ref.report.partial(&text);
+                            voice_page.update_partial_text("");
+                        } else {
+                            voice_page.update_partial_text(&text);
+                        }
                     }
                     UiEvent::Stats(stats) => {
                         voice_page.update_stats(stats);
                     }
                     UiEvent::Config(cfg) => {
                         voice_page.apply_config_to_widgets(&cfg);
+                        ui_ref.report.doctor(healthy_cell.get());
                         audio_page.apply_config_to_widgets(&cfg);
                         accuracy_page.apply_config_to_widgets(&cfg);
                         asr_page.apply_config_to_widgets(&cfg);
@@ -1486,6 +1566,7 @@ fn build_primary_ui(
                     }
                     UiEvent::Doctor(report) => {
                         healthy_cell.set(report.healthy());
+                        ui_ref.report.doctor(report.healthy());
                         voice_page.update_doctor(&report);
                         system_page.update_report(&report);
                         about_page.update_doctor(&report);
@@ -2166,6 +2247,17 @@ mod tests {
         assert!(should_bubble_escape_close_search(gdk::Key::Escape, true));
         assert!(!should_bubble_escape_close_search(gdk::Key::Escape, false));
         assert!(!should_bubble_escape_close_search(gdk::Key::Return, true));
+    }
+
+    #[test]
+    fn bug_form_is_discoverable_from_search() {
+        for query in ["语音填表", "问题报告", "提交一个 Bug"] {
+            let hit = resolve_search_activate_target(query).expect("report form");
+            assert_eq!(
+                navigation_target_tags(hit.page_id, hit.subpage_tag),
+                ["voice", "voice-report"]
+            );
+        }
     }
 
     #[test]

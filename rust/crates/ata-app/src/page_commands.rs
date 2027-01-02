@@ -13,7 +13,7 @@ pub(crate) struct CommandEditor {
     pub page: adw::NavigationPage,
     pub save: gtk4::Button,
     nickname: gtk4::Entry,
-    phrases: [(Action, gtk4::Entry); 7],
+    phrases: [(Action, gtk4::Entry); Action::ALL.len()],
     sample: gtk4::Entry,
     output: gtk4::Label,
     error: gtk4::Label,
@@ -37,6 +37,14 @@ fn try_phrase(text: &str, rules: &CommandSet) -> String {
         after.clear();
     }
     let output = draft.history();
+    match draft.task {
+        Some(ata_core::forms::Task::Pack) if output.trim().is_empty() => {
+            return "打开猫猫背包".into();
+        }
+        Some(ata_core::forms::Task::Pack) => return format!("放进背包 · {output}"),
+        Some(ata_core::forms::Task::StartReport) => return "开始填表 · 问题报告".into(),
+        _ => {}
+    }
     let kind = if draft.hold {
         "暂存纸条"
     } else if draft.summons_companion() {
@@ -122,7 +130,7 @@ impl CommandEditor {
         let buddy = adw::PreferencesGroup::builder()
             .title("搭档口令")
             .description(
-                "改称呼，下面三句一起变。自定义整句也可用 @ 代替称呼，例如「@，帮我带上」。",
+                "改称呼，下面四句一起变。自定义整句也可用 @ 代替称呼，例如「@，帮我带上」。",
             )
             .build();
         let plain = adw::PreferencesGroup::builder()
@@ -133,7 +141,7 @@ impl CommandEditor {
         nickname.set_placeholder_text(Some("猫猫"));
         let phrases = Action::ALL.map(|kind| {
             let group = match kind {
-                Action::Fetch | Action::Hold | Action::Excerpt => &buddy,
+                Action::Fetch | Action::Hold | Action::Excerpt | Action::Pack => &buddy,
                 _ => &plain,
             };
             (kind, field(group, kind.label(), 196))
@@ -236,7 +244,17 @@ impl CommandEditor {
     }
 
     pub fn values(&self) -> VoiceCommands {
-        let [fetch, excerpt, hold, insert, selection, rewind, literal] = self
+        let [
+            fetch,
+            excerpt,
+            hold,
+            insert,
+            selection,
+            rewind,
+            literal,
+            pack,
+            form,
+        ] = self
             .phrases
             .each_ref()
             .map(|(_, e)| e.text().trim().to_owned());
@@ -249,6 +267,8 @@ impl CommandEditor {
             selection,
             rewind,
             literal,
+            pack,
+            form,
         }
     }
 
@@ -307,6 +327,9 @@ mod tests {
         };
         let rules = cfg.compile().unwrap();
         for (sample, result) in [
+            ("小鲸鱼，打个包。", "打开猫猫背包"),
+            ("保存失败，小鲸鱼，打个包。", "放进背包 · 保存失败"),
+            ("提交一个 Bug。", "开始填表 · 问题报告"),
             ("路径，小鲸鱼，叼过来。", "搭档递送 · 路径〔剪贴板内容〕。"),
             ("小鲸鱼，叼过来。", "搭档递送 · 〔剪贴板内容〕"),
             ("插入刚才那条！", "直接预览 · 〔剪贴板内容〕"),

@@ -109,8 +109,13 @@ impl SessionLedger {
     }
 }
 
-struct ActiveSession {
+struct Route {
     project: crate::project::Scope,
+    target: crate::forms::Target,
+}
+
+struct ActiveSession {
+    route: Route,
     commands: Arc<CommandSet>,
     session_id: u64,
     session_gen: u64,
@@ -132,7 +137,7 @@ struct ActiveSession {
 }
 
 struct DetachedSession {
-    project: crate::project::Scope,
+    route: Route,
     commands: Arc<CommandSet>,
     session_id: u64,
     started_at: Instant,
@@ -625,6 +630,7 @@ impl VoiceCoordinator {
             return;
         };
         let is_streaming = self.is_provider_streaming(&provider_cfg);
+        let target = self.state.desk.recording_target();
 
         let device = if self.cfg.voice.device.is_empty() {
             None
@@ -669,7 +675,8 @@ impl VoiceCoordinator {
         ));
 
         let voice = &self.cfg.voice;
-        let hint = if voice.enabled
+        let hint = if !target.in_form()
+            && voice.enabled
             && voice.resay
             && voice.project_memory
             && voice.pinned_project.trim().is_empty()
@@ -683,7 +690,11 @@ impl VoiceCoordinator {
         } else {
             Default::default()
         };
-        let project = self.state.start_project(voice, hint);
+        let project = if target.in_form() {
+            Default::default()
+        } else {
+            self.state.start_project(voice, hint)
+        };
         let recent_turns = self
             .cfg
             .voice
@@ -698,7 +709,7 @@ impl VoiceCoordinator {
             hotwords: self.cfg.voice.hotwords.clone(),
             enable_ddc: self.cfg.voice.enable_ddc,
             context_prompt: self.cfg.voice.context_prompt.clone(),
-            recent_context: if recent_turns > 0 && project.name.is_empty() {
+            recent_context: if recent_turns > 0 && project.name.is_empty() && !target.in_form() {
                 self.state.recent_transcriptions(recent_turns)
             } else {
                 Vec::new()
@@ -706,7 +717,7 @@ impl VoiceCoordinator {
         };
 
         self.active = Some(ActiveSession {
-            project,
+            route: Route { project, target },
             commands: Arc::new(self.cfg.voice.commands.active().into_owned()),
             session_id,
             session_gen,
@@ -925,7 +936,7 @@ impl VoiceCoordinator {
         self.hold_released = false;
         self.stop_after_connect = false;
         Some(DetachedSession {
-            project: active.project,
+            route: active.route,
             commands: active.commands,
             session_id: active.session_id,
             started_at: active.started_at,
@@ -953,7 +964,7 @@ impl VoiceCoordinator {
         self.publish_status().await;
 
         let ctx = FailoverContext {
-            project: session.project,
+            route: session.route,
             commands: session.commands,
             state: self.state.clone(),
             registry: self.asr_registry.clone(),
@@ -1170,7 +1181,7 @@ impl VoiceCoordinator {
                     prepare_with_commands(
                         &state,
                         &session.commands,
-                        &session.project,
+                        &session.route,
                         &raw_text,
                         received_final,
                         tidy_text,
@@ -1208,7 +1219,7 @@ impl VoiceCoordinator {
                         && !recorded_pcm.is_empty()
                     {
                         let ctx = FailoverContext {
-                            project: session.project,
+                            route: session.route,
                             commands: session.commands,
                             state: state.clone(),
                             registry,
@@ -1455,18 +1466,34 @@ fn now_us() -> u64 {
 fn prepare_with_commands(
     state: &AppState,
     commands: &CommandSet,
-    project: &crate::project::Scope,
+    route: &Route,
     raw: &str,
     received_final: bool,
     tidy: bool,
     words: &[String],
     rules: &[TextReplacement],
 ) -> (Draft, crate::resay::Evidence) {
+    if !state.desk.current(route.target) {
+        return Default::default();
+    }
+    if route.target.in_form() {
+        if !received_final || raw.trim().is_empty() {
+            return Default::default();
+        }
+        let (answer, literal) = commands.answer(raw);
+        return (
+            Draft::answer(answer, literal, route.target),
+            Default::default(),
+        );
+    }
+    let project = &route.project;
     // On a failed wait_final some engines retain a provisional hypothesis.
     // Keep the existing recovery path, without acting on commands or learning.
     if !received_final {
-        let draft = format_with_commands(raw, tidy, words, rules, commands);
-        if draft.requires_shell()
+        let mut draft = format_with_commands(raw, tidy, words, rules, commands);
+        draft.target = route.target;
+        if draft.task.is_some()
+            || draft.requires_shell()
             || crate::rewind::correct_times_with(raw, commands).1.is_some()
             || state.resay_in(raw, commands, project).hint().is_some()
         {
@@ -1477,10 +1504,11 @@ fn prepare_with_commands(
         return (draft, evidence);
     }
     let mut corrected = state.resay_in(raw, commands, project);
-    let draft = format_with_commands(&corrected.text, tidy, words, rules, commands);
+    let mut draft = format_with_commands(&corrected.text, tidy, words, rules, commands);
+    draft.target = route.target;
     corrected
         .evidence
-        .restrict(project, !draft.requires_shell());
+        .restrict(project, !draft.requires_shell() && draft.task.is_none());
     corrected
         .evidence
         .retain_delivered(draft.parts.first().map(String::as_str).unwrap_or_default());
@@ -1523,7 +1551,22 @@ fn deliver_transcription(
     draft: Draft,
     evidence: crate::resay::Evidence,
 ) {
-    if !draft.is_empty() && ledger.lock().unwrap().claim_output(session_id) {
+    if !draft.is_empty()
+        && state.desk.current(draft.target)
+        && ledger.lock().unwrap().claim_output(session_id)
+    {
+        if let Some(task) = draft.task {
+            if stopped_us.is_some()
+                && !state.desk.deliver(crate::forms::Request {
+                    task,
+                    text: draft.history(),
+                    target: draft.target,
+                })
+            {
+                state.push_log("本机草稿页面不可用，未向原窗口发送文字。".into());
+            }
+            return;
+        }
         let local_only = evidence.local_only();
         if draft.requires_shell() {
             let Some(stopped_us) = stopped_us else {
@@ -1605,7 +1648,7 @@ fn deliver_transcription(
 }
 
 struct FailoverContext {
-    project: crate::project::Scope,
+    route: Route,
     commands: Arc<CommandSet>,
     state: Arc<AppState>,
     registry: Arc<dyn AsrRegistry>,
@@ -1775,7 +1818,7 @@ async fn run_backup_failover(
     let (text, evidence) = prepare_with_commands(
         &ctx.state,
         &ctx.commands,
-        &ctx.project,
+        &ctx.route,
         &raw_text,
         true,
         ctx.tidy_text,
@@ -2190,7 +2233,10 @@ mod tests {
         prepare_with_commands(
             state,
             &state.commands(),
-            &state.project_scope(),
+            &Route {
+                project: state.project_scope(),
+                target: state.desk.target(),
+            },
             raw,
             final_result,
             tidy,
@@ -2389,6 +2435,77 @@ mod tests {
         state.accept_resay(state.resay(raw).evidence);
         assert_eq!(state.resay(short).text, short);
         assert!(state.recent_transcriptions(10).is_empty());
+    }
+
+    #[tokio::test]
+    async fn local_tasks_are_single_delivery_without_paste_history_or_learning() {
+        use crate::forms::Task;
+        let dir = tempdir().unwrap();
+        let state = AppState::new(Config::default(), dir.path().join("stats.json"));
+        let mut desk = state.desk.subscribe();
+        let mut history = state.transcription_rx();
+        let io = Arc::new(MockOutputDispatcher::default());
+        let output: Arc<dyn OutputDispatcher> = io.clone();
+        let ledger = Arc::new(Mutex::new(SessionLedger::default()));
+        let dispatch = |id, raw: &str, final_result| {
+            let (draft, evidence) =
+                prepare_transcription(&state, raw, final_result, false, &[], &[]);
+            deliver_transcription(
+                &state,
+                &output,
+                &ledger,
+                id,
+                Instant::now(),
+                "fake",
+                true,
+                Some(100),
+                draft,
+                evidence,
+            );
+        };
+        dispatch(1, "猫猫打个包", false);
+        assert!(desk.try_recv().is_err());
+        dispatch(2, "保存失败，猫猫，打个包。", true);
+        dispatch(2, "保存失败，猫猫，打个包。", true);
+        let pack = desk.try_recv().unwrap();
+        assert_eq!(pack.task, Task::Pack);
+        assert_eq!(pack.text, "保存失败");
+        assert!(desk.try_recv().is_err());
+        dispatch(3, "提交一个 Bug。", true);
+        assert_eq!(desk.try_recv().unwrap().task, Task::StartReport);
+        let ticket = state.desk.capture();
+        dispatch(4, "猫猫，叼过来。", true);
+        let answer = desk.try_recv().unwrap();
+        assert_eq!(answer.target, ticket);
+        assert_eq!(answer.task, Task::Answer { literal: false });
+        assert_eq!(answer.text, "猫猫，叼过来。");
+        dispatch(5, "原样输入，上一项。", true);
+        let answer = desk.try_recv().unwrap();
+        assert_eq!(answer.task, Task::Answer { literal: true });
+        assert_eq!(answer.text, "上一项。");
+        dispatch(6, "还没说完", false);
+        let (late, evidence) = prepare_transcription(&state, "迟到的回答", true, false, &[], &[]);
+        state.desk.pause(ticket);
+        deliver_transcription(
+            &state,
+            &output,
+            &ledger,
+            7,
+            Instant::now(),
+            "fake",
+            true,
+            Some(100),
+            late,
+            evidence,
+        );
+        tokio::task::yield_now().await;
+        assert!(desk.try_recv().is_err());
+        assert!(history.try_recv().is_err());
+        assert!(state.recent_transcriptions(5).is_empty());
+        assert!(state.word_list().is_empty());
+        assert!(io.pasted.lock().unwrap().is_empty());
+        assert!(io.copied.lock().unwrap().is_empty());
+        assert_eq!(io.preview_calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
@@ -4254,7 +4371,10 @@ mod tests {
             prepare_with_commands(
                 &state,
                 &state.commands(),
-                &project,
+                &Route {
+                    project: project.clone(),
+                    target: state.desk.target(),
+                },
                 raw,
                 done,
                 false,

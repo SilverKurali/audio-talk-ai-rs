@@ -380,6 +380,10 @@ impl BackpackPage {
         self.toast.add_toast(adw::Toast::new(text));
     }
 
+    pub fn collect(&self, source: Source) {
+        self.submit(Job::Add(vec![source]));
+    }
+
     fn submit(&self, job: Job) {
         if self.jobs.try_send(job).is_err() {
             self.message("背包正忙，请稍后重试。");
@@ -406,9 +410,13 @@ impl BackpackPage {
             "确认清单，再打包"
         });
         let cfg = self.state.current_config();
-        self.sheet.detail.set_text(&format!(
-            "在任意窗口说「截图中有报错，{}，打个包」，把这句说明收进来。",
-            cfg.voice.commands.name()
+        let sample = cfg
+            .voice
+            .commands
+            .example(ata_core::voice_commands::Action::Pack);
+        self.sheet.detail.set_text(&sample.map_or_else(
+            || "可以添加文件、截图或说明。请在自定义口令里设置打开背包的说法。".to_owned(),
+            |phrase| format!("试说「保存时报错，{phrase}」，把这句说明收进来。"),
         ));
         self.stats
             .set_text(&format!("已用 {}  /  64 MiB", size(total)));

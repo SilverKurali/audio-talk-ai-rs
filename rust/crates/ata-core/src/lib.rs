@@ -1,6 +1,7 @@
 pub mod backpack;
 pub mod config;
 pub mod crypto;
+pub mod forms;
 pub mod history;
 pub mod hotkey;
 pub mod project;

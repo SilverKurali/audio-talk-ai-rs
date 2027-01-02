@@ -177,6 +177,7 @@ fn save_persisted_stats(path: &Path, stats: VoiceStats) {
 const MAX_RECENT_TRANSCRIPTIONS: usize = 20;
 
 pub struct AppState {
+    pub desk: crate::forms::Desk,
     status_tx: watch::Sender<VoiceStatus>,
     partial_text_tx: watch::Sender<String>,
     stats_tx: watch::Sender<VoiceStats>,
@@ -216,6 +217,7 @@ impl AppState {
         let (log_tx, _) = broadcast::channel(256);
         let (transcription_tx, _) = broadcast::channel(64);
         Arc::new(Self {
+            desk: Default::default(),
             status_tx,
             partial_text_tx,
             stats_tx,

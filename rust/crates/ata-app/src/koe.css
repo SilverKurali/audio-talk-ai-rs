@@ -111,3 +111,10 @@ window.koe.contrast {--koe-line: currentColor;}
 .koe .koe-dropzone { border: 2px dashed var(--koe-line); border-radius: 16px;
     color: var(--koe-mute); padding: 22px 16px; }
 .koe .koe-archive { background: var(--koe-light); color: var(--koe-ink); }
+
+.koe .koe-fields button:checked {
+    background: var(--koe-light); color: var(--koe-mark); font-weight: 800;
+    box-shadow: inset 0 -2px 0 var(--koe-mark);
+}
+.koe .koe-summary .title {font-size: 9.5pt; color: var(--koe-mark); font-weight: 700;}
+.koe .koe-summary .subtitle {font-size: 11.5pt; color: var(--koe-ink); opacity: 1;}

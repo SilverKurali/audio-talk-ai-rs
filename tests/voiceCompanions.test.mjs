@@ -181,6 +181,14 @@ test('action atlases have 9 measured, unclipped RGBA frames per character', asyn
     }
 });
 
+test('capsule names an active private field without echoing arbitrary detail', async () => {
+    const {recordingLabel} = await reactions();
+    assert.equal(recordingLabel({detail: '填表中 · 只写入当前项'}), '正在填表');
+    assert.equal(recordingLabel({detail: '已纠正 · Wayland'}), '正在录音');
+    assert.equal(recordingLabel({detail: '普通句子包含填表中'}), '正在录音');
+    assert.equal(recordingLabel({}), '正在录音');
+});
+
 test('only live time and term corrections get a temporary caption', async () => {
     const {correctionLabel} = await reactions();
     for (const detail of ['已纠正 · Wayland', '已倒带 · 四点']) {
