@@ -41,10 +41,12 @@ pub(super) async fn submit(
     draft: &Draft,
     options: PreviewOptions,
 ) -> Result<bool, String> {
-    if draft.commands.is_empty() || draft.commands.len() > 16 {
+    if draft.is_empty() || !draft.requires_shell() || draft.commands.len() > 16 {
         return Err("口令数量不在支持范围内".into());
     }
-    let history = if let Some(store) = store.filter(|_| options.history_enabled) {
+    let history = if let Some(store) =
+        store.filter(|_| options.history_enabled && !draft.commands.is_empty())
+    {
         tokio::task::spawn_blocking(move || {
             recent_text(&store, options.history_enabled, options.stopped_us)
         })
@@ -64,7 +66,12 @@ pub(super) async fn submit(
                 Some("org.gnome.Shell"),
                 BRIDGE_OBJECT_PATH,
                 Some(BRIDGE_INTERFACE),
-                "PreviewDictation",
+                // A previous Shell version must never paste a note by mistake.
+                if draft.hold {
+                    "HoldDictation"
+                } else {
+                    "PreviewDictation"
+                },
                 &(request,),
             )
             .await

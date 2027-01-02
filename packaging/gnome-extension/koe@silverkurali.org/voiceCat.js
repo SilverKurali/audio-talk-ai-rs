@@ -1,9 +1,3 @@
-import Clutter from 'gi://Clutter';
-import St from 'gi://St';
-import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-
-import {deliveryMotion} from './voiceCatMotion.js';
-
 const INK = [0.14, 0.17, 0.23];
 const CREAM = [1, 0.97, 0.89];
 const PEACH = [1, 0.68, 0.39];
@@ -12,8 +6,7 @@ const MINT = [0.46, 0.93, 0.79];
 const WHITE = [1, 1, 1];
 const FLOOR = 63;
 
-function drawDelivery(cr, p, target, holdsNote) {
-    const {goalX, goalY, width, height} = target;
+export function drawCat(cr, p, {goalY}, holdsNote) {
     const fill = (color, outline = 0) => {
         cr.setSourceRGB(...color);
         if (!outline)
@@ -43,17 +36,6 @@ function drawDelivery(cr, p, target, holdsNote) {
         cr.setSourceRGB(...color);
         cr.setLineWidth(width);
         cr.stroke();
-    };
-    const spark = (x, y, radius, color) => {
-        if (radius < 0.2)
-            return;
-        for (let i = 0; i < 8; i++) {
-            const angle = i * Math.PI / 4;
-            const r = i % 2 ? radius * 0.32 : radius;
-            cr.lineTo(x + r * Math.cos(angle), y + 1.25 * r * Math.sin(angle));
-        }
-        cr.closePath();
-        fill(color);
     };
     cr.setLineCap(1);
     cr.setLineJoin(1);
@@ -111,7 +93,7 @@ function drawDelivery(cr, p, target, holdsNote) {
         cr.save();
         cr.translate(5 + side * 12, -16);
         cr.scale(side, 1);
-        cr.rotate(0.12 * step + 0.18 * wave);
+        cr.rotate(0.12 * step + 0.18 * wave + (p.ear ?? 0) * (side > 0 ? .32 : -.19));
         cr.moveTo(-7, -1);
         cr.curveTo(-2, -8, 4, -15, 7, -13);
         cr.curveTo(9, -11, 9, -3, 9, 5);
@@ -183,6 +165,21 @@ function drawDelivery(cr, p, target, holdsNote) {
         cr.restore();
     }
     cr.restore();
+}
+
+export function drawLanding(cr, p, {goalX, goalY, width, height}) {
+    const spark = (x, y, radius, color) => {
+        if (radius < 0.2)
+            return;
+        for (let i = 0; i < 8; i++) {
+            const angle = i * Math.PI / 4;
+            const r = i % 2 ? radius * 0.32 : radius;
+            cr.lineTo(x + r * Math.cos(angle), y + 1.25 * r * Math.sin(angle));
+        }
+        cr.closePath();
+        cr.setSourceRGB(...color);
+        cr.fill();
+    };
     if (p.glow > 0) {
         const edge = width / 2;
         const dx = Math.max(0, edge - 10);
@@ -200,50 +197,4 @@ function drawDelivery(cr, p, target, holdsNote) {
         spark(goalX + edge - 12, goalY + 13, 6 * p.glow, MINT);
         spark(goalX + edge - 3, goalY + 6, 3.8 * p.glow, WHITE);
     }
-}
-
-export function deliverNote(card, chip, hasText) {
-    const settings = St.Settings.get();
-    if (!settings.enable_animations || (St.ReducedMotion &&
-        settings.reduced_motion === St.ReducedMotion.REDUCE))
-        return null;
-    const scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
-    const [left, top] = card.get_transformed_position();
-    const [cx, cy] = chip.get_transformed_position();
-    const goalX = (cx + chip.width / 2 - left) / scale;
-    const goalY = (cy + chip.height / 2 - top - card.height) / scale;
-    const target = {goalX, goalY, width: chip.width / scale, height: chip.height / scale};
-    const motion = deliveryMotion(card.width / scale, goalX, goalY, hasText);
-    const area = new St.DrawingArea({reactive: false, width: card.width,
-        height: card.height + 70 * scale});
-    area.set_position(left, top);
-    Main.uiGroup.add_child(area);
-    const timeline = new Clutter.Timeline({actor: area, duration: motion.duration});
-    let done = false;
-    const stop = () => {
-        if (done)
-            return;
-        done = true;
-        timeline.stop();
-        chip.opacity = 255;
-        area.destroy();
-    };
-    timeline.connect('new-frame', () => area.queue_repaint());
-    timeline.connect('completed', stop);
-    area.connect('repaint', canvas => {
-        const cr = canvas.get_context();
-        const t = timeline.get_progress() * motion.duration;
-        const p = motion.pose(t);
-        try {
-            if (hasText)
-                chip.opacity = Math.round(197 + 58 * p.landed);
-            cr.scale(scale, scale);
-            cr.translate(0, card.height / scale);
-            drawDelivery(cr, p, target, hasText && t <= motion.toss);
-        } finally {
-            cr.$dispose();
-        }
-    });
-    timeline.start();
-    return stop;
 }

@@ -5,8 +5,12 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {choices, initialSelection, safeText, canConfirm, canRestore, compose, label, textMime} from './voiceClip.js';
-import {deliverNote} from './voiceCat.js';
+import {
+    alternatives, choices, initialSelection, safeText, canConfirm, canRestore, compose,
+    label, previewParts, textMime,
+} from './voiceClip.js';
+import {animationSlot} from './voiceCompanions.js';
+import {deliverNote, motionReduced, stageHeight} from './voiceDelivery.js';
 
 const verticalBox = style => new St.BoxLayout({
     orientation: Clutter.Orientation.VERTICAL, style_class: style,
@@ -22,15 +26,19 @@ const button = (text, style, action) => {
 };
 
 export class VoicePreview {
-    constructor(bridge, payload, reply) {
+    constructor(bridge, payload, reply, mode = 'insert') {
         this.bridge = bridge;
-        [this.draft, this.options, this.history] = JSON.parse(payload);
+        this.hold = mode === 'hold';
+        this.recall = mode === 'recall';
+        [this.draft, this.options, this.history] = payload;
         if (!Array.isArray(this.draft.commands) || !Array.isArray(this.draft.parts) ||
-            !this.draft.commands.length || this.draft.commands.length > 16 ||
+            (!this.draft.commands.length && mode === 'insert') || this.draft.commands.length > 16 ||
             this.draft.parts.length !== this.draft.commands.length + 1 ||
             !Array.isArray(this.history) || this.history.length > 12)
             throw new Error('Invalid dictation');
         this.reply = reply;
+        this.companion = bridge.picker.selected.id;
+        this.deliverySlot = motionReduced() ? -1 : animationSlot(this.draft.commands);
         this.target = global.display.get_focus_window();
         this.slot = 0;
         this.index = -1;
@@ -58,6 +66,8 @@ export class VoicePreview {
     async show() {
         if (Main.overview.visible)
             return this.close(false);
+        if (this.hold && !this.draft.commands.length)
+            return this.close(this.bridge.notes.add(this.draft.parts[0], this.companion));
         this._after(90000, () => this.close(false));
         this._watch(Main.overview, 'showing', () => this.close(false));
         this._watch(Main.layoutManager, 'monitors-changed', () => this.close(false));
@@ -66,6 +76,10 @@ export class VoicePreview {
             if (win && win !== this.target)
                 this.close(false);
         });
+        if (this.recall) {
+            this.values = [];
+            return this._open();
+        }
         this.serial = this.bridge.clipSerial;
         const changed = this.bridge.clipChangedUs > this.options.stopped_us;
         const live = changed ? null : await this._readText();
@@ -77,6 +91,7 @@ export class VoicePreview {
         this.items = choices(stale ? null : live, this.history);
         this.history = null;
         this.values = initialSelection(this.draft, this.items, !stale && safeText(live));
+        this.slot = Math.max(0, this.values.indexOf(null));
         this._open();
     }
 
@@ -113,6 +128,7 @@ export class VoicePreview {
     }
 
     _open() {
+        this.bridge.picker.buddy.block('preview', true);
         this.area = Main.layoutManager.getWorkAreaForMonitor(global.display.get_current_monitor());
         this.scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
         this.width = Math.min(700 * this.scale, this.area.width - 32);
@@ -138,18 +154,18 @@ export class VoicePreview {
         if (!this.grab)
             return this.close(false);
         this.card.grab_key_focus();
-        const cat = this.draft.commands.findIndex(c => c.startsWith('猫'));
-        if (cat >= 0) {
+        const slot = this.deliverySlot;
+        if (slot >= 0) {
             this._after(24, () => {
-                if (this.index < 0 && this.card && this.chips[cat]?.mapped)
-                    this.stopCat = deliverNote(this.card, this.chips[cat], !!this.values[cat]);
+                if (this.index < 0 && this.card && this.chips[slot]?.mapped)
+                    this.stopDelivery = deliverNote(this.card, this.chips[slot], !!this.values[slot], this.companion);
             });
         }
     }
 
     _render() {
-        this.stopCat?.();
-        this.stopCat = null;
+        this.stopDelivery?.();
+        this.stopDelivery = null;
         this.card.destroy_all_children();
         this.chips = [];
         const scroll = new St.ScrollView({overlay_scrollbars: true});
@@ -157,7 +173,7 @@ export class VoicePreview {
         const content = verticalBox('koe-voice-lines');
         scroll.set_child(content);
         this.card.add_child(scroll);
-        const available = this.width - 52 * this.scale;
+        const available = this.width - 42 * this.scale; // Card padding and borders.
         let row = null;
         let used = 0;
         const append = actor => {
@@ -173,7 +189,7 @@ export class VoicePreview {
             row.add_child(actor);
             used += width + 6 * this.scale;
         };
-        this.draft.parts.forEach((text, i) => {
+        previewParts(this.draft).forEach(({spoken: text, suffix}, i) => {
             if (text) {
                 const part = new St.Label({text, y_align: Clutter.ActorAlign.CENTER});
                 part.clutter_text.line_wrap = true;
@@ -186,9 +202,19 @@ export class VoicePreview {
                 return;
             const chip = button(this.values[i] ? label(this.values[i], 40) + '  ▾' : '选择文本  ▾',
                 'koe-voice-chip' + (this.slot === i ? ' active' : ''), () => this._pick(i));
-            chip.set_style('max-width: ' + Math.floor(available / this.scale) + 'px;');
             this.chips.push(chip);
-            append(chip);
+            const group = new St.BoxLayout();
+            group.add_child(chip);
+            let max = available;
+            if (suffix) {
+                const mark = new St.Label({text: suffix, y_align: Clutter.ActorAlign.CENTER});
+                content.add_child(mark);
+                max -= mark.get_preferred_width(-1)[1];
+                content.remove_child(mark);
+                group.add_child(mark);
+            }
+            chip.set_style('max-width: ' + Math.floor(max / this.scale) + 'px;');
+            append(group);
         });
         const selecting = this.index >= 0;
         if (selecting) {
@@ -213,38 +239,45 @@ export class VoicePreview {
         const maxHeight = Math.floor(this.area.height * 0.54);
         scroll.set_height(Math.min(maxHeight, content.get_preferred_height(available)[1] + 4));
         const footer = new St.BoxLayout({style_class: 'koe-voice-footer'});
-        const ready = canConfirm(this.values);
-        this.paste = this.options.auto_submit && !this.copyFallback &&
+        const ready = this.recall || canConfirm(this.values);
+        this.paste = !this.hold && this.options.auto_submit && !!this.target && !this.copyFallback &&
             canRestore(this.bridge.getClipboardFormats());
         const hint = selecting ? `${this.index + 1} / ${this.menu.length}    ↑ ↓ 选择  ·  Enter 选中` :
             !ready ? this.reason ?? '请补全未选择的文本' :
-            this.options.auto_submit && !this.paste ? '无法安全上屏，复制将替换剪贴板' : 'Tab 换一条';
+            this.hold ? '暂存到灵感纸条  ·  Tab 换一条' :
+            this.options.auto_submit && !this.paste ? '无法安全上屏，复制将替换剪贴板' :
+            this.recall ? '灵感纸条  ·  使用后保留' : 'Tab 换一条';
         footer.add_child(new St.Label({text: hint, style_class: 'koe-voice-hint',
             x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
         footer.add_child(button(selecting ? '返回  Esc' : '取消  Esc', 'koe-voice-cancel',
             () => this._key(Clutter.KEY_Escape)));
-        const action = button(selecting ? '选中' : this.paste ? '上屏  Enter' : '复制  Enter',
+        const action = button(selecting ? '选中' : this.hold ? '暂存  Enter' :
+            this.paste ? '上屏  Enter' : '复制  Enter',
             'koe-voice-ok', () => this._key(Clutter.KEY_Return));
         action.reactive = selecting || ready;
         action.opacity = action.reactive ? 255 : 100;
         footer.add_child(action);
         this.card.add_child(footer);
         const height = this.card.get_preferred_height(this.width)[1];
+        const bottom = this.deliverySlot < 0 ? 72 : stageHeight(this.companion) + 2;
         this.card.set_position(Math.round(this.area.x + (this.area.width - this.width) / 2),
             Math.round(this.area.y + (this.options.top ? 50 * this.scale :
-                this.area.height - height - 72 * this.scale)));
+                Math.max(0, this.area.height - height - bottom * this.scale))));
     }
 
     _pick(slot) {
+        if (this.recall)
+            return;
         this.slot = slot;
-        this.menu = [...this.items, this.draft.commands[slot]];
+        this.menu = [...alternatives(this.draft, this.items, slot), this.draft.commands[slot]];
         this.index = Math.max(0, this.menu.indexOf(this.values[slot]));
         this._render();
     }
 
     _select(n) {
         this.values[this.slot] = this.menu[n];
-        this.slot = (this.slot + 1) % this.values.length;
+        const missing = this.values.indexOf(null);
+        this.slot = missing < 0 ? (this.slot + 1) % this.values.length : missing;
         this.index = -1;
         this._render();
     }
@@ -266,7 +299,7 @@ export class VoicePreview {
         } else if (key === Clutter.KEY_Return || key === Clutter.KEY_KP_Enter) {
             if (this.index >= 0)
                 this._select(this.index);
-            else if (canConfirm(this.values))
+            else if (this.recall || canConfirm(this.values))
                 this._confirm();
             else
                 this._pick(this.values.indexOf(null));
@@ -274,8 +307,8 @@ export class VoicePreview {
     }
 
     _dismiss() {
-        this.stopCat?.();
-        this.stopCat = null;
+        this.stopDelivery?.();
+        this.stopDelivery = null;
         if (this.grab)
             Main.popModal(this.grab);
         this.grab = null;
@@ -287,10 +320,13 @@ export class VoicePreview {
         if (this.submitting)
             return;
         this.submitting = true;
-        const text = compose(this.draft, this.values);
+        const text = this.recall ? this.draft.parts[0] : compose(this.draft, this.values);
+        if (this.hold)
+            return this.close(this.bridge.notes.add(text, this.companion));
         this._dismiss();
         this._after(45, () => {
-            if (this.options.auto_submit && (!this.target || global.display.get_focus_window() !== this.target))
+            if (this.options.auto_submit && (!this.recall || this.target) &&
+                (!this.target || global.display.get_focus_window() !== this.target))
                 return this.close(false);
             this.bridge.commitVoiceText(text, this.target, this.paste)
                 .catch(() => false)
@@ -314,6 +350,7 @@ export class VoicePreview {
         const reply = this.reply;
         this.reply = null;
         this._dismiss();
+        this.bridge.picker.buddy.block('preview', false);
         for (const [obj, id] of this.connections)
             obj.disconnect(id);
         this.connections = [];

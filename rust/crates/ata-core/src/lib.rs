@@ -2,6 +2,7 @@ pub mod config;
 pub mod crypto;
 pub mod history;
 pub mod hotkey;
+pub mod rewind;
 pub mod state;
 pub mod tidy;
 pub mod tracker;

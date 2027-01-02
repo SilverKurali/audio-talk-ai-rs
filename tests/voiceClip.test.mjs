@@ -59,3 +59,78 @@ test('paste needs a restorable clipboard, including no original owner', async ()
         ['application/octet-stream'], ['x-special/gnome-copied-files']])
         assert.equal(canRestore(formats), false);
 });
+
+const src = '  fn read() {\n    log::error!("oops");\n}  ';
+const log = 'error[E0308]: mismatched types\n --> src/main.rs:2:3';
+const url = 'https://example.org/errors?q=error#log';
+const mixed = parts => ({parts, commands: parts.slice(1).map(() => '猫猫叼过来')});
+
+test('source, compiler errors, tracebacks, URLs and paths each go to their own slot', () => {
+    const file = '/home/silver/Error Log/示例.rs';
+    const draft = mixed(['把代码', '放到文件', '，报错是', '，参考链接', '。']);
+    for (const error of [log, 'TypeError: undefined is not a function', 'Traceback (most recent call last):\n  File "a.py"\nKeyError: 2']) {
+        const items = [src, url, error, file];
+        assert.deepEqual(initialSelection(draft, items, true), [src, file, error, url]);
+        assert.deepEqual(initialSelection(draft, [...items].reverse(), true), [src, file, error, url]);
+    }
+});
+
+test('neutral multiline text and copied prose never fill missing code or error slots', () => {
+    const draft = mixed(['先看代码', '，错误信息是', '。']);
+    const items = ['要点一\n要点二', 'We can fix this error later.', '普通文字；', url];
+    assert.deepEqual(initialSelection(draft, items, true), [null, null]);
+    assert.deepEqual(initialSelection(draft, [src, ...items], true), [src, null]);
+    assert.deepEqual(initialSelection(draft, [log, ...items], true), [null, log]);
+    assert.deepEqual(initialSelection(draft, [src, log], false), [null, null]);
+});
+
+test('single slot keeps the actual clipboard, multi-slot offers matching alternatives first', async () => {
+    const {alternatives} = await import('../packaging/gnome-extension/koe@silverkurali.org/voiceClip.js');
+    const parts = ['代码是', '，日志是', '。'];
+    const items = [url, src, log, 'const id = 1;', 'unrelated'];
+    assert.deepEqual(initialSelection(mixed(['代码', '。']), items, true), [url]);
+    assert.deepEqual(alternatives(mixed(parts), items, 0), [src, 'const id = 1;', url, log, 'unrelated']);
+    assert.deepEqual(alternatives(mixed(parts), items, 1), [log, url, src, 'const id = 1;', 'unrelated']);
+    assert.deepEqual(alternatives(mixed(['比较', '和', '。']), items, 1), items);
+    assert.equal(items[0], url);
+});
+
+test('closing punctuation stays attached to the preceding chip only in the preview', async () => {
+    const {previewParts} = await import('../packaging/gnome-extension/koe@silverkurali.org/voiceClip.js');
+    const pair = mixed(['查看（', '），报错是', '。']);
+    const values = ['/tmp/a', log];
+    const before = compose(pair, values);
+    assert.deepEqual(previewParts(pair), [
+        {spoken: '查看（', suffix: '），'}, {spoken: '报错是', suffix: '。'}, {spoken: '', suffix: ''},
+    ]);
+    assert.equal(compose(pair, values), before);
+    assert.deepEqual(previewParts(draft), [
+        {spoken: '交接文档放在', suffix: '，'}, {spoken: '里面有下一步计划。', suffix: ''},
+    ]);
+});
+
+test('temporary notes can cycle, join in order, and delete without overwriting originals', async () => {
+    const {NoteDeck} = await import('../packaging/gnome-extension/koe@silverkurali.org/voiceClip.js');
+    const notes = new NoteDeck();
+    assert.equal(notes.add('token=123456'), false);
+    assert.equal(notes.add('   '), false);
+    assert.equal(notes.add('x'.repeat(4097)), false);
+    assert.equal(notes.add('补测试'), true);
+    assert.equal(notes.add('  const x = 42;  '), true);
+    assert.equal(notes.current, '  const x = 42;  ');
+    assert.equal(notes.join(), true);
+    assert.equal(notes.current, '补测试\n  const x = 42;  ');
+    notes.remove();
+    assert.equal(notes.current, '  const x = 42;  ');
+    notes.cycle();
+    assert.equal(notes.current, '补测试');
+    notes.cycle();
+    assert.equal(notes.current, '  const x = 42;  ');
+    for (const v of ['a','b','c']) assert.equal(notes.add(v), true);
+    assert.equal(notes.add('d'), false);
+    assert.equal(notes.join(), false);
+    assert.equal(notes.current, 'c');
+    notes.clear();
+    assert.equal(notes.current, undefined);
+    assert.equal(notes.join(), false);
+});

@@ -10,6 +10,8 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {ClipboardBridge} from './clipboardBridge.js';
+import {VoiceBuddy} from './voiceBuddy.js';
+import {CompanionPicker} from './voiceDelivery.js';
 
 const BUS_NAME = 'org.silverkurali.Koe.Shell';
 const OBJECT_PATH = '/org/silverkurali/Koe/Shell';
@@ -61,11 +63,14 @@ function unpackSnapshot(raw) {
  * Non-focus-stealing GNOME Shell OSD recording capsule mounted on uiGroup.
  */
 class KoeCapsule {
-    constructor() {
+    constructor(buddy) {
+        this._buddy = buddy;
         this._visible = false;
         this._position = 'bottom-center';
         this._pulseSourceId = 0;
         this._pulseDimmed = false;
+        this._rewindSourceId = 0;
+        this._rewindDetail = '';
 
         this._container = new St.BoxLayout({
             style_class: 'osd-window koe-capsule',
@@ -160,7 +165,10 @@ class KoeCapsule {
             : 'bottom-center';
 
         this._dot.style_class = dotClass;
-        this._stateLabel.text = primaryText;
+        const correction = snapshot.state === 'recording' && snapshot.detail.startsWith('已倒带 · ')
+            ? snapshot.detail : '';
+        this._showCorrection(correction);
+        this._stateLabel.text = this._rewindSourceId ? correction : primaryText;
         this._partialLabel.clutter_text.ellipsize = snapshot.state === 'error'
             ? Pango.EllipsizeMode.END
             : Pango.EllipsizeMode.START;
@@ -181,6 +189,42 @@ class KoeCapsule {
             this._stopPulse();
 
         this._showAndPosition();
+        this._buddy.voice(snapshot, !!this._rewindSourceId);
+    }
+
+    // Repeated streaming updates may include the same correction. Show it
+    // once, without hiding the recording dot or holding back the new text.
+    _showCorrection(detail) {
+        if (this._rewindDetail === detail)
+            return;
+        this._rewindDetail = detail;
+        if (this._rewindSourceId)
+            GLib.Source.remove(this._rewindSourceId);
+        this._rewindSourceId = 0;
+        this._partialLabel.remove_all_transitions();
+        this._partialLabel.opacity = 255;
+        this._partialLabel.translation_x = 0;
+        this._stateLabel.remove_style_class_name('koe-rewound');
+        if (!detail)
+            return;
+
+        this._stateLabel.add_style_class_name('koe-rewound');
+        if (this._animationsEnabled()) {
+            this._partialLabel.translation_x = 12;
+            this._partialLabel.opacity = 80;
+            this._partialLabel.ease({
+                translation_x: 0, opacity: 255, duration: 210,
+                mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+            });
+        }
+        this._rewindSourceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1350, () => {
+            this._rewindSourceId = 0;
+            this._stateLabel.remove_style_class_name('koe-rewound');
+            this._stateLabel.text = '正在录音';
+            this._buddy.finishRewind();
+            this._reposition();
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     _animationsEnabled() {
@@ -296,6 +340,8 @@ class KoeCapsule {
     }
 
     hide() {
+        this._buddy.voice(null, false);
+        this._showCorrection('');
         this._stopPulse();
         if (!this._visible)
             return;
@@ -326,6 +372,7 @@ class KoeCapsule {
     }
 
     destroy() {
+        this._showCorrection('');
         this._visible = false;
         this._stopPulse();
 
@@ -390,6 +437,7 @@ class KoeIndicator {
             this._actions.onOpenClipboard();
         });
         this._button.menu.addMenuItem(this._clipboardItem);
+        this._button.menu.addMenuItem(actions.picker.item);
 
         this._statusItem = new PopupMenu.PopupMenuItem('状态：Koe 未运行', {
             reactive: false,
@@ -551,7 +599,12 @@ export default class KoeExtension extends Extension {
         this._proxyCancellable = null;
         this._watchId = 0;
 
+        this._picker = new CompanionPicker();
+        this._buddy = new VoiceBuddy(this._picker);
+        this._picker.buddy = this._buddy;
+        this._picker.item.menu.addMenuItem(this._buddy.item);
         this._clipboardBridge = new ClipboardBridge({
+            picker: this._picker,
             serviceName: CLIPBOARD_BUS_NAME,
             objectPath: CLIPBOARD_OBJECT_PATH,
             interfaceName: CLIPBOARD_INTERFACE_NAME,
@@ -560,8 +613,9 @@ export default class KoeExtension extends Extension {
         });
         this._clipboardBridge.enable({enabled: false});
 
-        this._capsule = new KoeCapsule();
+        this._capsule = new KoeCapsule(this._buddy);
         this._indicator = new KoeIndicator(this.uuid, {
+            picker: this._picker,
             onOpenOrToggle: () => {
                 if (this._proxy)
                     this._callMethod('ToggleWindow');
@@ -604,6 +658,8 @@ export default class KoeExtension extends Extension {
     disable() {
         this._enabled = false;
 
+        this._picker?.dismiss();
+        this._picker = null;
         this._clipboardBridge?.destroy();
         this._clipboardBridge = null;
 
@@ -638,6 +694,8 @@ export default class KoeExtension extends Extension {
             this._capsule.destroy();
             this._capsule = null;
         }
+        this._buddy?.destroy();
+        this._buddy = null;
 
         if (this._indicator) {
             this._indicator.destroy();
@@ -698,6 +756,7 @@ export default class KoeExtension extends Extension {
             return;
 
         this._clipboardBridge?.preview?.close(false);
+        this._clipboardBridge?.notes.clear();
         this._clipboardBridge?.setConfig({enabled: false});
         this._teardownProxy();
         this._capsule?.hide();
@@ -745,6 +804,8 @@ export default class KoeExtension extends Extension {
     }
 
     _applySnapshot(snapshot) {
+        if (snapshot.state === 'recording' || snapshot.state === 'connecting')
+            this._picker?.dismiss();
         this._clipboardBridge?.updateVoiceState(snapshot);
         this._indicator?.updateSnapshot(snapshot);
         this._capsule?.update(snapshot);

@@ -5,6 +5,7 @@ import Meta from 'gi://Meta';
 
 import {canRestore, textMime} from './voiceClip.js';
 import {VoicePreview} from './voicePreview.js';
+import {VoiceNotes} from './voiceNotes.js';
 import {ClipboardOverlayPopup} from './clipboardPopup.js';
 
 export const DEFAULT_SERVICE_NAME = 'org.silverkurali.Koe.ClipboardBridge';
@@ -48,6 +49,10 @@ function buildInterfaceXml(interfaceName) {
     return `
 <node>
   <interface name="${interfaceName}">
+    <method name="HoldDictation">
+      <arg type="s" direction="in" name="payload"/>
+      <arg type="b" direction="out" name="accepted"/>
+    </method>
     <method name="PreviewDictation">
       <arg type="s" direction="in" name="payload"/>
       <arg type="b" direction="out" name="accepted"/>
@@ -145,7 +150,9 @@ export class ClipboardBridge {
         popupWmClass = DEFAULT_POPUP_WM_CLASS,
         popupTitle = DEFAULT_POPUP_TITLE,
         onClipboardChanged = null,
+        picker,
     } = {}) {
+        this.picker = picker;
         this._serviceName = serviceName;
         this._objectPath = objectPath;
         this._interfaceName = interfaceName;
@@ -174,6 +181,7 @@ export class ClipboardBridge {
         this.recording = false;
         this.voiceEnabled = true;
         this.preview = null;
+        this.notes = new VoiceNotes(text => this._recallNote(text), this.picker.buddy);
         this._restoreVoice = null;
         this._ownSources = new WeakSet();
         this._cancellables = new Set();
@@ -211,7 +219,8 @@ export class ClipboardBridge {
         this._enabled = Boolean(enabled);
     }
 
-    updateVoiceState({voiceEnabled, state}) {
+    updateVoiceState({voiceEnabled, state, autoSubmit, capsulePosition}) {
+        this._noteOptions = {auto_submit: !!autoSubmit, top: capsulePosition === 'top-center'};
         const recording = state === 'connecting' || state === 'recording';
         if (recording && !this.recording)
             this.lastRecordingUs = GLib.get_real_time();
@@ -228,6 +237,7 @@ export class ClipboardBridge {
         if (this._destroyed)
             return;
         this.preview?.close(false);
+        this.notes.clear();
         this._restoreVoice?.();
         this._destroyed = true;
         this._enabled = false;
@@ -757,7 +767,7 @@ export class ClipboardBridge {
 
     // The preview client and the existing Shell service are different connections
     // in one Koe process. Do not display prompts from other desktop clients.
-    async _previewDictation(json, invocation) {
+    async _previewDictation(json, invocation, hold = false) {
         const processId = async name => {
             const result = await Gio.DBus.session.call(
                 'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
@@ -773,14 +783,16 @@ export class ClipboardBridge {
             invocation.return_value(new GLib.Variant('(b)', [false]));
             return;
         }
-        const preview = new VoicePreview(this, json, accepted => {
+        this.picker.dismiss();
+        const payload = JSON.parse(json);
+        const preview = new VoicePreview(this, payload, accepted => {
             this.preview = null;
             invocation.return_value(new GLib.Variant('(b)', [accepted]));
-        });
+        }, hold ? 'hold' : 'insert');
         this.preview = preview;
         // The previous recognition can finish after a new recording has begun.
         if (this.lastRecordingUs > preview.options.stopped_us ||
-            (preview.options.auto_submit &&
+            (!hold && preview.options.auto_submit &&
             (!preview.target || this.focusChangedUs > preview.options.stopped_us))) {
             preview.close(false);
             return;
@@ -788,9 +800,25 @@ export class ClipboardBridge {
         await preview.show().catch(() => preview.close(false));
     }
 
+    _recallNote(text) {
+        if (this._destroyed || this.preview || this.recording || this._restoreVoice ||
+            this.isNativePopupVisible() || !this._noteOptions)
+            return;
+        const payload = [{parts: [text], commands: []}, this._noteOptions, []];
+        const preview = new VoicePreview(this, payload, () => {
+            this.preview = null;
+        }, 'recall');
+        this.preview = preview;
+        preview.show().catch(() => preview.close(false));
+    }
+
     _exportDbus() {
         const self = this;
         const handler = {
+            HoldDictationAsync([json], invocation) {
+                self._previewDictation(json, invocation, true).catch(() =>
+                    invocation.return_value(new GLib.Variant('(b)', [false])));
+            },
             PreviewDictationAsync([json], invocation) {
                 self._previewDictation(json, invocation).catch(() =>
                     invocation.return_value(new GLib.Variant('(b)', [false])));

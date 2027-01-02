@@ -12,11 +12,55 @@ export function choices(live, history) {
     return [...new Set([live, ...history].filter(safeText))];
 }
 
+// Anchored markers distinguish diagnostics from calls such as log::error!().
+// Keep matching bounded on the Shell thread. Never modify the source text.
 const kinds = [
-    {hint: /文件|路径|目录/, pattern: /^(?:\/|\.{1,2}\/|~\/)[^\n\r]+$/},
-    {hint: /网址|链接|网站/, pattern: /^https?:\/\/\S+$/i},
-    {hint: /代码|报错|日志/, pattern: /[{};\n]|\berror\b|traceback/i},
+    {hint: /网址|链接|网站|\burl\b/i, patterns: [/^https?:\/\/\S+$/i]},
+    {hint: /文件|路径|目录/, patterns: [/^(?:\/(?!\/)|\.{1,2}\/|~\/)[^\n\r]+$/]},
+    {
+        hint: /报错|日志|错误信息|异常信息|堆栈/,
+        patterns: [
+            /^[ \t]*(?:\w*(?:error|exception)|fatal|panic|报错|错误)(?:\[\w+\])?[:： ]/im,
+            /^[ \t]*(?:traceback \(most recent call last\)|thread .+ panicked at)/im,
+            /^[ \t]*\[(?:error|warn|info|debug|fatal)\]/im,
+        ],
+    },
+    {
+        hint: /代码|源码|函数|脚本/,
+        patterns: [
+            /^[ \t]*(?:(?:pub|async|export|public|static) +)*(?:fn|def|function|class|const|let|var|import|return|struct) +\S/m,
+            /^[ \t]*(?:\x60{3}|#!\/|#include\b|[\w.]+[ \t]*=(?!=)\s*\S|[\w.]+\([^\n]*\)[ \t]*$)/m,
+            /[{};][ \t]*$/m,
+        ],
+    },
 ];
+
+function classify(text) {
+    const start = text.slice(0, 4096);
+    return kinds.find(k => k.patterns.some(pattern => pattern.test(start)));
+}
+
+// One shared cue ("比较两个文件") can govern all slots. With mixed cues
+// require an unambiguous hint immediately before the corresponding command.
+function slotHints(draft) {
+    const hints = draft.parts.map(part => kinds.filter(k => k.hint.test(part)));
+    const all = new Set(hints.flat());
+    if (!all.size)
+        return null;
+    if (all.size === 1)
+        return Array(draft.commands.length).fill(all.values().next().value);
+    return draft.commands.map((_, i) => hints[i].length === 1 ? hints[i][0] : null);
+}
+
+export function alternatives(draft, items, slot) {
+    const hint = slotHints(draft)?.[slot];
+    if (!hint)
+        return items;
+    const matches = [], others = [];
+    for (const item of items)
+        (classify(item) === hint ? matches : others).push(item);
+    return [...matches, ...others];
+}
 
 export function initialSelection(draft, items, liveAvailable) {
     const count = draft.commands.length;
@@ -26,18 +70,16 @@ export function initialSelection(draft, items, liveAvailable) {
     if (count === 1)
         return [items[0]];
 
-    // A shared cue ("比较两个文件") can govern several slots. When cues differ,
-    // use the words immediately preceding each slot and never reuse an item.
-    const hints = draft.parts.map(part => kinds.filter(k => k.hint.test(part)));
-    const all = new Set(hints.flat());
-    if (!all.size) {
+    const hints = slotHints(draft);
+    if (!hints) {
         selected[count - 1] = items[0];
         return selected;
     }
-    const remaining = items.map(text => ({text, kind: kinds.find(k => k.pattern.test(text))}));
+    const remaining = items.map(text => ({text, kind: classify(text)}));
     for (let i = count - 1; i >= 0; i--) {
-        const kind = all.size === 1 ? [...all][0] : hints[i].length === 1 ? hints[i][0] : null;
-        const index = remaining.findIndex(item => item.kind === kind);
+        if (!hints[i])
+            continue;
+        const index = remaining.findIndex(item => item.kind === hints[i]);
         if (index >= 0)
             selected[i] = remaining.splice(index, 1)[0].text;
     }
@@ -46,6 +88,18 @@ export function initialSelection(draft, items, liveAvailable) {
 
 export function canConfirm(values) {
     return values.length > 0 && values.every(safeText);
+}
+
+// The layout may wrap between actors, but never before a closing mark.
+// Keep the original draft intact for matching hints, output and history.
+export function previewParts(draft) {
+    const parts = draft.parts.map(spoken => ({spoken, suffix: ''}));
+    for (let i = 1; i < parts.length; i++) {
+        const suffix = parts[i].spoken.match(/^[，、。！：；？.,:;!?）】」”’)\]》…]{1,4}/u)?.[0] ?? '';
+        parts[i - 1].suffix = suffix;
+        parts[i].spoken = parts[i].spoken.slice(suffix.length);
+    }
+    return parts;
 }
 
 export function label(value, limit = 32) {
@@ -91,4 +145,49 @@ export function canRestore(formats) {
     if (formats.some(m => /passwordmanagerhint|sensitive|secret|copied-files|^text\/uri-list/i.test(m)))
         return false;
     return !formats.length || !!textMime(formats) || formats.some(m => m.startsWith('image/'));
+}
+
+// A small in-memory stack. Joining always creates a new note so the two
+// original fragments are still available if the order was wrong.
+export class NoteDeck {
+    constructor() {
+        this.clear();
+    }
+
+    get current() {
+        return this.items[this.index];
+    }
+
+    get count() {
+        return this.items.length;
+    }
+
+    add(text) {
+        if (this.count >= 5 || !safeText(text) || text.length > 8192 || Array.from(text).length > 4096)
+            return false;
+        this.index = this.items.push(text) - 1;
+        return true;
+    }
+
+    cycle() {
+        if (this.count)
+            this.index = (this.index + this.count - 1) % this.count;
+    }
+
+    join() {
+        if (this.count < 2)
+            return false;
+        const previous = (this.index + this.count - 1) % this.count;
+        return this.add(this.items[previous] + '\n' + this.current);
+    }
+
+    remove() {
+        this.items.splice(this.index, 1);
+        this.index = Math.max(0, this.index - 1);
+    }
+
+    clear() {
+        this.items = [];
+        this.index = 0;
+    }
 }

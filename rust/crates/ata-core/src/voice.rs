@@ -487,7 +487,11 @@ impl VoiceCoordinator {
                                     state.push_log(format!("❌ ASR 错误: {err}"));
                                 } else if !res.text.is_empty() {
                                     if res.is_final {
-                                        state.push_log(format!("🎤 最终: {}", res.text));
+                                        if res.text.contains('猫') && Draft::parse(&res.text, str::to_owned).hold {
+                                            state.push_log("🎤 收到纸条口令".to_string());
+                                        } else {
+                                            state.push_log(format!("🎤 最终: {}", res.text));
+                                        }
                                     }
                                     let guard = partial_guard.lock().unwrap();
                                     if *guard == session_id {
@@ -1133,17 +1137,24 @@ impl VoiceCoordinator {
                     Draft::default()
                 } else {
                     let raw_text = client.last_text();
-                    let draft = format_transcription(&raw_text, tidy_text, &hotwords, &replacements);
+                    let draft =
+                        format_transcription(&raw_text, tidy_text, &hotwords, &replacements);
                     // Some engines keep the last partial even on a failed wait_final.
                     // Preserve ordinary dictation recovery, but never act on a partial command.
-                    if !received_final && !draft.commands.is_empty() {
+                    if !received_final
+                        && (draft.requires_shell()
+                            || crate::rewind::correct_times(&raw_text).1.is_some())
+                    {
                         Draft::default()
                     } else {
                         draft
                     }
                 };
 
-                debug!(session_id = session.session_id, "finish: closing ASR client");
+                debug!(
+                    session_id = session.session_id,
+                    "finish: closing ASR client"
+                );
                 match tokio::time::timeout(timeouts.close_client, client.close()).await {
                     Ok(Ok(())) => {}
                     Ok(Err(err)) => debug!("close ASR client error: {err}"),
@@ -1415,7 +1426,8 @@ fn format_transcription(
     hotwords: &[String],
     replacements: &[TextReplacement],
 ) -> Draft {
-    Draft::parse(raw_text, |spoken| {
+    let (spoken_text, _) = crate::rewind::correct_times(raw_text);
+    Draft::parse(&spoken_text, |spoken| {
         let text = if tidy_text {
             crate::tidy_transcription(spoken, hotwords)
         } else {
@@ -1442,7 +1454,7 @@ fn deliver_transcription(
     draft: Draft,
 ) {
     if !draft.is_empty() && ledger.lock().unwrap().claim_output(session_id) {
-        if !draft.commands.is_empty() {
+        if draft.requires_shell() {
             let Some(stopped_us) = stopped_us else {
                 // The primary connection may have failed before the user stopped.
                 return;
@@ -1460,6 +1472,12 @@ fn deliver_transcription(
             let elapsed = started_at.elapsed();
             tokio::spawn(async move {
                 match output.submit_preview(&draft, options).await {
+                    // A held thought belongs only to this Shell session, never
+                    // to the transcription history or the next ASR context.
+                    Ok(true) if draft.hold => state.push_log("已暂存灵感纸条".into()),
+                    Ok(false) | Err(_) if draft.hold => {
+                        state.push_log("未暂存纸条，请检查桌面扩展或纸条容量".into())
+                    }
                     Ok(true) => {
                         let text = draft.history();
                         state.record_transcription_stats(&draft.parts.concat(), elapsed);
@@ -2061,6 +2079,69 @@ mod tests {
     }
 
     #[test]
+    fn rewind_corrects_a_single_time_in_place_before_clipboard_insertion() {
+        for (raw, expected) in [
+            ("明天下午三点开会，倒带，四点。", "明天下午四点开会。"),
+            (
+                "上午 9:30 签到。倒带，10:45，别迟到！",
+                "上午 10:45 签到，别迟到！",
+            ),
+            ("约在十点半，倒带，下午两点。", "约在下午两点。"),
+            ("咱们下午三点见倒带四点", "咱们下午四点见"),
+            (
+                "我们下午三点开会，倒带，上午九点半，倒带，十点。",
+                "我们上午十点开会。",
+            ),
+            (
+                "五点出门，倒带，五点二十分，顺路买咖啡。",
+                "五点二十分出门，顺路买咖啡。",
+            ),
+            ("明天15:00见，倒带，16:00。", "明天16:00见。"),
+            ("原样输入，倒带，四点。", "倒带，四点。"),
+        ] {
+            let draft = format_transcription(raw, false, &[], &[]);
+            assert_eq!(draft.history(), expected, "{raw}");
+            assert!(draft.commands.is_empty());
+        }
+        let draft = format_transcription(
+            "三点开会，倒带，四点，资料放在，猫猫叼过来。",
+            true,
+            &[],
+            &[],
+        );
+        assert_eq!(draft.history(), "四点开会，资料放在〔剪贴板内容〕。");
+        assert_eq!(draft.commands, ["猫猫叼过来"]);
+    }
+
+    #[test]
+    fn rewind_preserves_ambiguous_incomplete_or_literal_speech() {
+        for raw in [
+            "三点到四点开会，倒带，五点。",
+            "三点、四点都行，倒带，五点。",
+            "我们三点开会，四点出发，倒带，五点。",
+            "周一上午三点发车，倒带，15:00。",
+            "下午三点开会，原样输入，倒带，四点。",
+            "这个磁带需要倒带，四点再来。",
+            "明天下午三点开会，倒带，",
+            "明天下午三点开会，倒带，四点还有别的事。",
+            "会议时间是 17:30，倒带，25:70。",
+            "下午三点开会，倒带，二十八点。",
+            "开会有三点建议，倒带，四点。",
+            "三点开会。请先检查，倒带，四点。",
+            "三点开会，猫猫叼过来，倒带，四点。",
+            "复述一下“三点开会，倒带，四点”。",
+        ] {
+            let draft = format_transcription(raw, false, &[], &[]);
+            assert_eq!(
+                draft.history(),
+                raw.replace("，猫猫叼过来", "〔剪贴板内容〕")
+                    .replace("原样输入，", ""),
+                "{raw}"
+            );
+        }
+    }
+
+    #[test]
     fn voice_clip_tidy_keeps_post_command_punctuation() {
         let draft = format_transcription(
             "交接文档放在，猫猫，叼过来，里面有下一步计划。",
@@ -2081,6 +2162,40 @@ mod tests {
             }],
         );
         assert_eq!(draft.history(), "猫猫，叼过来");
+    }
+
+    #[tokio::test]
+    async fn held_notes_never_paste_copy_or_enter_transcript_history() {
+        for accept_preview in [true, false] {
+            let dir = tempdir().unwrap();
+            let state = AppState::new(base_config("toggle", 0), dir.path().join("stats.json"));
+            let output = Arc::new(MockOutputDispatcher {
+                accept_preview,
+                ..Default::default()
+            });
+            let sink: Arc<dyn OutputDispatcher> = output.clone();
+            let ledger = Arc::new(Mutex::new(SessionLedger::default()));
+            for _ in 0..2 {
+                let draft =
+                    format_transcription("明天记得补测试，猫猫，先帮我拿着。", true, &[], &[]);
+                deliver_transcription(
+                    &state,
+                    &sink,
+                    &ledger,
+                    1,
+                    Instant::now(),
+                    "test",
+                    true,
+                    Some(now_us()),
+                    draft,
+                );
+            }
+            tokio::task::yield_now().await;
+            assert_eq!(output.preview_calls.load(Ordering::SeqCst), 1);
+            assert!(output.pasted.lock().unwrap().is_empty());
+            assert!(output.copied.lock().unwrap().is_empty());
+            assert!(state.recent_transcriptions(3).is_empty());
+        }
     }
 
     #[tokio::test]
@@ -3024,6 +3139,19 @@ mod tests {
             saw_final,
             "result log listener must continue after RecvError::Lagged and log final text"
         );
+        let _ = results_tx.send(AsrResult {
+            text: "纸条测试正文，猫猫，先帮我拿着。".into(),
+            is_final: true,
+            error: None,
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while !state.recent_logs().iter().any(|l| l.contains("收到纸条口令")) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!state.recent_logs().iter().any(|l| l.contains("纸条测试正文")));
 
         shutdown.cancel();
         let _ = handle.await;
