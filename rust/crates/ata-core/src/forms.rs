@@ -116,6 +116,7 @@ impl Desk {
 
 pub const FIELDS: [&str; 3] = ["实际表现", "复现步骤", "预期结果"];
 pub const LIMIT: usize = 32768;
+pub const TOO_LONG: &str = "这一项太长，请缩短到 32768 字以内。";
 
 #[derive(Default, Debug, Eq, PartialEq)]
 pub struct Report {
@@ -147,7 +148,7 @@ impl Report {
     }
     pub fn edit(&mut self, text: &str) -> Result<(), &'static str> {
         if text.chars().count() > LIMIT {
-            return Err("这一项太长，请缩短到 32768 字以内。");
+            return Err(TOO_LONG);
         }
         let entry = self
             .answers
@@ -163,12 +164,12 @@ impl Report {
             return Err("没有听清，仍在这一项。");
         }
         if !literal && text.chars().count() <= 24 {
-            // Only a trailing full stop is punctuation. An internal dot
-            // can be part of a name such as 取消.填表.
+            // Spaces and soft pauses may split a command, but a line break
+            // or an internal dot (as in 取消.填表) belongs to the answer.
             let command: String = text
                 .trim_end_matches(|c: char| c.is_whitespace() || "，,、。.!！".contains(c))
                 .chars()
-                .filter(|c| !c.is_whitespace() && !"，,、".contains(*c))
+                .filter(|c| !" 　，,、".contains(*c))
                 .collect();
             match command.as_str() {
                 "取消填表" => {
@@ -180,20 +181,31 @@ impl Report {
                     return Ok(Effect::Changed);
                 }
                 "跳过" | "跳过这一项" if !self.reviewing() => {
-                    self.edit("")?;
+                    // Like the Next button, leave a revisited answer intact.
                     self.step += 1;
                     return Ok(Effect::Changed);
                 }
                 _ => {}
             }
         }
-        self.edit(text)?;
+        self.edit(raw)?;
         self.step += 1;
         Ok(Effect::Changed)
     }
 
     pub fn answers(&self) -> &[String; 3] {
         &self.answers
+    }
+
+    pub fn preview(&self) -> impl Iterator<Item = &str> {
+        // Indentation and trailing spaces can carry meaning in Markdown.
+        self.answers.iter().map(|a| {
+            if a.trim().is_empty() {
+                "待补充"
+            } else {
+                a.as_str()
+            }
+        })
     }
 
     pub fn markdown(&self) -> Option<String> {
@@ -203,15 +215,8 @@ impl Report {
         Some(
             FIELDS
                 .iter()
-                .zip(&self.answers)
-                .map(|(title, answer)| {
-                    let body = if answer.trim().is_empty() {
-                        "待补充"
-                    } else {
-                        answer.trim()
-                    };
-                    format!("## {title}\n\n{body}")
-                })
+                .zip(self.preview())
+                .map(|(title, body)| format!("## {title}\n\n{body}"))
                 .collect::<Vec<_>>()
                 .join("\n\n"),
         )
@@ -249,6 +254,55 @@ mod tests {
         report.edit("手动补充").unwrap();
         report.go_to(3);
         assert!(report.markdown().unwrap().contains("手动补充"));
+    }
+
+    #[test]
+    fn revisiting_and_skipping_fields_preserves_the_draft() {
+        let mut report = Report::default();
+        report.edit("写到一半").unwrap();
+        report.answer("上一步", false).unwrap();
+        assert_eq!(report.current(), "写到一半");
+        report.answer("跳过", false).unwrap();
+        assert_eq!(report.answers()[0], "写到一半");
+        report.answer("按保存", false).unwrap();
+        report.answer("上一步。", false).unwrap();
+        assert_eq!(report.current(), "按保存");
+        report.answer("跳过这一项。", false).unwrap();
+        report.answer("跳过", false).unwrap();
+        assert!(report.reviewing());
+        assert_eq!(report.answers(), &["写到一半", "按保存", ""]);
+        assert!(report.answer("跳过", false).is_err());
+        report.go_to(1);
+        assert!(report.answer(&"字".repeat(LIMIT + 1), false).is_err());
+        assert_eq!(report.current(), "按保存");
+        report.edit("").unwrap();
+        assert_eq!(report.answers(), &["写到一半", "", ""]);
+    }
+
+    #[test]
+    fn markdown_keeps_code_indentation_and_line_breaks() {
+        let mut report = Report::default();
+        let trace = "    panic!()\n        at src/lib.rs:2\n";
+        let steps = "\tfirst\n\n\tsecond  ";
+        report.edit(trace).unwrap();
+        report.go_to(1);
+        report.answer(steps, true).unwrap();
+        report.edit(" \n\t").unwrap();
+        assert_eq!(
+            report.markdown().unwrap(),
+            format!("## 实际表现\n\n{trace}\n\n## 复现步骤\n\n{steps}\n\n## 预期结果\n\n待补充")
+        );
+    }
+
+    #[test]
+    fn separate_lines_are_never_joined_to_form_a_control() {
+        for text in ["取消\n填表", "上\r\n一步", "跳\u{2028}过"] {
+            let mut report = Report::default();
+            report.answer("原来的答案", false).unwrap();
+            assert_eq!(report.answer(text, false), Ok(Effect::Changed), "{text}");
+            assert_eq!(report.answers(), &["原来的答案", text, ""]);
+            assert_eq!(report.step(), 2);
+        }
     }
 
     #[test]

@@ -2,7 +2,7 @@ use crate::companions::GuidePose;
 use crate::desk_widgets::{self as desk, Sheet};
 use ata_core::{
     AppState, VoiceState, VoiceStatus,
-    forms::{Effect, FIELDS, Report, Target},
+    forms::{Effect, FIELDS, LIMIT, Report, TOO_LONG, Target},
 };
 use gtk4::{gdk, glib, prelude::*};
 use libadwaita::{self as adw, prelude::*};
@@ -23,6 +23,70 @@ const PROMPTS: [(&str, &str); 3] = [
         "例如，保存成功后回到设置页，新热词立即生效。",
     ),
 ];
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Edit {
+    #[default]
+    Idle,
+    Started,
+    Changed,
+    TooLong,
+}
+
+fn connect_answer_edits(buf: &gtk4::TextBuffer, edit: impl Fn(&gtk4::TextBuffer, Edit) + 'static) {
+    // GTK emits separate changes for deleting a selection and pasting over
+    // it. Keep the original answer until the whole replacement is validated.
+    let pending = Rc::new(Cell::new(Edit::Idle));
+    let started = pending.clone();
+    buf.connect_begin_user_action(move |_| started.set(Edit::Started));
+    let ended = pending.clone();
+    let edit = Rc::new(edit);
+    let finish = edit.clone();
+    buf.connect_end_user_action(move |buf| {
+        let action = ended.take();
+        if matches!(action, Edit::Changed | Edit::TooLong) {
+            finish(buf, action);
+        }
+    });
+    let notify = Rc::new(move |buf: &gtk4::TextBuffer, action| match pending.get() {
+        Edit::Idle => edit(buf, action),
+        Edit::TooLong => (),
+        _ => pending.set(action),
+    });
+    let changed = notify.clone();
+    buf.connect_changed(move |buf| changed(buf, Edit::Changed));
+    // Reject the insertion before it can enter GTK's undo history.
+    buf.connect_insert_text(move |buf, _, text| {
+        if text
+            .chars()
+            .nth(LIMIT.saturating_sub(buf.char_count() as usize))
+            .is_some()
+        {
+            buf.stop_signal_emission_by_name("insert-text");
+            notify(buf, Edit::TooLong);
+        }
+    });
+}
+
+fn save_answer(
+    buf: &gtk4::TextBuffer,
+    report: &mut Report,
+    edit: Edit,
+) -> Result<(), &'static str> {
+    let text = buf.text(&buf.start_iter(), &buf.end_iter(), true);
+    let result = if edit == Edit::TooLong {
+        Err(TOO_LONG)
+    } else {
+        report.edit(&text)
+    };
+    if result.is_err() && text != report.current() {
+        // set_text starts an irreversible action, which GTK disallows inside
+        // end-user-action. Roll back in the same undo group as the paste.
+        buf.delete(&mut buf.start_iter(), &mut buf.end_iter());
+        buf.insert_at_cursor(report.current());
+    }
+    result
+}
 
 pub(crate) struct ReportPage {
     pub sheet: Sheet,
@@ -212,19 +276,16 @@ impl ReportPage {
             }
         });
         let weak = Rc::downgrade(&page);
-        page.editor.buffer().connect_changed(move |buf| {
+        connect_answer_edits(&page.editor.buffer(), move |buf, edit| {
             let Some(p) = weak.upgrade() else {
                 return;
             };
-            if p.editing.get() {
+            if p.editing.replace(true) {
                 return;
             }
-            let text = buf.text(&buf.start_iter(), &buf.end_iter(), true);
-            let edited = p.report.borrow_mut().edit(&text);
+            let edited = save_answer(buf, &mut p.report.borrow_mut(), edit);
+            p.editing.set(false);
             if let Err(reason) = edited {
-                p.editing.set(true);
-                buf.set_text(p.report.borrow().current());
-                p.editing.set(false);
                 p.toast.add_toast(adw::Toast::new(reason));
             }
             // A hand edit after the microphone opened takes priority over a
@@ -391,13 +452,8 @@ impl ReportPage {
         self.fields[i].set_active(true);
         self.entry.set_visible(!review);
         self.summary.set_visible(review);
-        for (row, answer) in self.rows.iter().zip(report.answers()) {
-            let value = if answer.trim().is_empty() {
-                "待补充"
-            } else {
-                answer.trim()
-            };
-            row.set_subtitle(value);
+        for (row, answer) in self.rows.iter().zip(report.preview()) {
+            row.set_subtitle(answer);
         }
         self.steps.set_visible(!review);
         self.review.set_visible(review);
@@ -535,5 +591,60 @@ impl ReportPage {
             Ok(Effect::Changed) => self.activate(),
             Err(message) => self.toast.add_toast(adw::Toast::new(message)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejected_replacement_does_not_commit_the_intermediate_deletion() {
+        let buf = gtk4::TextBuffer::default();
+        buf.set_enable_undo(true);
+        let report = Rc::new(RefCell::new(Report::default()));
+        let draft = report.clone();
+        let restoring = Cell::new(false);
+        connect_answer_edits(&buf, move |buf, edit| {
+            if restoring.replace(true) {
+                return;
+            }
+            let _ = save_answer(buf, &mut draft.borrow_mut(), edit);
+            restoring.set(false);
+        });
+        buf.insert_at_cursor("原来的回答");
+        let replace = |start, end, text: &str| {
+            buf.select_range(&buf.iter_at_offset(start), &buf.iter_at_offset(end));
+            buf.begin_user_action();
+            buf.delete_selection(true, true);
+            buf.insert_interactive_at_cursor(text, true);
+            buf.end_user_action();
+        };
+        let check = |expected: &str| {
+            assert_eq!(report.borrow().current(), expected);
+            assert_eq!(buf.text(&buf.start_iter(), &buf.end_iter(), true), expected);
+        };
+        replace(0, 5, &"字".repeat(LIMIT + 1));
+        check("原来的回答");
+        replace(1, 3, &"字".repeat(LIMIT));
+        check("原来的回答");
+        buf.undo();
+        check("原来的回答");
+        buf.redo();
+        check("原来的回答");
+        replace(0, 2, "新");
+        check("新的回答");
+        buf.undo();
+        check("原来的回答");
+        buf.redo();
+        check("新的回答");
+        let full = "字".repeat(LIMIT);
+        replace(0, 4, &full);
+        check(&full);
+        buf.insert_at_cursor("多");
+        check(&full);
+        buf.select_range(&buf.start_iter(), &buf.end_iter());
+        buf.delete_selection(true, true);
+        check("");
     }
 }
