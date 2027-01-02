@@ -15,6 +15,8 @@ This file gives coding agents concise guidance for working in this repository.
 
 ## Build And Test
 
+Batch changes for one CI run on GitHub Actions. Use the existing PR check or dispatch `ci.yml` on the pushed development branch, avoiding duplicate runs. Keep test runs, RPM builds, containers, and endurance tests off the local workstation unless the user asks for local execution. The commands below are references for CI. Report usable changes as soon as they are ready.
+
 System build dependencies: Rust/Cargo (`edition = "2024"`), `gcc`, `pkg-config`, GTK4 (`gtk4-devel` / `libgtk-4-dev`), and Libadwaita (`libadwaita-devel` / `libadwaita-1-dev`).
 
 ```bash
