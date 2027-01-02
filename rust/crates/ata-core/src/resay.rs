@@ -90,6 +90,22 @@ pub(crate) struct Evidence {
     keys: HashSet<Key>,
 }
 
+impl Evidence {
+    /// A rewind or a manual substitution may have undone a retake. Require
+    /// the same verb and the complete corrected term in the final output.
+    pub(crate) fn retain_delivered(&mut self, text: &str) {
+        self.keys.retain(|&(verb, alias)| {
+            let Some(&(_, term)) = TERMS.iter().find(|(key, _)| *key == alias) else {
+                return false;
+            };
+            text.match_indices(verb).any(|(offset, _)| {
+                let following = text[offset + verb.len()..].trim_start_matches(horizontal);
+                following.strip_prefix(term).is_some_and(boundary)
+            })
+        });
+    }
+}
+
 pub struct Retake<'a> {
     pub text: Cow<'a, str>,
     pub term: Option<&'static str>,

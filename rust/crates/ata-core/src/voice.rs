@@ -1449,8 +1449,14 @@ fn prepare_with_commands(
         }
         return (draft, Default::default());
     }
-    let corrected = state.resay_with(raw, commands);
+    let mut corrected = state.resay_with(raw, commands);
     let draft = format_with_commands(&corrected.text, tidy, words, rules, commands);
+    if draft.requires_shell() {
+        return (draft, Default::default());
+    }
+    corrected.evidence.retain_delivered(
+        draft.parts.first().map(String::as_str).unwrap_or_default(),
+    );
     (draft, corrected.evidence)
 }
 
@@ -2268,6 +2274,34 @@ mod tests {
         ] {
             assert_eq!(state.resay(raw).text, raw, "{raw}");
         }
+    }
+
+    #[test]
+    fn resay_learns_only_retakes_that_survive_rewind_and_manual_rules() {
+        let dir = tempdir().unwrap();
+        let state = AppState::new(Config::default(), dir.path().join("stats.json"));
+        let rules = [TextReplacement {
+            from: "Wayland".into(),
+            to: "WaylandTools".into(),
+        }];
+        for (raw, rules, expected) in [
+            ("切换到微蓝，Wayland，倒带，改成切换到 X11。", &[][..], "切换到 X11。"),
+            ("切换到微蓝，Wayland。", &rules[..], "切换到 WaylandTools。"),
+        ] {
+            for _ in 0..2 {
+                let (draft, evidence) = prepare_transcription(&state, raw, true, false, &[], rules);
+                assert_eq!(draft.history(), expected);
+                state.accept_resay(evidence);
+            }
+            assert_eq!(state.resay("切换到微蓝。").text, "切换到微蓝。");
+        }
+        let kept = "切换到微蓝，Wayland，明天去上海，倒带，上海改成杭州。";
+        for _ in 0..2 {
+            let (draft, evidence) = prepare_transcription(&state, kept, true, true, &[], &[]);
+            assert!(draft.history().contains("杭州"));
+            state.accept_resay(evidence);
+        }
+        assert_eq!(state.resay("切换到微蓝。").text, "切换到 Wayland。");
     }
 
     #[test]
