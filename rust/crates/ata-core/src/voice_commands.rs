@@ -89,6 +89,16 @@ impl VoiceCommands {
         }
     }
 
+    // A leading @ opts a full phrase back into nickname changes. An explicit
+    // name stays literal, including when it happens to match the current one.
+    pub fn expand<'a>(&self, phrase: &'a str) -> Cow<'a, str> {
+        let phrase = phrase.trim();
+        match phrase.strip_prefix(['@', '＠']) {
+            Some(rest) => Cow::Owned(format!("{}{rest}", self.name())),
+            None => Cow::Borrowed(phrase),
+        }
+    }
+
     pub fn compile(&self) -> Result<CommandSet, String> {
         let mut set = CommandSet::default();
         if self.name().chars().count() > 16
@@ -112,7 +122,7 @@ impl VoiceCommands {
                 if index >= 4 {
                     return Err(format!("「{}」最多可填 4 种说法", action.label()));
                 }
-                let alias = alias.trim();
+                let alias = self.expand(alias);
                 let word: String = alias
                     .chars()
                     .filter(|&c| !pause(c))
@@ -123,7 +133,7 @@ impl VoiceCommands {
                     || !word.chars().all(char::is_alphanumeric)
                 {
                     return Err(format!(
-                        "「{}」每种说法限 2 到 40 个字，可加空格和停顿标点",
+                        "「{}」每种说法限 2 到 40 个字，@ 只能放在开头",
                         action.label()
                     ));
                 }
@@ -258,6 +268,42 @@ impl CommandSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_prefix_tracks_nickname_but_unprefixed_aliases_stay_literal() {
+        let mut cfg = VoiceCommands {
+            excerpt: "@，帮我带上 | ＠帮我戴上 | 选区过来".into(),
+            ..Default::default()
+        };
+        for name in ["猫猫", "小鲸鱼", "Hey Koe"] {
+            cfg.nickname = name.to_owned();
+            let rules = cfg.compile().unwrap();
+            for trigger in [
+                format!("{name}帮我带上"),
+                format!("{name}，帮我戴上"),
+                "选区过来".into(),
+            ] {
+                let raw = format!("{trigger}，看一下。");
+                let draft = crate::voice_clip::Draft::parse_with(&raw, str::to_owned, &rules);
+                assert!(draft.needs_selection() && draft.summons_companion());
+                assert_eq!(draft.history(), "看一下。\n〔选中内容〕");
+            }
+        }
+        let rules = cfg.compile().unwrap();
+        assert!(
+            !crate::voice_clip::Draft::parse_with("猫猫帮我戴上", str::to_owned, &rules)
+                .requires_shell()
+        );
+        for bad in [
+            "@，叼过来",
+            "嘿@小白",
+            "@@帮我戴上",
+            "@帮我拿着 | Hey Koe 帮我拿着",
+        ] {
+            cfg.excerpt = bad.into();
+            assert!(cfg.compile().is_err(), "{bad}");
+        }
+    }
 
     #[test]
     fn command_conflicts_ignore_case_spaces_and_pauses() {

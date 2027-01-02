@@ -1131,7 +1131,7 @@ fn build_primary_ui(
         on_update_badge,
     );
 
-    // Register all 8 static root pages and 5 subpages once with Libadwaita NavigationView
+    // Register all 8 static root pages and 6 subpages once with Libadwaita NavigationView
     // so replace_with_tags / push_by_tag remain reliable even during active pop transitions.
     for page in [
         &voice_page.nav_page,
@@ -1213,7 +1213,18 @@ fn build_primary_ui(
                 return;
             }
             let (name, _) = page_name_and_title_for_index(row.index());
-            ui_ref.navigate_to(name, None);
+            // Leaving search mode re-selects the parent in the sidebar. A
+            // selection notification must not pop the editor we just opened.
+            // An explicit click on that parent still activates it below.
+            let root = ui_ref
+                .nav_view
+                .navigation_stack()
+                .item(0)
+                .and_downcast::<adw::NavigationPage>()
+                .and_then(|page| page.tag());
+            if root.as_deref() != Some(name) {
+                ui_ref.navigate_to(name, None);
+            }
         });
     }
     {
@@ -2143,6 +2154,18 @@ mod tests {
         assert!(should_bubble_escape_close_search(gdk::Key::Escape, true));
         assert!(!should_bubble_escape_close_search(gdk::Key::Escape, false));
         assert!(!should_bubble_escape_close_search(gdk::Key::Return, true));
+    }
+
+    #[test]
+    fn command_search_targets_the_editor_including_common_transcriptions() {
+        for query in ["猫猫", "帮我戴上", "自定义称呼", "commands"] {
+            let hit = resolve_search_activate_target(query).expect("command settings");
+            assert_eq!(
+                navigation_target_tags(hit.page_id, hit.subpage_tag),
+                ["accuracy", "accuracy-commands"],
+                "{query}"
+            );
+        }
     }
 
     #[test]

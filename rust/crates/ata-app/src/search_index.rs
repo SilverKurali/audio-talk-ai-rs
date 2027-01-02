@@ -164,7 +164,7 @@ pub const SEARCH_ENTRIES: &[SearchEntry] = &[
         path_label: "识别与词库 → 自定义语音口令",
         page_id: "accuracy",
         subpage_tag: Some("accuracy-commands"),
-        keywords: "voice commands 自定义口令 猫猫 称呼 小名 昵称 搭档 唤醒词 叼过来 带上这段 先帮我拿着 选区 倒带 原样输入",
+        keywords: "voice commands 自定义口令 自定义称呼 自定义命令 猫猫 小名 昵称 搭档 唤醒词 叼过来 帮我带上这段 帮我戴上这段 先帮我拿着 选区 倒带 原样输入",
     },
     SearchEntry {
         id: "accuracy-context-prompt",

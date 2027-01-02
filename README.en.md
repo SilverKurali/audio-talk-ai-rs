@@ -33,7 +33,10 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** **voice-to-text input 
 
 Open **识别与词库 → 自定义语音口令**. Change “猫猫” to “小鲸鱼” to use “小鲸鱼，叼过来”, “小鲸鱼，带上这段” and “小鲸鱼，先帮我拿着”.
 
-You can replace each phrase entirely. For example, enter **帮我带上这段 | 帮我戴上这段** for “带上选区” to recognize either transcription and still summon the companion. Clear that field to inherit the nickname again. Both plain insertions, rewind and literal input can also be renamed.
+You can also press **Ctrl+F**, search for “猫猫” and press Enter. All seven actions accept complete custom phrases, including plain insertions, rewind and literal input. For example, edit “带上选区” as follows.
+
+- Enter `@，帮我带上 | @，帮我戴上`. A leading `@` stands for the current nickname. Saying “小鲸鱼，帮我带上” still works if ASR outputs “戴上”. Both phrases follow later name changes.
+- Enter `帮我带上这段` to summon the companion without a nickname. A fixed phrase stays unchanged when you rename the companion. Clear the field to restore the default.
 
 Type a sentence into “试一句” to preview the result. Each action supports up to four phrases separated by `|`. Matching ignores spaces, common pause punctuation and ASCII letter case. Conflicts are flagged. Save to apply changes from the next recording, or click “恢复默认” and save to reset. Phrases stay local. The text preview uses neither the microphone nor the clipboard. The examples below use the defaults.
 

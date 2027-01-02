@@ -47,8 +47,8 @@ fn field(group: &adw::PreferencesGroup, name: &str, max_length: i32) -> gtk4::En
         .spacing(12)
         .margin_start(14)
         .margin_end(12)
-        .margin_top(7)
-        .margin_bottom(7)
+        .margin_top(4)
+        .margin_bottom(4)
         .build();
     let caption = gtk4::Label::builder()
         .label(name)
@@ -102,19 +102,21 @@ impl CommandEditor {
         toolbar.add_top_bar(&error);
         let content = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(15)
-            .margin_top(14)
-            .margin_bottom(18)
+            .spacing(12)
+            .margin_top(10)
+            .margin_bottom(8)
             .margin_start(18)
             .margin_end(18)
             .build();
         let buddy = adw::PreferencesGroup::builder()
             .title("搭档口令")
-            .description("改称呼，下面三句一起变。单独填了整句的，会保留你的说法。")
+            .description(
+                "改称呼，下面三句一起变。自定义整句也可用 @ 代替称呼，例如「@，帮我带上」。",
+            )
             .build();
         let plain = adw::PreferencesGroup::builder()
             .title("其他口令")
-            .description("同一动作可以有多种说法，用 | 分开。")
+            .description("每项最多 4 种说法，用 | 分开。")
             .build();
         let nickname = field(&buddy, "搭档称呼", 16);
         nickname.set_placeholder_text(Some("猫猫"));
@@ -131,13 +133,14 @@ impl CommandEditor {
             .wrap(true)
             .wrap_mode(gtk4::pango::WrapMode::WordChar)
             .xalign(0.0)
-            .margin_top(7)
+            .margin_top(4)
             .css_classes(["dim-label"])
             .build();
         content.append(&buddy);
         content.append(&plain);
-        content.append(&trial);
         trial.add(&output);
+        output.set_lines(3);
+        output.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         let clamp = adw::Clamp::builder()
             .maximum_size(760)
             .child(&content)
@@ -148,6 +151,15 @@ impl CommandEditor {
             .child(&clamp)
             .build();
         toolbar.set_content(Some(&scroller));
+        trial.set_margin_start(18);
+        trial.set_margin_end(18);
+        let preview = adw::Clamp::builder()
+            .maximum_size(760)
+            .margin_top(6)
+            .margin_bottom(10)
+            .child(&trial)
+            .build();
+        toolbar.add_bottom_bar(&preview);
         let page = adw::NavigationPage::builder()
             .tag("accuracy-commands")
             .title("自定义语音口令")
@@ -255,7 +267,7 @@ impl CommandEditor {
                 let example = if example.is_empty() {
                     settings.inherited(Action::Fetch)
                 } else {
-                    example.to_owned()
+                    settings.expand(example).into_owned()
                 };
                 self.sample
                     .set_placeholder_text(Some(&format!("例如，文档放在，{example}。")));

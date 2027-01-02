@@ -40,7 +40,7 @@ hotwords = ["Koe", "Fedora", "Wayland", "Libadwaita", "PipeWire", "Vibe Coding",
 # [voice.commands]
 # nickname = "小鲸鱼"
 # fetch = ""                         # 小鲸鱼，叼过来
-# excerpt = "帮我带上这段 | 帮我戴上这段"
+# excerpt = "@，帮我带上 | @，帮我戴上"  # 开头的 @ 代表当前搭档称呼，省略时整句固定
 # hold = ""                          # 小鲸鱼，先帮我拿着
 # insert = "插入刚才那条"
 # selection = "插入选中内容 | 插入选中的内容"
