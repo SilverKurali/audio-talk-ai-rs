@@ -571,42 +571,59 @@ fn check_secret_encryption_resolved(
 
 fn is_loopback_endpoint(raw: &str) -> bool {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let Some((scheme, after_scheme)) = trimmed.split_once("://") else {
+        return false;
+    };
+    if !matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "http" | "https" | "ws" | "wss"
+    ) {
         return false;
     }
-    let after_scheme = trimmed
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(trimmed);
     let authority = after_scheme
         .split(['/', '?', '#'])
         .next()
         .unwrap_or_default();
-    let host_port = authority
-        .rsplit_once('@')
-        .map(|(_, hp)| hp)
-        .unwrap_or(authority);
-    let host = if let Some(rest) = host_port.strip_prefix('[') {
-        let Some((v6, _)) = rest.split_once(']') else {
+    if authority.is_empty() || authority.contains('\\') || authority.contains('@') {
+        return false;
+    }
+    let valid_port =
+        |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok();
+
+    if let Some(rest) = authority.strip_prefix('[') {
+        let Some((v6, after_bracket)) = rest.split_once(']') else {
             return false;
         };
-        v6
-    } else if host_port.matches(':').count() == 1 {
-        host_port.split_once(':').map(|(h, _)| h).unwrap_or(host_port)
-    } else {
-        host_port
+        if !after_bracket.is_empty() {
+            let Some(port) = after_bracket.strip_prefix(':') else {
+                return false;
+            };
+            if !valid_port(port) {
+                return false;
+            }
+        }
+        return v6
+            .parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    }
+
+    let host = match authority.split_once(':') {
+        Some((h, port)) => {
+            if port.contains(':') || !valid_port(port) {
+                return false;
+            }
+            h
+        }
+        None => authority,
     };
+    if host.is_empty() {
+        return false;
+    }
     let lower = host.to_ascii_lowercase();
     if lower == "localhost" || lower.ends_with(".localhost") {
         return true;
     }
-    if host
-        .parse::<std::net::Ipv4Addr>()
-        .is_ok_and(|ip| ip.is_loopback())
-    {
-        return true;
-    }
-    host.parse::<std::net::Ipv6Addr>()
+    host.parse::<std::net::Ipv4Addr>()
         .is_ok_and(|ip| ip.is_loopback())
 }
 
@@ -1184,6 +1201,24 @@ mod tests {
         let chk_cc_ok = check_asr_config(&cc_ok);
         assert!(chk_cc_ok.ok, "expected /bin/sh to pass, got: {}", chk_cc_ok.detail);
         assert_no_emoji(&chk_cc_ok);
+    }
+
+    #[test]
+    fn is_loopback_endpoint_rejects_authority_confusion_bad_ports_and_missing_scheme() {
+        assert!(is_loopback_endpoint("http://127.0.0.1:8000/v1"));
+        assert!(is_loopback_endpoint("http://localhost/v1"));
+        assert!(is_loopback_endpoint("ws://[::1]:9000/v1"));
+        assert!(is_loopback_endpoint("https://sub.localhost:8443/v1"));
+
+        assert!(!is_loopback_endpoint(r"http://evil.com\@127.0.0.1"));
+        assert!(!is_loopback_endpoint("http://user@127.0.0.1:8000/v1"));
+        assert!(!is_loopback_endpoint("127.0.0.1:8000"));
+        assert!(!is_loopback_endpoint("http://127.0.0.1:notaport/v1"));
+        assert!(!is_loopback_endpoint("http://127.0.0.1:99999/v1"));
+        assert!(!is_loopback_endpoint("http://[::1]:notaport/v1"));
+        assert!(!is_loopback_endpoint("http://::1/v1"));
+        assert!(!is_loopback_endpoint("ftp://127.0.0.1/v1"));
+        assert!(!is_loopback_endpoint("https://localhost.evil.example/v1"));
     }
 
     #[test]

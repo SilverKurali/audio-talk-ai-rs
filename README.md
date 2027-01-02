@@ -232,7 +232,7 @@ resource_id = "volc.seedasr.sauc.duration"
 
 ### 密钥加密与数据路径
 
-- **静态加密**：首次运行或保存配置时，明文豆包凭据会自动使用 **AES-256-GCM** 加密并写回为 `enc:<base64>`（迁移前自动备份并校验往返解密，不破坏原数据）。
+- **静态加密**：首次运行或保存配置时，明文 ASR 凭据会自动使用 **AES-256-GCM** 加密并写回为 `enc:<base64>`（迁移前自动备份并校验往返解密，不破坏原数据）。
 - **关键路径**：
   - 配置文件：`~/.config/koe/config.toml`
   - 解密钥匙：`~/.config/koe/key`（权限 `0600`，迁移备份时需与 `config.toml` 成对保存）
@@ -244,7 +244,7 @@ resource_id = "volc.seedasr.sauc.duration"
 
 ## 让你的 AI Agent 帮你安装
 
-把下面的提示词复制给你的 AI 助手，它会自动检查 Fedora 44–45 GNOME Wayland 环境、下载对应版本的官方 RPM 并引导完成豆包 ASR 与剪贴板快捷键配置：
+把下面的提示词复制给你的 AI 助手，它会自动检查 Fedora 44–45 GNOME Wayland 环境、下载对应版本的官方 RPM 并引导完成语音引擎与剪贴板快捷键配置：
 
 <details>
 <summary>点击展开提示词</summary>

@@ -369,7 +369,31 @@ pub fn apply_asr_provider_patch(cfg: &Config, form: &AsrEngineForm) -> Result<Co
         .find(|p| p.provider_type == ptype && p.default)
         .or_else(|| next.asr_providers.iter().find(|p| p.provider_type == ptype))
     {
+        entry.pd = prev.pd.clone();
+        entry.lang = prev.lang.clone();
         entry.extra = prev.extra.clone();
+        if !matches!(ptype, "moss" | "openai-whisper" | "local-whisper") {
+            entry.strip_diarization_tags = prev.strip_diarization_tags;
+        }
+        if !matches!(ptype, "openai-whisper" | "local-whisper") {
+            entry.allow_empty_key = prev.allow_empty_key;
+            entry.auth_header = prev.auth_header.clone();
+            entry.auth_prefix = prev.auth_prefix.clone();
+        }
+        if ptype != "custom-command" {
+            entry.timeout_ms = prev.timeout_ms;
+        }
+    }
+
+    if next.asr_providers.is_empty()
+        && ptype != "doubao"
+        && let Some(mut legacy_doubao) = next.resolve_doubao_provider()
+    {
+        legacy_doubao.default = false;
+        next.asr_providers.push(legacy_doubao);
+        next.voice.app_key.clear();
+        next.voice.access_key.clear();
+        next.voice.resource_id.clear();
     }
 
     next.upsert_asr_provider(entry, true);
@@ -1582,6 +1606,76 @@ mod tests {
             AsrEngineForm::from_config(&with_raw_prefix, "openai-whisper").auth_prefix,
             Some(String::new())
         );
+    }
+
+    #[test]
+    fn apply_asr_provider_patch_preserves_unedited_typed_fields_on_key_rotation() {
+        let mut cfg = Config::default();
+        cfg.asr_providers.push(AsrProviderConfig {
+            name: "deepgram".to_string(),
+            provider_type: "deepgram".to_string(),
+            default: true,
+            api_key: "dg-old".to_string(),
+            auth_header: "X-Custom-Key".to_string(),
+            auth_prefix: Some(String::new()),
+            allow_empty_key: true,
+            strip_diarization_tags: Some(true),
+            timeout_ms: 45_000,
+            pd: "medical".to_string(),
+            lang: "en-US".to_string(),
+            extra: std::collections::BTreeMap::from([("custom_opt".to_string(), "1".to_string())]),
+            ..Default::default()
+        });
+
+        let mut form = AsrEngineForm::from_config(&cfg, "deepgram");
+        form.api_key = "dg-new".to_string();
+        let next = apply_asr_provider_patch(&cfg, &form).expect("rotate deepgram key");
+        let saved = next.resolve_active_asr_provider().unwrap();
+
+        assert_eq!(saved.api_key, "dg-new");
+        assert_eq!(saved.auth_header, "X-Custom-Key");
+        assert_eq!(saved.auth_prefix, Some(String::new()));
+        assert!(saved.allow_empty_key);
+        assert_eq!(saved.strip_diarization_tags, Some(true));
+        assert_eq!(saved.timeout_ms, 45_000);
+        assert_eq!(saved.pd, "medical");
+        assert_eq!(saved.lang, "en-US");
+        assert_eq!(saved.extra.get("custom_opt").map(String::as_str), Some("1"));
+    }
+
+    #[test]
+    fn apply_asr_provider_patch_migrates_legacy_voice_doubao_when_switching_away() {
+        let mut legacy = Config::default();
+        legacy.voice.app_key = "legacy-app-id".to_string();
+        legacy.voice.access_key = "legacy-access-token".to_string();
+        legacy.voice.resource_id = "volc.bigasr.sauc.duration".to_string();
+
+        let mut moss_form = AsrEngineForm::from_config(&legacy, "moss");
+        moss_form.api_key = "sk-moss-xyz".to_string();
+        moss_form.backup_provider = "doubao".to_string();
+
+        let migrated = apply_asr_provider_patch(&legacy, &moss_form).expect("switch to moss");
+        assert!(migrated.voice.app_key.is_empty());
+        assert!(migrated.voice.access_key.is_empty());
+        assert!(migrated.voice.resource_id.is_empty());
+        assert_eq!(
+            migrated.resolve_active_asr_provider().unwrap().provider_type,
+            "moss"
+        );
+
+        let doubao_form = AsrEngineForm::from_config(&migrated, "doubao");
+        assert_eq!(doubao_form.app_key, "legacy-app-id");
+        assert_eq!(doubao_form.access_key, "legacy-access-token");
+        assert_eq!(doubao_form.resource_id, "volc.bigasr.sauc.duration");
+
+        let backup = migrated
+            .resolve_backup_asr_provider()
+            .expect("legacy doubao must remain available as backup");
+        assert_eq!(backup.provider_type, "doubao");
+        assert!(!backup.default);
+        assert_eq!(backup.app_key, "legacy-app-id");
+        assert_eq!(backup.access_key, "legacy-access-token");
+        assert_eq!(backup.resource_id, "volc.bigasr.sauc.duration");
     }
 
     #[test]

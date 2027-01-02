@@ -232,7 +232,7 @@ See [config.toml.example](config.toml.example) and [docs/CUSTOM_ASR_PROTOCOL.md]
 
 ### Secret Encryption & Local Paths
 
-- **At-rest encryption**: On startup or save, plaintext Doubao credentials are automatically encrypted with **AES-256-GCM** and written back as `enc:<base64>` (backed up and verified for round-trip decryption before replacing the file).
+- **At-rest encryption**: On startup or save, plaintext ASR credentials are automatically encrypted with **AES-256-GCM** and written back as `enc:<base64>` (backed up and verified for round-trip decryption before replacing the file).
 - **Important paths**:
   - Config file: `~/.config/koe/config.toml`
   - Encryption key: `~/.config/koe/key` (mode `0600`; always back up or migrate paired with `config.toml`)
@@ -244,7 +244,7 @@ See [config.toml.example](config.toml.example) and [docs/CUSTOM_ASR_PROTOCOL.md]
 
 ## Let Your AI Agent Install This for You
 
-Copy the prompt below to your AI assistant — it will verify your Fedora 44–45 GNOME Wayland environment, install the matching official RPM, and walk you through Doubao ASR and clipboard shortcut setup:
+Copy the prompt below to your AI assistant — it will verify your Fedora 44–45 GNOME Wayland environment, install the matching official RPM, and walk you through ASR engine and clipboard shortcut setup:
 
 <details>
 <summary>Click to expand prompt</summary>
