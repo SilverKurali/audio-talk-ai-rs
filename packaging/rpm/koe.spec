@@ -71,6 +71,38 @@ install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/clipboardBridge
 install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/clipboardPopup.js \
     %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/clipboardPopup.js
 
+install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceClip.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceClip.js
+
+install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceCat.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceCat.js
+
+install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceCatMotion.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceCatMotion.js
+
+install -d %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/companions
+install -pm 0644 packaging/gnome-extension/koe@silverkurali.org/companions/*.png \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/companions/
+
+install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceActors.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceActors.js
+
+install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceCompanions.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceCompanions.js
+
+install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceDelivery.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceDelivery.js
+
+install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceNotes.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceNotes.js
+install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceReactions.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceReactions.js
+install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceBuddy.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceBuddy.js
+
+install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voicePreview.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voicePreview.js
+
 install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/stylesheet.css \
     %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/stylesheet.css
 
@@ -117,6 +149,17 @@ update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/extension.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/clipboardBridge.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/clipboardPopup.js
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceClip.js
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceCat.js
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceCatMotion.js
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/companions/
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceActors.js
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceCompanions.js
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceDelivery.js
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceNotes.js
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceReactions.js
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceBuddy.js
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voicePreview.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/stylesheet.css
 /usr/lib/udev/rules.d/70-koe-uinput.rules
 /usr/lib/modules-load.d/koe-uinput.conf

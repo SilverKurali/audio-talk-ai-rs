@@ -37,6 +37,14 @@ type PlacementSnapshotTuple = (i32, i32, i32, i32, bool, i32, i32, i32, i32, i32
 pub const BRIDGE_INTROSPECT_XML: &str = r#"
 <node>
   <interface name="org.silverkurali.Koe.ClipboardBridge">
+    <method name="HoldDictation">
+      <arg type="s" direction="in" name="payload"/>
+      <arg type="b" direction="out" name="accepted"/>
+    </method>
+    <method name="PreviewDictation">
+      <arg type="s" direction="in" name="payload"/>
+      <arg type="b" direction="out" name="accepted"/>
+    </method>
     <method name="GetClipboardFormats">
       <arg type="as" direction="out" name="mime_types"/>
     </method>

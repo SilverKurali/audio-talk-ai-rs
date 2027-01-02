@@ -2,10 +2,12 @@ pub mod config;
 pub mod crypto;
 pub mod history;
 pub mod hotkey;
+pub mod rewind;
 pub mod state;
 pub mod tidy;
 pub mod tracker;
 pub mod voice;
+pub mod voice_clip;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -168,6 +170,15 @@ pub trait HotkeyRegistrar: Send + Sync {
 
 #[async_trait]
 pub trait OutputDispatcher: Send + Sync {
+    /// Return true only after a user-confirmed local delivery.
+    async fn submit_preview(
+        &self,
+        _draft: &voice_clip::Draft,
+        _options: voice_clip::PreviewOptions,
+    ) -> Result<bool, String> {
+        Err("需要新版 Koe 桌面扩展才能预览剪贴板".into())
+    }
+
     async fn copy_clipboard(&self, text: &str) -> Result<(), String>;
     async fn paste_autotype(&self, text: &str) -> Result<(), String>;
 }

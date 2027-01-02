@@ -298,9 +298,10 @@ fn initialize_primary_backend(
     let clipboard_suppressor = Arc::new(ClipboardSuppressor::new());
     let asr_registry = Arc::new(BuiltinAsrRegistry::new());
     let recorder_factory = Arc::new(WaylandRecorderFactory);
-    let output_dispatcher = Arc::new(WaylandOutputDispatcher::with_clipboard_suppressor(
-        Arc::clone(&clipboard_suppressor),
-    ));
+    let output_dispatcher = Arc::new(
+        WaylandOutputDispatcher::with_clipboard_suppressor(Arc::clone(&clipboard_suppressor))
+            .with_history(clipboard_store.clone()),
+    );
     let shutdown = CancellationToken::new();
 
     // Run doctor once with the exact resolved config path; reused as supervisor initial report.

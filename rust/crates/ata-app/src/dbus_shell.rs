@@ -78,10 +78,15 @@ impl ShellSnapshot {
                 VoiceState::Stopping => "stopping",
                 VoiceState::Error => "error",
             };
+            let (text, correction) = ata_core::rewind::correct_times(partial_text);
+            let detail = match (status.state, correction) {
+                (VoiceState::Recording, Some(time)) => format!("已倒带 · {time}"),
+                _ => status.detail.clone(),
+            };
             (
                 state.to_string(),
-                status.detail.clone(),
-                truncate_capsule_text(partial_text, CAPSULE_PARTIAL_MAX_CHARS),
+                detail,
+                truncate_capsule_text(&text, CAPSULE_PARTIAL_MAX_CHARS),
             )
         };
 
@@ -477,6 +482,31 @@ mod tests {
     use zbus::object_server::Interface;
 
     use super::*;
+
+    #[test]
+    fn rewind_streaming_correction_tracks_asr_revisions_without_changing_errors() {
+        let cfg = Config::default();
+        let mut rec = VoiceStatus {
+            state: VoiceState::Recording,
+            detail: "录音中".into(),
+            recording: true,
+            ..VoiceStatus::default()
+        };
+        let raw = "明天下午三点开会，倒带，四点";
+        let snap = ShellSnapshot::from_parts(true, &rec, raw, &cfg);
+        assert_eq!(snap.partial_text, "明天下午四点开会");
+        assert_eq!(snap.detail, "已倒带 · 四点");
+        let revision = "明天下午三点开会，倒带，四点还有别的事";
+        let snap = ShellSnapshot::from_parts(true, &rec, revision, &cfg);
+        assert_eq!(snap.partial_text, revision);
+        assert_eq!(snap.detail, rec.detail);
+        rec.state = VoiceState::Error;
+        rec.detail = "连接失败".into();
+        assert_eq!(
+            ShellSnapshot::from_parts(true, &rec, raw, &cfg).detail,
+            rec.detail
+        );
+    }
 
     #[test]
     fn snapshot_maps_doctor_unhealthy_and_partial_text_truncation() {

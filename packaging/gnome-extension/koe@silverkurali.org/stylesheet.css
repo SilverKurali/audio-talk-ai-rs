@@ -36,6 +36,10 @@
     font-weight: 700;
 }
 
+.koe-state-label.koe-rewound {
+    color: #9bf2d5;
+}
+
 .koe-separator {
     width: 1px;
     height: 14px;
@@ -368,3 +372,62 @@
 .koe-clip-light .koe-clip-empty {
     color: rgba(24, 24, 28, 0.45);
 }
+
+/* One-shot dictation preview. The recording OSD stays non-interactive. */
+.koe-voice-card {
+    background-color: #20252d;
+    color: #fafbfc;
+    border: 1px solid rgba(255,255,255,0.15);
+    border-radius: 22px;
+    padding: 18px 20px 14px;
+    box-shadow: 0 6px 24px rgba(0,0,0,0.28);
+    spacing: 14px;
+    font-size: 11.5pt;
+}
+.koe-voice-lines { spacing: 5px; }
+.koe-voice-row { spacing: 6px; }
+.koe-voice-chip, .koe-voice-item, .koe-voice-ok, .koe-voice-cancel {
+    padding: 6px 11px;
+    border-radius: 10px;
+    font-size: 10.5pt;
+    color: #f6f8fa;
+    background-color: #343b46;
+}
+.koe-voice-chip { color: #b9f6e5; font-family: monospace; }
+.koe-voice-chip.active, .koe-voice-item.active {
+    background-color: #244d4c;
+    color: #c6fff1;
+    box-shadow: inset 0 0 0 1px #60cbb4;
+}
+.koe-voice-chip:hover, .koe-voice-item:hover, .koe-voice-cancel:hover { background-color: #47565e; }
+.koe-voice-footer { spacing: 8px; }
+.koe-voice-hint { font-size: 10pt; color: #c2cbd5; }
+.koe-voice-ok { background-color: #8ee4cb; color: #122e29; font-weight: bold; }
+.koe-voice-ok:hover { background-color: #bbf9e8; }
+
+.koe-note {
+    background-color: #fff9eb;
+    color: #332c45;
+    border: 1px solid rgba(67,44,30,0.12);
+    border-radius: 20px;
+    padding: 12px 14px;
+    spacing: 10px;
+    box-shadow: 0 6px 24px rgba(27,20,36,0.26);
+}
+.koe-note-row { spacing: 6px; }
+.koe-note-title { font-size: 11pt; font-weight: bold; }
+.koe-note-text { font-size: 12pt; padding: 2px 6px 8px; }
+.koe-note-hint { color: #736958; font-size: 9.5pt; padding-left: 6px; }
+.koe-note-action, .koe-note-use {
+    padding: 5px 9px;
+    border-radius: 10px;
+    font-size: 10pt;
+    font-weight: 600;
+    background-color: #efe8d9;
+    color: #524858;
+}
+.koe-note-close { font-size: 12pt; padding: 3px 8px; }
+.koe-note-action:hover { background-color: #e6dec9; }
+.koe-note-close:hover { color: #9a2825; background-color: #ffdfd5; }
+.koe-note-use { background-color: #493e68; color: #ffffff; }
+.koe-note-use:hover { background-color: #65558e; }

@@ -29,6 +29,25 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** **voice-to-text input 
 > - **Buffered Automatic Failover** (`voice.backup_provider`): seamlessly retries using already-recorded audio if the primary provider disconnects, times out, or returns an error.
 > - **Custom Correction Replacements** (`voice.replacements`): applies single-pass longest-match text corrections and developer snippet expansions across all 16 engines.
 
+## Voice rewind and temporary notes (development build)
+
+- **Correct a time** by saying “明天下午三点开会，倒带，四点。” The capsule briefly shows the correction, and the result is “明天下午四点开会。” Repeat the command to revise the time again. Only a single, clear time in the preceding short clause is supported, including `9:30` and “十点半”. Ambiguous speech stays intact. Say “原样输入，倒带，四点” to dictate the phrase literally.
+- **Set a thought aside** by saying “明天记得补测试，猫猫，先帮我拿着。” A note appears at the upper right after recording. Drag its header to move, click the counter to cycle, or choose “合并上一张” to combine the previous and current notes on separate lines while keeping both originals. Use “使用纸条” to review before pasting or copying, Esc to return and × to remove the current note.
+- **Temporary storage** holds up to five notes of 4,096 characters each. Keeping plain speech leaves the clipboard untouched. If the dictation also includes an insertion command, confirm the note in the preview. Speech uses the configured ASR service. Held notes stay out of transcript history and subsequent recognition context. Use them before quitting Koe, locking the screen (disabling the extension), or ending the session, as those actions clear the stack.
+
+## Voice clipboard insertion (development build)
+
+Copy a **plain-text path** and say “交接文档放在，猫猫，叼过来，里面有下一步计划。” After recording, Koe replaces the command locally with a selectable path chip. “猫猫，叼过来” brings out the selected companion (KOE Cat by default). “插入刚才那条” opens the same preview without the animation. Ordinary dictation keeps its usual output behavior.
+
+- In **GNOME top bar → Koe → 语音搭档**, select a name to switch and preview. Select it again to replay. KOE Cat carries a note, Gemini opens a star gate, ChatGPT launches a paper plane, DeepSeek finds a note in a rice bowl, Claude turns a page, and Grok swings a mallet. The demo uses a fixed filename and accesses neither the clipboard nor the microphone.
+- With the capsule enabled, your companion listens during recording, thinks during connection and recognition, and gestures when a time correction takes effect. Saving a thought triggers a note hug. The artwork lets clicks through during dictation and delivery.
+- Turn on **桌面待机** in the same menu to keep your companion in the lower right (off by default). Click the companion or a note portrait to say hello. Click three times in 0.9 seconds to see a character-specific surprise. The companion and standby preferences stay on this desktop. Reduced motion uses still poses and skips delivery during dictation.
+- **Enter** confirms paste or copy-only mode. Click a chip or press **Tab** to choose another item with **↑ ↓** and **Enter**. **Esc** goes back or cancels. Prefix a command with “原样输入” to dictate it literally.
+- If the clipboard changes after recording, choose the item manually. One command uses current text. With multiple commands, path, URL, source code and diagnostic cues select entries separately in copy order within each type. Matching alternatives come first, with empty slots prioritized. Up to 16 slots and 12 recent text candidates are supported.
+- Insertions bypass speech corrections. Transcript history and future ASR context contain placeholders. Existing clipboard history preferences still apply. Images, file objects, protected data, suspected credentials and text over 1 MiB are excluded from automatic selection. Check before confirming as detection can miss sensitive content.
+- When the clipboard holds files, protected formats or data that cannot be backed up, the preview offers copy-only mode. Confirming replaces the clipboard. Press **Esc** to cancel.
+- Update the companion GNOME extension too. If preview is unavailable, commands will not auto-paste.
+
 ## Screenshots & Previews
 
 ### Native GNOME Shell 50 / 51 OSD Capsule & Top Bar Menu (Desktop Preview)
