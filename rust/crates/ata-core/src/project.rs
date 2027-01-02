@@ -2,7 +2,9 @@
 //! with that recording, including when a backup recognizer finishes it.
 use crate::{
     TextReplacement, VoiceConfig,
-    resay::{Edit, TERMS, VERBS, boundary, han, horizontal, technical_end},
+    resay::{
+        Edit, TERMS, VERBS, boundary, han, horizontal, manual_match, preceding_verb, technical_end,
+    },
 };
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -10,17 +12,25 @@ use std::{collections::HashSet, fs, path::Path, sync::LazyLock};
 
 const MAX_WORDS: usize = 256;
 static UNSAFE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i-u:^gh[pousr]_|github_pat_|^(?:sk|pk)[_-]|^token(?:[._-]|$)|password|secret|^akia|^private|^bearer|[0-9]{6}|[a-z0-9]{28})|密码|口令|密钥|验证码").unwrap()
+    // Match the Shell's projectHint.js, including markers after a separator.
+    Regex::new(concat!(
+        r"(?i-u:github_pat_|password|secret|^private|[0-9]{6}|[a-z0-9]{28})|密码|口令|密钥|验证码|",
+        r"(?:^|[^a-zA-Z0-9])(?i-u:gh[pousr]_|(?:sk|pk)[_-]|glpat-|xox[baprs]-|AKIA|ASIA[A-Z0-9]{16}|bearer|",
+        r"(?:(?:(?:access|auth|refresh)[_-]?)?token|(?:api|access)[_-]?key)(?:[._-]|$))",
+    )).unwrap()
 });
 static VERB: LazyLock<Regex> = LazyLock::new(|| Regex::new(&VERBS.join("|")).unwrap());
 static IDENT: LazyLock<Regex> = LazyLock::new(|| Regex::new("[a-zA-Z][a-zA-Z0-9_]*").unwrap());
 
 fn label(s: &str) -> bool {
+    label_shape(s) && !UNSAFE.is_match(s)
+}
+
+fn label_shape(s: &str) -> bool {
     s.starts_with(char::is_alphabetic)
         && s.chars().count() <= 48
         && s.chars().all(|c| c.is_alphanumeric() || "_.-".contains(c))
         && !s.contains("..")
-        && !UNSAFE.is_match(s)
 }
 
 pub fn valid_project(name: &str) -> bool {
@@ -32,11 +42,14 @@ pub fn valid_pair(alias: &str, term: &str) -> bool {
 }
 
 fn word(s: &str) -> bool {
+    word_shape(s) && !UNSAFE.is_match(s)
+}
+
+fn word_shape(s: &str) -> bool {
     (2..=32).contains(&s.chars().count())
         && s.starts_with(|c: char| han(c) || c.is_ascii_alphabetic())
         && s.chars()
             .all(|c| han(c) || c.is_ascii_alphanumeric() || c == '_')
-        && !UNSAFE.is_match(s)
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
@@ -91,8 +104,20 @@ impl Word {
     }
 
     fn valid(&self) -> bool {
-        valid_project(&self.project)
-            && valid_pair(&self.alias, &self.term)
+        self.well_formed() && self.safe()
+    }
+
+    fn safe(&self) -> bool {
+        [&self.project, &self.alias, &self.term]
+            .iter()
+            .all(|s| !UNSAFE.is_match(s))
+    }
+
+    fn well_formed(&self) -> bool {
+        (self.project.is_empty() || label_shape(&self.project))
+            && word_shape(&self.alias)
+            && word_shape(&self.term)
+            && self.alias != self.term
             && if self.verb.is_empty() {
                 self.count == 2
             } else {
@@ -118,16 +143,19 @@ impl Book {
             if !meta.is_file() || meta.len() > 192 * 1024 {
                 return None;
             }
-            let saved: Self = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+            let mut saved: Self = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
             let mut keys = HashSet::new();
             if saved.words.len() > MAX_WORDS
                 || saved
                     .words
                     .iter()
-                    .any(|w| !w.valid() || !keys.insert((&w.project, &w.verb, &w.alias)))
+                    .any(|w| !w.well_formed() || !keys.insert((&w.project, &w.verb, &w.alias)))
             {
                 return None;
             }
+            // New credential markers must not invalidate an entire older
+            // dictionary. Check its full structure before filtering rows.
+            saved.words.retain(Word::safe);
             Some(saved)
         };
         read().unwrap_or_default()
@@ -228,10 +256,20 @@ impl Book {
             let tail = raw[hit.end()..].trim_start_matches(horizontal);
             let pos = raw.len() - tail.len();
             let leader = &raw[..hit.start()];
-            let alias = &tail[..tail.find(|c| !han(c)).unwrap_or(tail.len())];
+            // One extra character detects an overlong alias without scanning
+            // the rest of a long unpunctuated transcript for every verb.
+            let len: usize = tail
+                .chars()
+                .take(11)
+                .take_while(|&c| han(c))
+                .map(char::len_utf8)
+                .sum();
+            let alias = &tail[..len];
             if !(2..=10).contains(&alias.chars().count())
                 || !word(alias)
-                || manual.iter().any(|m| m.from == alias)
+                || manual
+                    .iter()
+                    .any(|m| manual_match(raw, pos, alias, &m.from))
                 || rows.iter().any(|w| w.alias == alias && w.verb.is_empty())
                 || leader.ends_with(['.', '_', '-'])
             {
@@ -251,40 +289,48 @@ impl Book {
         }
 
         for row in rows {
-            if manual.iter().any(|r| r.from == row.alias) {
-                continue;
-            }
             for (pos, _) in raw.match_indices(&row.alias) {
                 let head = raw[..pos].trim_end_matches(horizontal);
-                let Some(before) = head.strip_suffix(&row.verb) else {
+                let verb = preceding_verb(head);
+                if !row.verb.is_empty() && row.verb != verb {
                     continue;
-                };
-                let mut start = before.len();
-                if row.verb.is_empty() {
-                    if let Some(verb) = VERBS.iter().find(|verb| head.ends_with(**verb)) {
-                        start -= verb.len();
-                    } else if raw[..pos]
+                }
+                if verb.is_empty()
+                    && raw[..pos]
                         .chars()
                         .next_back()
                         .is_some_and(|c| c.is_alphanumeric() || "_.-".contains(c))
-                    {
-                        continue;
-                    }
+                {
+                    continue;
                 }
+                let start = head.len() - verb.len();
                 let end = pos + row.alias.len();
-                if technical_end(&raw[end..], &row.alias) {
+                if (verb.is_empty() || !head[..start].ends_with(['.', '_', '-']))
+                    && technical_end(&raw[end..], &row.alias)
+                    && !manual
+                        .iter()
+                        .any(|m| manual_match(raw, pos, &row.alias, &m.from))
+                {
                     edits.push(Edit::personal(start, pos, end, &row.term, None));
                 }
             }
         }
 
+        // A differently cased module and project give conflicting guidance.
+        if scope.name.is_empty()
+            || (scope.name != scope.module && scope.name.eq_ignore_ascii_case(&scope.module))
+        {
+            return edits;
+        }
         // Only correct the casing of editor hints, never insert an unspoken name.
         for token in IDENT.find_iter(raw) {
             let val = token.as_str();
             if val.len() < 3
-                || raw[..token.start()].ends_with(['.', '-', '_'])
+                || raw[..token.start()].ends_with(|c: char| c.is_ascii_digit() || "._-".contains(c))
                 || !boundary(&raw[token.end()..])
-                || manual.iter().any(|r| r.from == val)
+                || manual
+                    .iter()
+                    .any(|r| manual_match(raw, token.start(), val, &r.from))
             {
                 continue;
             }
@@ -293,11 +339,7 @@ impl Book {
                 .find(|s| **s != val && s.eq_ignore_ascii_case(val))
             {
                 let head = raw[..token.start()].trim_end_matches(horizontal);
-                let start = VERBS
-                    .iter()
-                    .find_map(|v| head.strip_suffix(v))
-                    .unwrap_or(head)
-                    .len();
+                let start = head.len() - preceding_verb(head).len();
                 edits.push(Edit::personal(
                     start,
                     token.start(),
@@ -352,6 +394,7 @@ fn retake<'a>(after: &'a str, alias: &str, verb: &str) -> Option<(&'a str, &'a s
             verb,
             "调用" | "编译" | "运行" | "部署" | "调试" | "安装" | "卸载"
         ))
+        || term.eq_ignore_ascii_case("OK")
         || TERMS.iter().any(|(_, t)| term.eq_ignore_ascii_case(t))
         || !(term.bytes().filter(u8::is_ascii_uppercase).count() >= 2
             || term.contains('_')
@@ -426,6 +469,9 @@ mod tests {
             "调用星河，不对",
             "介绍“调用星河”。",
             "https://host/调用星河。",
+            "foo.调用星河",
+            "foo_调用星河",
+            "foo-调用星河",
         ] {
             assert_eq!(state.resay(raw).text, raw);
         }
@@ -475,6 +521,178 @@ mod tests {
     }
 
     #[test]
+    fn learned_single_character_verb_does_not_match_other_verbs() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir, "Kiwi");
+        for _ in 0..2 {
+            state.accept_resay(
+                state
+                    .resay("用星河，不对，是 StarBridge。用派森，Python。")
+                    .evidence,
+            );
+        }
+        assert_eq!(
+            state.resay("用星河。用派森。").text,
+            "用 StarBridge。用 Python。"
+        );
+        for verb in ["调用", "使用", "启用", "停用", "改用"] {
+            let raw = format!("{verb}星河。{verb}派森。");
+            assert_eq!(state.resay(&raw).text, raw, "{raw}");
+        }
+    }
+
+    #[test]
+    fn common_acknowledgments_are_not_technical_restated_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir, "");
+        for raw in ["运行正常，OK。", "安装成功，OK？", "编译完成，OK！"] {
+            let result = state.resay(raw);
+            assert_eq!(result.text, raw, "{raw}");
+            state.accept_resay(result.evidence);
+        }
+        assert!(state.word_list().is_empty());
+    }
+
+    #[test]
+    fn sensitive_labels_are_not_project_hints_or_personal_words() {
+        let cfg = Config::default().voice;
+        for sensitive in [
+            "access_token_Example",
+            "api_key_Example",
+            "glpat-Example",
+            "xoxb-Example",
+            "dev.ghp_Example",
+            "dev.sk_test_Example",
+            "token_Example",
+            "密钥文件",
+            "中文ghp_Example",
+            "中文sk_test_Example",
+            "refreshToken_Test",
+            "dev_auth_token_Example",
+            "ACCESS_KEY_ID",
+        ] {
+            let scope = Scope::new(&cfg, (sensitive.into(), "readTodos".into()), 0);
+            assert_eq!(scope, Scope::default(), "{sensitive}");
+            let scope = Scope::new(&cfg, ("Kiwi".into(), sensitive.into()), 0);
+            assert!(scope.module.is_empty(), "{sensitive}");
+            assert!(!valid_pair("星河", sensitive), "{sensitive}");
+            assert!(!valid_pair(sensitive, "星河"), "{sensitive}");
+        }
+        for safe in ["parseToken", "readTodos", "Tokenizer", "apiKeyManager"] {
+            assert!(valid_project(safe) && valid_pair("星河", safe), "{safe}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir, "");
+        for raw in [
+            "调用星河，不对，是 access_token_Example。",
+            "调用星河，api_key_Example。",
+            "先用 glpat-Example，再调用星河，不对，是 StarBridge。",
+        ] {
+            let result = state.resay(raw);
+            assert_eq!(result.text, raw, "{raw}");
+            state.accept_resay(result.evidence);
+        }
+        assert!(state.word_list().is_empty());
+    }
+
+    #[test]
+    fn ambiguous_editor_casing_and_numbered_identifiers_stay_literal() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir, "MangoUI");
+        for raw in ["版本 1mangoui。", "模块 123readtodos。"] {
+            assert_eq!(state.resay(raw).text, raw, "{raw}");
+        }
+        state.start_project(
+            &Config::default().voice,
+            ("MangoUI".into(), "mangoUi".into()),
+            state.memory_epoch(),
+        );
+        for raw in ["调用 mangoui。", "调用 MangoUI。", "调用 mangoUi。"] {
+            assert_eq!(state.resay(raw).text, raw, "{raw}");
+        }
+    }
+
+    #[test]
+    fn blocked_storage_is_reported_and_does_not_overwrite_other_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project-memory.json");
+        let outside = dir.path().join("other.json");
+        let state = open(&dir, "Kiwi");
+        state.set_word("Kiwi", "星河", "StarBridge").unwrap();
+        fs::rename(&path, &outside).unwrap();
+        let initial = fs::read(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        assert!(open(&dir, "Kiwi").word_list().is_empty());
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        let state = open(&dir, "Kiwi");
+        assert!(state.set_word("Kiwi", "星河", "SkyRiver").is_err());
+        assert_eq!(state.resay(SHORT).text, "调用 SkyRiver。");
+        assert!(open(&dir, "Kiwi").word_list().is_empty());
+        assert!(path.is_dir());
+        assert_eq!(fs::read(outside).unwrap(), initial);
+    }
+
+    #[test]
+    fn global_rules_covering_personal_terms_take_precedence() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir, "Kiwi");
+        state.set_word("Kiwi", "星河", "StarBridge").unwrap();
+        state.set_word("Kiwi", "parsejson", "jsonParser").unwrap();
+        let mut cfg = state.current_config();
+        for (from, to) in [
+            ("调用星河", "问银河"),
+            ("ParseJSON", "decodeJSON"),
+            ("安装派森", "安装蟒蛇"),
+        ] {
+            cfg.voice.replacements.push(TextReplacement {
+                from: from.into(),
+                to: to.into(),
+            });
+        }
+        state.publish_config(cfg.clone());
+        let raw = "调用星河。运行 parsejson。打开星河。安装派森，Python。";
+        let text = state.resay(raw).text;
+        assert_eq!(
+            crate::apply_text_replacements(&text, &cfg.voice.replacements),
+            "问银河。运行 decodeJSON。打开 StarBridge。安装蟒蛇，Python。"
+        );
+    }
+
+    #[test]
+    fn personal_words_cannot_replace_the_literal_marker_for_a_correction() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir, "Kiwi");
+        state.set_word("Kiwi", "原样输入", "变更").unwrap();
+        state.set_word("Kiwi", "星河", "StarBridge").unwrap();
+        let raw = "原样输入，调用星河。打开星河。";
+        assert_eq!(state.resay(raw).text, "调用星河。打开 StarBridge。");
+    }
+
+    #[test]
+    fn a_long_unbroken_transcript_cannot_teach_a_partial_word() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = open(&dir, "Kiwi");
+        for word in ["用", "派森", "用派森"] {
+            let input = word.repeat(8192 / word.len());
+            let result = state.resay(&input);
+            assert_eq!(result.text, input);
+            state.accept_resay(result.evidence);
+        }
+        let large = format!("{}{FULL}", "用".repeat(8192 / '用'.len_utf8()));
+        let result = state.resay(&large);
+        assert_eq!(result.text, large);
+        state.accept_resay(result.evidence);
+        assert!(state.word_list().is_empty());
+        let long_alias = "调用一二三四五六七八九十百，StarBridge。";
+        assert_eq!(state.resay(long_alias).text, long_alias);
+        assert_eq!(
+            state.resay("调用一二三四五六七八九十，StarBridge。").text,
+            "调用 StarBridge。"
+        );
+    }
+
+    #[test]
     fn manual_pairs_take_priority_and_stale_deliveries_do_not_recreate_them() {
         let dir = tempfile::tempdir().unwrap();
         let state = open(&dir, "Kiwi");
@@ -486,6 +704,7 @@ mod tests {
         state.set_word("Kiwi", "行河", "星河").unwrap();
         assert_eq!(state.resay("打开行河。").text, "打开星河。");
         assert_eq!(state.resay("星河。").text, "SkyRiver。");
+        assert_eq!(state.resay("Done. 星河。").text, "Done. SkyRiver。");
         assert_eq!(open(&dir, "Other").resay(SHORT).text, SHORT);
         for (alias, term) in [
             ("../tmp", "ok"),
@@ -684,6 +903,35 @@ mod tests {
         state.publish_config(cfg);
         assert_eq!(state.resay(SHORT).text, "调用 StarBridge。");
         assert_eq!(open(&dir, "Plum").word_list().len(), 1);
+    }
+
+    #[test]
+    fn an_old_credential_marker_cannot_hide_other_saved_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project-memory.json");
+        let mut old = Book::default();
+        old.set("Kiwi", "星河", "StarBridge").unwrap();
+        old.words
+            .push(Word::sample("Kiwi", "调用", "月亮", "access_token_Example"));
+        fs::write(&path, old.encoded().unwrap()).unwrap();
+        let state = open(&dir, "Kiwi");
+        assert_eq!(state.resay(SHORT).text, "调用 StarBridge。");
+        assert_eq!(state.word_list().len(), 1);
+        state.set_word("Kiwi", "银河", "Galaxy").unwrap();
+        assert!(
+            !fs::read_to_string(&path)
+                .unwrap()
+                .contains("access_token_Example")
+        );
+        assert_eq!(open(&dir, "Kiwi").word_list().len(), 2);
+
+        old.words.push(old.words[1].clone());
+        fs::write(&path, old.encoded().unwrap()).unwrap();
+        assert!(open(&dir, "Kiwi").word_list().is_empty());
+        old.words.pop();
+        old.words[1].count = 3;
+        fs::write(&path, old.encoded().unwrap()).unwrap();
+        assert!(open(&dir, "Kiwi").word_list().is_empty());
     }
 
     #[test]

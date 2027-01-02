@@ -70,6 +70,35 @@ pub(crate) const VERBS: &[&str] = &[
     "用",
 ];
 
+// Long forms precede their suffixes. A correction learned with 用 must
+// never silently carry over to 使用 or 调用.
+pub(crate) fn preceding_verb(head: &str) -> &'static str {
+    VERBS
+        .iter()
+        .copied()
+        .find(|verb| head.ends_with(verb))
+        .unwrap_or("")
+}
+
+// Keep the original span available to apply_text_replacements. ASCII token
+// rules also cover different casing. Literal rules can span a whole phrase.
+pub(crate) fn manual_match(raw: &str, pos: usize, alias: &str, from: &str) -> bool {
+    if from.trim().is_empty() || from.len() > raw.len() {
+        return false;
+    }
+    if from
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        return alias.split(han).any(|part| part.eq_ignore_ascii_case(from));
+    }
+    // A literal can overlap either edge by up to its byte length minus one.
+    let margin = from.len() - 1;
+    let first = raw.ceil_char_boundary(pos.saturating_sub(margin));
+    let last = raw.floor_char_boundary((pos + alias.len() + margin).min(raw.len()));
+    raw[first..last].contains(from)
+}
+
 static ALIASES: LazyLock<Regex> = LazyLock::new(|| {
     let pattern = TERMS
         .iter()
@@ -91,6 +120,7 @@ pub(crate) struct Edit<'a> {
 }
 
 enum Spelling<'a> {
+    Literal,
     Personal(&'a str, Option<Word>),
     Builtin(&'static str, Option<Key>),
 }
@@ -365,6 +395,8 @@ impl Memory {
             return result;
         }
         let mut edits = self.book.edits(raw, scope, manual);
+        const PATH_CHARS: [char; 8] = ['/', '\\', '@', '#', '=', '_', ':', '.'];
+        let possible_path = raw.contains(PATH_CHARS);
         for m in ALIASES.find_iter(raw) {
             let prefix = raw[..m.start()].trim_end_matches(horizontal);
             let (alias, term) = TERMS
@@ -372,24 +404,11 @@ impl Memory {
                 .copied()
                 .find(|(word, _)| *word == m.as_str())
                 .unwrap();
-            let verb = VERBS
-                .iter()
-                .copied()
-                .find(|word| prefix.ends_with(word))
-                .unwrap_or("");
+            let verb = preceding_verb(prefix);
             let leader = &prefix[..prefix.len() - verb.len()];
             let after = &raw[m.end()..];
             let literal = commands.strip_literal(leader);
             let context = literal.unwrap_or(leader);
-            let previous = context
-                .rsplit(|c: char| c.is_whitespace() || "，。！？,!?；;".contains(c))
-                .next()
-                .unwrap_or("");
-            if previous.contains(['/', '\\', '@', '#', '=', '_', ':', '.'])
-                || manual.iter().any(|r| r.from == alias && r.to != term)
-            {
-                continue;
-            }
             let key = (verb, alias);
             let repeat = repeated(after, verb, term).filter(|_| {
                 !verb.is_empty()
@@ -400,6 +419,19 @@ impl Memory {
                 && self.counts.get(&key) == Some(&2)
                 && technical_end(after, alias);
             if repeat.is_none() && !learned {
+                continue;
+            }
+            // Avoid rescanning a long unpunctuated prefix per alias.
+            if possible_path
+                && context
+                    .rsplit(|c: char| c.is_whitespace() || "，。！？,!?；;".contains(c))
+                    .next()
+                    .is_some_and(|previous| previous.contains(PATH_CHARS))
+                || manual.iter().any(|r| {
+                    manual_match(raw, m.start(), alias, &r.from)
+                        && (r.from != alias || r.to != term)
+                })
+            {
                 continue;
             }
             let retake = (repeat.is_some() && !verb.is_empty()).then_some(key);
@@ -414,6 +446,14 @@ impl Memory {
             return result;
         }
 
+        // Reserve the marker and its target together, before a personal
+        // spelling of the marker itself can consume it.
+        for edit in &mut edits {
+            if let Some(before) = commands.strip_literal(&raw[..edit.verb_start]) {
+                edit.start = before.len();
+                edit.spelling = Spelling::Literal;
+            }
+        }
         // Prefer a full retake over a spelling change at the same offset.
         // For equal lengths the user's entry was added first and wins.
         edits.sort_by_key(|edit| (edit.start, std::cmp::Reverse(edit.end)));
@@ -429,15 +469,13 @@ impl Memory {
             if start < cursor {
                 continue;
             }
-            if let Some(before) = commands.strip_literal(&raw[..verb_start]) {
-                if before.len() >= cursor {
-                    out.push_str(&raw[cursor..before.len()]);
+            let (term, sample) = match spelling {
+                Spelling::Literal => {
+                    out.push_str(&raw[cursor..start]);
                     out.push_str(&raw[verb_start..end]);
                     cursor = end;
+                    continue;
                 }
-                continue;
-            }
-            let (term, sample) = match spelling {
                 Spelling::Personal(term, sample) => {
                     result.local_term = Some(term.to_owned());
                     result.evidence.private = true;
