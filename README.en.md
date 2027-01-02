@@ -250,7 +250,7 @@ Copy the prompt below to your AI assistant — it will verify your Fedora 44–4
 <summary>Click to expand prompt</summary>
 
 ```text
-You are helping a user install and configure Koe (native Fedora Linux 44–45 GNOME 50/51 Wayland voice-to-text input & clipboard history desktop app powered by Doubao Streaming ASR and KOE-CopyLite).
+You are helping a user install and configure Koe (native Fedora Linux 44–45 GNOME 50/51 Wayland voice-to-text input & clipboard history desktop app supporting 16 ASR providers + custom plugins, plus KOE-CopyLite clipboard history).
 
 1. STRICT PLATFORM PRE-CHECK (run BEFORE doing anything else):
    - Check `/etc/os-release` (`ID=fedora`, `VERSION_ID` must be `44` or `45`).

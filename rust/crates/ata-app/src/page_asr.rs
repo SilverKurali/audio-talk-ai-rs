@@ -15,7 +15,8 @@ use libadwaita::prelude::*;
 use crate::viewmodel::{
     ASR_PROVIDER_ORDER, AsrEngineForm, DEFAULT_CUSTOM_COMMAND_TIMEOUT_MS,
     MAX_CUSTOM_COMMAND_TIMEOUT_MS, MIN_CUSTOM_COMMAND_TIMEOUT_MS, apply_asr_provider_patch,
-    doubao_resource_preset_index, provider_combo_label,
+    backup_combo_index, doubao_resource_preset_index, provider_combo_label,
+    resolve_backup_provider_for_save,
 };
 use crate::window::persist_config_mutation_serialized;
 
@@ -35,29 +36,6 @@ fn provider_index_of(provider_type: &str) -> u32 {
         .iter()
         .position(|&p| p == provider_type.trim())
         .unwrap_or(0) as u32
-}
-
-fn backup_combo_index(backup_provider: &str) -> u32 {
-    let trimmed = backup_provider.trim();
-    if trimmed.is_empty() {
-        return 0;
-    }
-    ASR_PROVIDER_ORDER
-        .iter()
-        .position(|&p| p == trimmed)
-        .map(|i| (i + 1) as u32)
-        .unwrap_or(0)
-}
-
-fn backup_type_from_index(idx: u32) -> String {
-    if idx == 0 {
-        return String::new();
-    }
-    ASR_PROVIDER_ORDER
-        .get((idx - 1) as usize)
-        .copied()
-        .unwrap_or_default()
-        .to_string()
 }
 
 fn domain_combo_index(domain: &str) -> u32 {
@@ -124,6 +102,8 @@ pub(crate) struct AsrPage {
     test_status_label: gtk4::Label,
 
     suppress_signals: Cell<bool>,
+    test_gen: Cell<u64>,
+    backup_combo_changed: Cell<bool>,
     current_provider: RefCell<String>,
     current_console_url: RefCell<String>,
     last_saved_provider: RefCell<AsrProviderConfig>,
@@ -486,6 +466,8 @@ impl AsrPage {
             save_btn,
             test_status_label,
             suppress_signals: Cell::new(false),
+            test_gen: Cell::new(0),
+            backup_combo_changed: Cell::new(false),
             current_provider: RefCell::new(initial_provider.clone()),
             current_console_url: RefCell::new(String::new()),
             last_saved_provider: RefCell::new(initial_form.to_provider_config()),
@@ -503,9 +485,18 @@ impl AsrPage {
         page.primary_combo
             .set_selected(provider_index_of(&initial_provider));
         page.backup_combo
-            .set_selected(backup_combo_index(&initial_form.backup_provider));
+            .set_selected(backup_combo_index(&initial_cfg, &initial_form.backup_provider));
         page.suppress_signals.set(false);
         page.hydrate_provider_form(&initial_form);
+
+        {
+            let p = Rc::clone(&page);
+            page.backup_combo.connect_selected_notify(move |_| {
+                if !p.suppress_signals.get() {
+                    p.backup_combo_changed.set(true);
+                }
+            });
+        }
 
         // Switching primary engine hydrates that provider's saved secrets without wiping others.
         {
@@ -521,6 +512,9 @@ impl AsrPage {
                 let form = AsrEngineForm::from_config(&p.state.current_config(), selected_type);
                 *p.current_provider.borrow_mut() = selected_type.to_string();
                 *p.last_saved_provider.borrow_mut() = form.to_provider_config();
+                p.test_gen.set(p.test_gen.get().wrapping_add(1));
+                p.test_btn.set_sensitive(true);
+                p.test_btn.set_label("测试连接");
                 p.test_status_label.set_visible(false);
                 p.hydrate_provider_form(&form);
             });
@@ -531,7 +525,7 @@ impl AsrPage {
             let p = Rc::clone(&page);
             page.console_btn.connect_clicked(move |_| {
                 let url = p.current_console_url.borrow().clone();
-                if url.starts_with("https://") || url.starts_with("http://") {
+                if url.starts_with("https://") {
                     let launcher = gtk4::UriLauncher::new(&url);
                     launcher.launch(Some(&p.parent_window), gio::Cancellable::NONE, |_| {});
                 }
@@ -600,9 +594,10 @@ impl AsrPage {
 
         if *self.last_saved_backup.borrow() != form.backup_provider {
             *self.last_saved_backup.borrow_mut() = form.backup_provider.clone();
+            self.backup_combo_changed.set(false);
             self.suppress_signals.set(true);
             self.backup_combo
-                .set_selected(backup_combo_index(&form.backup_provider));
+                .set_selected(backup_combo_index(cfg, &form.backup_provider));
             self.suppress_signals.set(false);
         }
 
@@ -774,9 +769,13 @@ impl AsrPage {
 
     fn collect_form(&self) -> AsrEngineForm {
         let ptype = self.current_provider.borrow().clone();
-        let backup_provider = backup_type_from_index(self.backup_combo.selected());
-        let mut form = AsrEngineForm::from_config(&self.state.current_config(), &ptype);
-        form.backup_provider = backup_provider;
+        let cfg = self.state.current_config();
+        let mut form = AsrEngineForm::from_config(&cfg, &ptype);
+        form.backup_provider = resolve_backup_provider_for_save(
+            self.backup_combo.selected(),
+            &cfg.voice.backup_provider,
+            self.backup_combo_changed.get(),
+        );
 
         match ptype.as_str() {
             "doubao" => {
@@ -836,6 +835,7 @@ impl AsrPage {
 
     fn persist_asr(self: &Rc<Self>) {
         let form = self.collect_form();
+        let saved_provider_type = form.provider_type.clone();
         let backup_cleared =
             !form.backup_provider.is_empty() && form.backup_provider == form.provider_type;
         let display_name = self
@@ -872,6 +872,7 @@ impl AsrPage {
                 match res {
                     Ok(Some(warning)) => toasts.add_toast(adw::Toast::new(&warning)),
                     Ok(None) => {
+                        page_ref.backup_combo_changed.set(false);
                         if backup_cleared {
                             page_ref.suppress_signals.set(true);
                             page_ref.backup_combo.set_selected(0);
@@ -887,9 +888,13 @@ impl AsrPage {
                     }
                     Err(err) => {
                         let current_type = page_ref.current_provider.borrow().clone();
-                        let fallback =
-                            AsrEngineForm::from_config(&page_ref.state.current_config(), &current_type);
-                        page_ref.hydrate_provider_form(&fallback);
+                        if current_type == saved_provider_type {
+                            let fallback = AsrEngineForm::from_config(
+                                &page_ref.state.current_config(),
+                                &current_type,
+                            );
+                            page_ref.hydrate_provider_form(&fallback);
+                        }
                         toasts.add_toast(adw::Toast::new(&err));
                     }
                 }
@@ -897,7 +902,7 @@ impl AsrPage {
         });
     }
 
-    fn run_connection_test(&self) {
+    fn run_connection_test(self: &Rc<Self>) {
         let form = self.collect_form();
         let provider_cfg = form.to_provider_config();
         let display_name = self
@@ -905,6 +910,8 @@ impl AsrPage {
             .get(&provider_cfg.provider_type)
             .map(|m| m.display_name.clone())
             .unwrap_or_else(|| provider_cfg.provider_type.clone());
+        let captured_gen = self.test_gen.get().wrapping_add(1);
+        self.test_gen.set(captured_gen);
 
         self.test_btn.set_sensitive(false);
         self.test_btn.set_label("测试中…");
@@ -923,36 +930,40 @@ impl AsrPage {
             let _ = tx.send(res).await;
         });
 
-        let test_btn = self.test_btn.clone();
-        let status_label = self.test_status_label.clone();
+        let page_ref = Rc::clone(self);
         let toasts = self.toast_overlay.clone();
         glib::MainContext::default().spawn_local(async move {
             let outcome = rx.recv().await;
-            test_btn.set_sensitive(true);
-            test_btn.set_label("测试连接");
-            status_label.remove_css_class("dim-label");
+            if captured_gen != page_ref.test_gen.get() {
+                return;
+            }
+            page_ref.test_btn.set_sensitive(true);
+            page_ref.test_btn.set_label("测试连接");
+            page_ref.test_status_label.remove_css_class("dim-label");
             match outcome {
                 Ok(Ok(message)) => {
-                    status_label.remove_css_class("error");
-                    status_label.add_css_class("success");
-                    status_label.set_text(&message);
-                    status_label.set_visible(true);
+                    page_ref.test_status_label.remove_css_class("error");
+                    page_ref.test_status_label.add_css_class("success");
+                    page_ref.test_status_label.set_text(&message);
+                    page_ref.test_status_label.set_visible(true);
                     toasts.add_toast(adw::Toast::new(&format!("{display_name}：{message}")));
                 }
                 Ok(Err(err)) => {
-                    status_label.remove_css_class("success");
-                    status_label.add_css_class("error");
-                    status_label.set_text(&format!("连接失败：{err}"));
-                    status_label.set_visible(true);
+                    page_ref.test_status_label.remove_css_class("success");
+                    page_ref.test_status_label.add_css_class("error");
+                    page_ref.test_status_label.set_text(&format!("连接失败：{err}"));
+                    page_ref.test_status_label.set_visible(true);
                     toasts.add_toast(adw::Toast::new(&format!(
                         "{display_name} 连接测试失败，请查看下方诊断信息"
                     )));
                 }
                 Err(_) => {
-                    status_label.remove_css_class("success");
-                    status_label.add_css_class("error");
-                    status_label.set_text("连接测试异常中止，请查看 /tmp/koe.log 获取详细信息");
-                    status_label.set_visible(true);
+                    page_ref.test_status_label.remove_css_class("success");
+                    page_ref.test_status_label.add_css_class("error");
+                    page_ref
+                        .test_status_label
+                        .set_text("连接测试异常中止，请查看 /tmp/koe.log 获取详细信息");
+                    page_ref.test_status_label.set_visible(true);
                     toasts.add_toast(adw::Toast::new("连接测试异常中止"));
                 }
             }

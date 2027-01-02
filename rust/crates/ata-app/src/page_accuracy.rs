@@ -13,6 +13,7 @@ use crate::viewmodel::{
     apply_context_prompt_patch, apply_hotwords_patch, apply_replacements_patch,
     format_hotwords_multiline, format_replacements_text, merge_hotwords_text,
     merge_replacements_text, parse_hotwords_text, parse_replacements_text,
+    parse_replacements_text_with_stats,
 };
 use crate::window::persist_config_mutation_serialized;
 
@@ -568,11 +569,16 @@ impl AccuracyPage {
             let p = Rc::clone(&page);
             import_dev_rp_btn.connect_clicked(move |_| {
                 let current = text_view_content(&p.replacements_view);
+                let (_, skipped) = parse_replacements_text_with_stats(&current);
                 let (merged, added) = merge_replacements_text(&current, VIBE_CODING_REPLACEMENTS);
                 let total = parse_replacements_text(&merged).len();
                 p.replacements_view.buffer().set_text(&merged);
                 p.refresh_replacements_count();
-                let toast = if added > 0 {
+                let toast = if skipped > 0 {
+                    format!(
+                        "已保存 {total} 条替换规则（跳过 {skipped} 行格式无效内容，请使用 原文 => 替换后）"
+                    )
+                } else if added > 0 {
                     format!("已导入 {added} 条常用开发纠错（共 {total} 条）并生效")
                 } else {
                     format!("常用开发纠错已在当前规则中（共 {total} 条）")
@@ -583,14 +589,20 @@ impl AccuracyPage {
         {
             let p = Rc::clone(&page);
             dedup_rp_btn.connect_clicked(move |_| {
-                let items = parse_replacements_text(&text_view_content(&p.replacements_view));
+                let current = text_view_content(&p.replacements_view);
+                let (items, skipped) = parse_replacements_text_with_stats(&current);
                 let formatted = format_replacements_text(&items);
                 p.replacements_view.buffer().set_text(&formatted);
                 p.refresh_replacements_count();
-                p.persist_replacements(&format!(
-                    "已去重整理纠错替换表（共 {} 条）并生效",
-                    items.len()
-                ));
+                let toast = if skipped > 0 {
+                    format!(
+                        "已保存 {} 条替换规则（跳过 {skipped} 行格式无效内容，请使用 原文 => 替换后）",
+                        items.len()
+                    )
+                } else {
+                    format!("已去重整理纠错替换表（共 {} 条）并生效", items.len())
+                };
+                p.persist_replacements(&toast);
             });
         }
         {
@@ -707,12 +719,27 @@ impl AccuracyPage {
     }
 
     fn persist_replacements(self: &Rc<Self>, toast_msg: &str) {
-        let items = parse_replacements_text(&text_view_content(&self.replacements_view));
+        let raw = text_view_content(&self.replacements_view);
+        let (items, skipped) = parse_replacements_text_with_stats(&raw);
         let normalized = format_replacements_text(&items);
+        let final_toast = if skipped > 0 {
+            format!(
+                "已保存 {} 条替换规则（跳过 {skipped} 行格式无效内容，请使用 原文 => 替换后）",
+                items.len()
+            )
+        } else {
+            toast_msg.to_string()
+        };
+        if raw != normalized {
+            self.suppress_signals.set(true);
+            self.replacements_view.buffer().set_text(&normalized);
+            self.suppress_signals.set(false);
+            self.refresh_replacements_count();
+        }
         *self.last_saved_replacements.borrow_mut() = normalized;
         self.persist_mutation(
             move |current| Ok(apply_replacements_patch(current, items)),
-            Some(toast_msg.to_string()),
+            Some(final_toast),
         );
     }
 

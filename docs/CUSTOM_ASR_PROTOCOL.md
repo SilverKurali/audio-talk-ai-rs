@@ -96,7 +96,7 @@ In `pcm_stream` mode, non-JSON lines on `stdout` are ignored.
   - In `wav_file` mode, the timeout covers the entire subprocess run.
   - In `pcm_stream` mode, the timeout begins once `stdin` reaches EOF (waiting for final output), so long dictations are never cut off mid-speech.
   - Connectivity probes (`KOE_TEST_MODE=1`) cap timeout at `10000` ms.
-- **Cancellation**: Calling `close()` (or dropping the client) immediately terminates (`kill_on_drop` / `SIGKILL`) and reaps the child process.
+- **Cancellation**: Calling `close()` (or dropping the client) immediately terminates (`kill_on_drop` / `SIGKILL`) and reaps the direct child PID. Because Koe kills only the direct child PID rather than a process group, wrapper scripts should use `exec` (or manage their own child process groups) so grandchildren are not orphaned on timeout or cancellation.
 
 ---
 

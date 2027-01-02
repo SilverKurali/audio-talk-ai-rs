@@ -250,7 +250,7 @@ resource_id = "volc.seedasr.sauc.duration"
 <summary>点击展开提示词</summary>
 
 ```text
-You are helping a user install and configure Koe (native Fedora Linux 44–45 GNOME 50/51 Wayland voice-to-text input & clipboard history desktop app powered by Doubao Streaming ASR and KOE-CopyLite).
+You are helping a user install and configure Koe (native Fedora Linux 44–45 GNOME 50/51 Wayland voice-to-text input & clipboard history desktop app supporting 16 ASR providers + custom plugins, plus KOE-CopyLite clipboard history).
 
 1. STRICT PLATFORM PRE-CHECK (run BEFORE doing anything else):
    - Check `/etc/os-release` (`ID=fedora`, `VERSION_ID` must be `44` or `45`).

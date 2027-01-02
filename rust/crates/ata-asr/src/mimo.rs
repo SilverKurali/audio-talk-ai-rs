@@ -18,7 +18,8 @@ use tracing::{debug, info};
 
 use crate::util::{BackgroundTask, CompletionLatch, ensure_rustls_crypto_provider};
 use crate::wav::{
-    MAX_BATCH_PCM_BYTES, is_loopback_url, pcm16_to_wav, silent_test_wav, truncate_utf8,
+    MAX_BATCH_PCM_BYTES, is_loopback_url, pcm16_to_wav, silent_test_wav, strip_url_query,
+    truncate_utf8,
 };
 
 pub const MIMO_DEFAULT_URL: &str = "https://api.xiaomimimo.com/v1/chat/completions";
@@ -245,15 +246,17 @@ pub async fn test_mimo_connection(
     let latency_ms = started.elapsed().as_millis() as u64;
     Ok(format!(
         "连接成功 ({latency_ms} ms，模型：{}，端点：{})",
-        resolved.model, resolved.endpoint
+        resolved.model,
+        strip_url_query(&resolved.endpoint)
     ))
 }
 
 /// Normalizes a MiMo / OpenAI-compatible chat-completions endpoint URL:
 /// appends `/chat/completions` when the path ends in `/v1`, preserving query parameters.
 pub fn normalize_chat_completions_url(raw: &str) -> Result<String, AsrError> {
-    let mut url = Url::parse(raw.trim())
-        .map_err(|e| AsrError::Config(format!("invalid endpoint URL {raw:?}: {e}")))?;
+    let mut url = Url::parse(raw.trim()).map_err(|e| {
+        AsrError::Config(format!("invalid endpoint URL {:?}: {e}", strip_url_query(raw)))
+    })?;
     if url.scheme() != "http" && url.scheme() != "https" {
         return Err(AsrError::Config(format!(
             "unsupported endpoint URL scheme {:?}: expected http or https",
@@ -473,10 +476,17 @@ async fn send_mimo_request(
     }
 
     let resp = req.send().await.map_err(|e| {
-        if e.is_timeout() {
-            AsrError::Timeout(format!("{}: request timed out: {e}", cfg.provider_label))
+        let safe_err = e.without_url();
+        if safe_err.is_timeout() {
+            AsrError::Timeout(format!(
+                "{}: request timed out: {safe_err}",
+                cfg.provider_label
+            ))
         } else {
-            AsrError::Network(format!("{}: request failed: {e}", cfg.provider_label))
+            AsrError::Network(format!(
+                "{}: request failed: {safe_err}",
+                cfg.provider_label
+            ))
         }
     })?;
 
@@ -487,7 +497,7 @@ async fn send_mimo_request(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let body = read_body_capped(resp, MAX_RESPONSE_BYTES).await?;
+    let body = read_body_capped(resp, MAX_RESPONSE_BYTES, status).await?;
 
     if !status.is_success() {
         let code = status.as_u16();
@@ -515,23 +525,29 @@ async fn send_mimo_request(
 async fn read_body_capped(
     mut resp: reqwest::Response,
     max_bytes: usize,
+    status: reqwest::StatusCode,
 ) -> Result<Vec<u8>, AsrError> {
+    let status_suffix = if status.is_success() {
+        String::new()
+    } else {
+        format!(" (HTTP {})", status.as_u16())
+    };
     if let Some(len) = resp.content_length()
         && len > max_bytes as u64
     {
         return Err(AsrError::Protocol(format!(
-            "HTTP response body too large ({len} > {max_bytes} bytes)"
+            "HTTP response body too large ({len} > {max_bytes} bytes){status_suffix}"
         )));
     }
     let mut buf = Vec::new();
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| AsrError::Network(format!("read HTTP response body: {e}")))?
+        .map_err(|e| AsrError::Network(format!("read HTTP response body: {}", e.without_url())))?
     {
         if buf.len().saturating_add(chunk.len()) > max_bytes {
             return Err(AsrError::Protocol(format!(
-                "HTTP response body exceeded {max_bytes} bytes"
+                "HTTP response body exceeded {max_bytes} bytes{status_suffix}"
             )));
         }
         buf.extend_from_slice(&chunk);
@@ -640,7 +656,7 @@ impl AsrClient for MimoClient {
         }
         info!(
             provider = %self.cfg.provider_label,
-            endpoint = %self.cfg.endpoint,
+            endpoint = %strip_url_query(&self.cfg.endpoint),
             model = %self.cfg.model,
             "MiMo ASR client ready"
         );
@@ -1156,12 +1172,19 @@ mod tests {
         let ok_body = br#"{"choices":[{"message":{"content":""}}]}"#;
         let (base_ok, server_ok) = spawn_mock_http_server("200 OK", "application/json", ok_body).await;
         let mut ok_cfg = BTreeMap::new();
-        ok_cfg.insert("base_url".to_string(), format!("{base_ok}/v1"));
+        ok_cfg.insert(
+            "base_url".to_string(),
+            format!("{base_ok}/v1/chat/completions?token=SECRET"),
+        );
         ok_cfg.insert("api_key".to_string(), "sk-valid".to_string());
         let summary = test_mimo_connection("xiaomi-mimo-asr", &ok_cfg)
             .await
             .expect("empty silence 200 must succeed");
         assert!(!summary.is_empty());
+        assert!(
+            !summary.contains("SECRET"),
+            "probe message must redact query string: {summary}"
+        );
         let req = server_ok.await.unwrap();
         assert_eq!(
             req.headers.get("api-key").map(String::as_str),

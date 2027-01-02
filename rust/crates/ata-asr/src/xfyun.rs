@@ -298,8 +298,12 @@ impl ResolvedConfig {
         let raw_url = non_empty_trimmed(cfg, "base_url")
             .or_else(|| non_empty_trimmed(cfg, "endpoint"))
             .unwrap_or_else(|| variant.default_url());
-        let parsed = Url::parse(raw_url)
-            .map_err(|e| AsrError::Config(format!("invalid websocket URL {raw_url:?}: {e}")))?;
+        let parsed = Url::parse(raw_url).map_err(|e| {
+            AsrError::Config(format!(
+                "invalid websocket URL {:?}: {e}",
+                strip_url_query(raw_url)
+            ))
+        })?;
         if parsed.scheme() != "ws" && parsed.scheme() != "wss" {
             return Err(AsrError::Config(format!(
                 "unsupported websocket URL scheme {:?}: expected ws or wss",
@@ -347,17 +351,24 @@ pub fn build_signed_url_with_date(
     api_secret: &str,
     date: &str,
 ) -> Result<String, AsrError> {
-    let mut url = Url::parse(base_url.trim())
-        .map_err(|e| AsrError::Config(format!("invalid websocket URL {base_url:?}: {e}")))?;
+    let mut url = Url::parse(base_url.trim()).map_err(|e| {
+        AsrError::Config(format!(
+            "invalid websocket URL {:?}: {e}",
+            strip_url_query(base_url)
+        ))
+    })?;
     if url.scheme() != "ws" && url.scheme() != "wss" {
         return Err(AsrError::Config(format!(
             "unsupported websocket URL scheme {:?}: expected ws or wss",
             url.scheme()
         )));
     }
-    let host_base = url
-        .host_str()
-        .ok_or_else(|| AsrError::Config(format!("websocket URL missing host: {base_url:?}")))?;
+    let host_base = url.host_str().ok_or_else(|| {
+        AsrError::Config(format!(
+            "websocket URL missing host: {:?}",
+            strip_url_query(base_url)
+        ))
+    })?;
     let host = match url.port() {
         Some(port) => format!("{host_base}:{port}"),
         None => host_base.to_string(),

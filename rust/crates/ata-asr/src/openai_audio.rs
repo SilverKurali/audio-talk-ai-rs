@@ -18,7 +18,7 @@ use tracing::{debug, info};
 use crate::util::{BackgroundTask, CompletionLatch, ensure_rustls_crypto_provider};
 use crate::wav::{
     MAX_BATCH_PCM_BYTES, is_loopback_url, normalize_iso639_lang, pcm16_to_wav, silent_test_wav,
-    strip_diarization_and_timestamps, truncate_utf8,
+    strip_diarization_and_timestamps, strip_url_query, truncate_utf8,
 };
 
 pub const MOSS_DEFAULT_URL: &str = "https://api.mosi.cn/v1/audio/transcriptions";
@@ -333,7 +333,8 @@ pub async fn test_openai_audio_connection(
     let latency_ms = started.elapsed().as_millis() as u64;
     Ok(format!(
         "连接成功 ({latency_ms} ms，模型：{}，端点：{})",
-        resolved.model, resolved.endpoint
+        resolved.model,
+        strip_url_query(&resolved.endpoint)
     ))
 }
 
@@ -437,8 +438,9 @@ fn non_empty_trimmed<'a>(cfg: &'a BTreeMap<String, String>, key: &str) -> Option
 /// Normalizes an OpenAI-compatible audio transcription endpoint URL:
 /// appends `/audio/transcriptions` when the path ends in `/v1`, leaving explicit paths verbatim.
 pub fn normalize_audio_transcriptions_url(raw: &str) -> Result<String, AsrError> {
-    let mut url = Url::parse(raw.trim())
-        .map_err(|e| AsrError::Config(format!("invalid endpoint URL {raw:?}: {e}")))?;
+    let mut url = Url::parse(raw.trim()).map_err(|e| {
+        AsrError::Config(format!("invalid endpoint URL {:?}: {e}", strip_url_query(raw)))
+    })?;
     if url.scheme() != "http" && url.scheme() != "https" {
         return Err(AsrError::Config(format!(
             "unsupported endpoint URL scheme {:?}: expected http or https",
@@ -525,10 +527,17 @@ async fn send_transcription_request(
     }
 
     let resp = req.send().await.map_err(|e| {
-        if e.is_timeout() {
-            AsrError::Timeout(format!("{}: request timed out: {e}", cfg.provider_label))
+        let safe_err = e.without_url();
+        if safe_err.is_timeout() {
+            AsrError::Timeout(format!(
+                "{}: request timed out: {safe_err}",
+                cfg.provider_label
+            ))
         } else {
-            AsrError::Network(format!("{}: request failed: {e}", cfg.provider_label))
+            AsrError::Network(format!(
+                "{}: request failed: {safe_err}",
+                cfg.provider_label
+            ))
         }
     })?;
 
@@ -539,7 +548,7 @@ async fn send_transcription_request(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let body = read_body_capped(resp, MAX_RESPONSE_BYTES).await?;
+    let body = read_body_capped(resp, MAX_RESPONSE_BYTES, status).await?;
 
     if !status.is_success() {
         let code = status.as_u16();
@@ -567,23 +576,29 @@ async fn send_transcription_request(
 async fn read_body_capped(
     mut resp: reqwest::Response,
     max_bytes: usize,
+    status: reqwest::StatusCode,
 ) -> Result<Vec<u8>, AsrError> {
+    let status_suffix = if status.is_success() {
+        String::new()
+    } else {
+        format!(" (HTTP {})", status.as_u16())
+    };
     if let Some(len) = resp.content_length()
         && len > max_bytes as u64
     {
         return Err(AsrError::Protocol(format!(
-            "HTTP response body too large ({len} > {max_bytes} bytes)"
+            "HTTP response body too large ({len} > {max_bytes} bytes){status_suffix}"
         )));
     }
     let mut buf = Vec::new();
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| AsrError::Network(format!("read HTTP response body: {e}")))?
+        .map_err(|e| AsrError::Network(format!("read HTTP response body: {}", e.without_url())))?
     {
         if buf.len().saturating_add(chunk.len()) > max_bytes {
             return Err(AsrError::Protocol(format!(
-                "HTTP response body exceeded {max_bytes} bytes"
+                "HTTP response body exceeded {max_bytes} bytes{status_suffix}"
             )));
         }
         buf.extend_from_slice(&chunk);
@@ -674,7 +689,7 @@ impl AsrClient for OpenAiAudioClient {
         }
         info!(
             provider = %self.cfg.provider_label,
-            endpoint = %self.cfg.endpoint,
+            endpoint = %strip_url_query(&self.cfg.endpoint),
             model = %self.cfg.model,
             "openai_audio ASR client ready"
         );
@@ -757,7 +772,11 @@ impl AsrClient for OpenAiAudioClient {
                     None
                 }
                 res = async {
-                    let wav = pcm16_to_wav(&pcm_all, 16_000, 1)?;
+                    let wav = {
+                        let w = pcm16_to_wav(&pcm_all, 16_000, 1)?;
+                        drop(pcm_all);
+                        w
+                    };
                     send_transcription_request(&http, &cfg, &common, wav).await
                 } => Some(res),
             };
@@ -1080,12 +1099,19 @@ mod tests {
         let ok_body = br#"{"text":""}"#;
         let (base_ok, server_ok) = spawn_mock_http_server("200 OK", "application/json", ok_body).await;
         let mut ok_cfg = BTreeMap::new();
-        ok_cfg.insert("base_url".to_string(), format!("{base_ok}/v1"));
+        ok_cfg.insert(
+            "base_url".to_string(),
+            format!("{base_ok}/v1/audio/transcriptions?token=SECRET"),
+        );
         ok_cfg.insert("api_key".to_string(), "sk-valid".to_string());
         let summary = test_openai_audio_connection("moss", &ok_cfg)
             .await
             .expect("empty silence 200 must succeed");
         assert!(!summary.is_empty());
+        assert!(
+            !summary.contains("SECRET"),
+            "probe message must redact query string: {summary}"
+        );
         let req = server_ok.await.unwrap();
         let riff_pos = find_bytes(&req.body, b"RIFF").expect("silent test wav RIFF");
         assert_eq!(

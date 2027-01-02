@@ -1084,7 +1084,11 @@ impl CustomCommandClient {
                     None
                 }
                 res = async {
-                    let wav = pcm16_to_wav(&pcm_all, 16_000, 1)?;
+                    let wav = {
+                        let w = pcm16_to_wav(&pcm_all, 16_000, 1)?;
+                        drop(pcm_all);
+                        w
+                    };
                     run_wav_file_once(
                         &cfg,
                         &common,

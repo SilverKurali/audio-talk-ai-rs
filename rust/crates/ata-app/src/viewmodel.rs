@@ -103,6 +103,50 @@ pub fn provider_default_strip_diarization(provider_type: &str) -> bool {
     provider_type == "moss"
 }
 
+pub fn backup_combo_index(cfg: &Config, backup_provider: &str) -> u32 {
+    let trimmed = backup_provider.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    if let Some(i) = ASR_PROVIDER_ORDER.iter().position(|&p| p == trimmed) {
+        return (i + 1) as u32;
+    }
+    if let Some(resolved) = cfg
+        .resolve_asr_providers()
+        .into_iter()
+        .find(|p| p.name == trimmed && !p.provider_type.trim().is_empty())
+        && let Some(i) = ASR_PROVIDER_ORDER
+            .iter()
+            .position(|&p| p == resolved.provider_type.trim())
+    {
+        return (i + 1) as u32;
+    }
+    0
+}
+
+pub fn backup_type_from_index(idx: u32) -> String {
+    if idx == 0 {
+        return String::new();
+    }
+    ASR_PROVIDER_ORDER
+        .get((idx - 1) as usize)
+        .copied()
+        .unwrap_or_default()
+        .to_string()
+}
+
+pub fn resolve_backup_provider_for_save(
+    selected_idx: u32,
+    original_backup: &str,
+    user_changed: bool,
+) -> String {
+    let orig = original_backup.trim();
+    if !orig.is_empty() && !user_changed {
+        return orig.to_string();
+    }
+    backup_type_from_index(selected_idx)
+}
+
 pub fn active_engine_display_subtitle(cfg: &Config) -> String {
     let Some(active) = cfg.resolve_active_asr_provider() else {
         return "尚未配置，点击前往设置语音引擎".to_string();
@@ -416,8 +460,15 @@ pub fn apply_asr_provider_patch(cfg: &Config, form: &AsrEngineForm) -> Result<Co
 /// Parses multi-line replacement rules (`from => to` or `from -> to`), ignoring blank lines
 /// and `#` comments, deduplicating by `from` while preserving first occurrence order.
 pub fn parse_replacements_text(raw: &str) -> Vec<TextReplacement> {
+    parse_replacements_text_with_stats(raw).0
+}
+
+/// Parses multi-line replacement rules and also returns the count of non-empty, non-comment
+/// lines dropped because they lacked `=>`/`->` or had an empty left-hand side.
+pub fn parse_replacements_text_with_stats(raw: &str) -> (Vec<TextReplacement>, usize) {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
+    let mut skipped_invalid = 0usize;
     for line in raw.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -427,10 +478,12 @@ pub fn parse_replacements_text(raw: &str) -> Vec<TextReplacement> {
             .split_once("=>")
             .or_else(|| trimmed.split_once("->"))
         else {
+            skipped_invalid += 1;
             continue;
         };
         let from = lhs.trim();
         if from.is_empty() {
+            skipped_invalid += 1;
             continue;
         }
         if seen.insert(from.to_string()) {
@@ -440,7 +493,7 @@ pub fn parse_replacements_text(raw: &str) -> Vec<TextReplacement> {
             });
         }
     }
-    out
+    (out, skipped_invalid)
 }
 
 pub fn format_replacements_text(items: &[TextReplacement]) -> String {
@@ -1702,5 +1755,50 @@ mod tests {
 
         let patched = apply_replacements_patch(&Config::default(), parsed.clone());
         assert_eq!(patched.voice.replacements, parsed);
+
+        let (parsed_stats, skipped) = parse_replacements_text_with_stats(
+            "# comment\n\nAS2 => ASR\nbad line\n=> empty lhs\nAS2 => dup\n",
+        );
+        assert_eq!(parsed_stats.len(), 1);
+        assert_eq!(skipped, 2);
+    }
+
+    #[test]
+    fn backup_combo_index_resolves_custom_provider_name_and_preserves_unrecognized() {
+        let mut cfg = Config::default();
+        cfg.asr_providers.push(AsrProviderConfig {
+            name: "my-custom-mimo".to_string(),
+            provider_type: "xiaomi-mimo-asr".to_string(),
+            default: false,
+            ..Default::default()
+        });
+        let expected_mimo_idx = ASR_PROVIDER_ORDER
+            .iter()
+            .position(|&p| p == "xiaomi-mimo-asr")
+            .unwrap() as u32
+            + 1;
+        assert_eq!(backup_combo_index(&cfg, "my-custom-mimo"), expected_mimo_idx);
+        assert_eq!(backup_combo_index(&cfg, "xiaomi-mimo-asr"), expected_mimo_idx);
+        assert_eq!(backup_combo_index(&cfg, "unknown-backup"), 0);
+        assert_eq!(backup_combo_index(&cfg, ""), 0);
+
+        // Untouched custom or unrecognized backup stays preserved on save.
+        assert_eq!(
+            resolve_backup_provider_for_save(expected_mimo_idx, "my-custom-mimo", false),
+            "my-custom-mimo"
+        );
+        assert_eq!(
+            resolve_backup_provider_for_save(0, "unknown-backup", false),
+            "unknown-backup"
+        );
+        // Explicitly changing the combo updates or disables backup_provider.
+        assert_eq!(
+            resolve_backup_provider_for_save(0, "my-custom-mimo", true),
+            ""
+        );
+        assert_eq!(
+            resolve_backup_provider_for_save(1, "unknown-backup", true),
+            ASR_PROVIDER_ORDER[0]
+        );
     }
 }

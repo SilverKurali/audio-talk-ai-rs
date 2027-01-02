@@ -214,7 +214,7 @@ fn consume_time_token(s: &str) -> Option<&str> {
         rest = r;
         if let Some(after_colon2) = rest.strip_prefix(':') {
             let (sec, r2) = consume_digits(after_colon2)?;
-            if sec.is_empty() || sec.len() > 2 {
+            if sec.len() != 2 {
                 return None;
             }
             rest = r2;
@@ -270,6 +270,9 @@ pub fn is_loopback_url(url: &str) -> bool {
     let Ok(parsed) = Url::parse(url.trim()) else {
         return false;
     };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
     let Some(host) = parsed.host_str() else {
         return false;
     };
@@ -431,6 +434,10 @@ mod tests {
             strip_diarization_and_timestamps("比例 [16:9] 和 [4:3] 保留"),
             "比例 [16:9] 和 [4:3] 保留"
         );
+        assert_eq!(
+            strip_diarization_and_timestamps("非法秒数 [1:23:4] 保留"),
+            "非法秒数 [1:23:4] 保留"
+        );
     }
 
     #[test]
@@ -449,6 +456,9 @@ mod tests {
         assert!(is_loopback_url("http://[::1]:8000/v1"));
         assert!(!is_loopback_url("https://api.openai.com/v1/audio/transcriptions"));
         assert!(!is_loopback_url("https://localhost.evil.example/v1"));
+        assert!(!is_loopback_url("http://user@127.0.0.1/v1"));
+        assert!(!is_loopback_url("http://user:pass@localhost:8000/v1"));
+        assert!(!is_loopback_url("http://:pass@127.0.0.1/v1"));
         assert!(!is_loopback_url("not a url"));
 
         let cjk = "你好世界测试字符串";

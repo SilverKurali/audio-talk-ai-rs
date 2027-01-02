@@ -74,8 +74,9 @@ impl SessionInitMode {
 /// string is supplied, and selects `session.update` when an explicit `model=` query parameter is
 /// present while preserving user query strings verbatim.
 pub fn normalize_realtime_url(raw: &str) -> Result<(String, SessionInitMode), AsrError> {
-    let mut url = Url::parse(raw.trim())
-        .map_err(|e| AsrError::Config(format!("invalid websocket URL {raw:?}: {e}")))?;
+    let mut url = Url::parse(raw.trim()).map_err(|e| {
+        AsrError::Config(format!("invalid websocket URL {:?}: {e}", strip_url_query(raw)))
+    })?;
     if url.scheme() != "ws" && url.scheme() != "wss" {
         return Err(AsrError::Config(format!(
             "unsupported websocket URL scheme {:?}: expected ws or wss",
@@ -443,11 +444,12 @@ async fn connect_realtime_ws(
     timeout: Duration,
 ) -> Result<WsStream, AsrError> {
     ensure_rustls_crypto_provider();
-    let mut req = cfg
-        .url
-        .as_str()
-        .into_client_request()
-        .map_err(|e| AsrError::Config(format!("invalid websocket URL {:?}: {e}", cfg.url)))?;
+    let mut req = cfg.url.as_str().into_client_request().map_err(|e| {
+        AsrError::Config(format!(
+            "invalid websocket URL {:?}: {e}",
+            strip_url_query(&cfg.url)
+        ))
+    })?;
     if let Some((ref name, ref value)) = cfg.auth {
         req.headers_mut().insert(name.clone(), value.clone());
     }

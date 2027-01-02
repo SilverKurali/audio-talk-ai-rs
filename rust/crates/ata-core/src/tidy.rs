@@ -25,7 +25,7 @@ pub fn tidy_transcription(text: &str, hotwords: &[String]) -> String {
 ///
 /// Rules are evaluated longest `from` first (stable on ties). Empty/whitespace-only `from`
 /// entries are ignored. Pure ASCII token rules (`[A-Za-z0-9_-]+`) match case-insensitively
-/// when not adjacent to an ASCII alphanumeric character; all other rules match directly as
+/// when not adjacent to an ASCII alphanumeric character or underscore; all other rules match directly as
 /// substrings. Output text is never re-scanned, preventing chained/infinite replacements.
 pub fn apply_text_replacements(text: &str, replacements: &[TextReplacement]) -> String {
     if text.is_empty() || replacements.is_empty() {
@@ -66,8 +66,10 @@ pub fn apply_text_replacements(text: &str, replacements: &[TextReplacement]) -> 
                 let end = cursor + rule.from.len();
                 if end <= bytes.len() && bytes[cursor..end].eq_ignore_ascii_case(rule.from.as_bytes())
                 {
-                    let left_ok = cursor == 0 || !bytes[cursor - 1].is_ascii_alphanumeric();
-                    let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+                    let left_ok = cursor == 0
+                        || !(bytes[cursor - 1].is_ascii_alphanumeric() || bytes[cursor - 1] == b'_');
+                    let right_ok =
+                        end == bytes.len() || !(bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_');
                     if left_ok && right_ok {
                         matched = Some((rule.to, rule.from.len()));
                         break;
@@ -349,6 +351,10 @@ mod tests {
         );
         assert_eq!(apply_text_replacements("as2", &rules), "ASR");
         assert_eq!(apply_text_replacements("MYAS200", &rules), "MYAS200");
+        assert_eq!(apply_text_replacements("FOO_AS2", &rules), "FOO_AS2");
+        assert_eq!(apply_text_replacements("AS2_BAR", &rules), "AS2_BAR");
+        assert_eq!(apply_text_replacements("my_as2_var", &rules), "my_as2_var");
+        assert_eq!(apply_text_replacements("用 AS2 接口", &rules), "用 ASR 接口");
         assert_eq!(apply_text_replacements("用AS2接口", &rules), "用ASR接口");
     }
 

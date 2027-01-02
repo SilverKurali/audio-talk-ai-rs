@@ -157,8 +157,12 @@ impl ResolvedConfig {
         let raw_url = non_empty_trimmed(cfg, "base_url")
             .or_else(|| non_empty_trimmed(cfg, "endpoint"))
             .unwrap_or(DEEPGRAM_DEFAULT_URL);
-        let parsed = Url::parse(raw_url)
-            .map_err(|e| AsrError::Config(format!("invalid endpoint URL {raw_url:?}: {e}")))?;
+        let parsed = Url::parse(raw_url).map_err(|e| {
+            AsrError::Config(format!(
+                "invalid endpoint URL {:?}: {e}",
+                strip_url_query(raw_url)
+            ))
+        })?;
         if parsed.scheme() != "http" && parsed.scheme() != "https" {
             return Err(AsrError::Config(format!(
                 "unsupported endpoint URL scheme {:?}: expected http or https",
@@ -235,8 +239,12 @@ fn non_empty_trimmed<'a>(cfg: &'a BTreeMap<String, String>, key: &str) -> Option
 }
 
 fn build_request_url(cfg: &ResolvedConfig, common: &AsrCommon) -> Result<String, AsrError> {
-    let mut url = Url::parse(&cfg.endpoint)
-        .map_err(|e| AsrError::Config(format!("invalid endpoint URL {:?}: {e}", cfg.endpoint)))?;
+    let mut url = Url::parse(&cfg.endpoint).map_err(|e| {
+        AsrError::Config(format!(
+            "invalid endpoint URL {:?}: {e}",
+            strip_url_query(&cfg.endpoint)
+        ))
+    })?;
     let existing_keys: HashSet<String> = url
         .query_pairs()
         .map(|(k, _)| k.to_ascii_lowercase())
@@ -320,7 +328,7 @@ async fn send_listen_request(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let body = read_body_capped(resp, MAX_RESPONSE_BYTES).await?;
+    let body = read_body_capped(resp, MAX_RESPONSE_BYTES, status).await?;
 
     if !status.is_success() {
         let code = status.as_u16();
@@ -347,23 +355,29 @@ async fn send_listen_request(
 async fn read_body_capped(
     mut resp: reqwest::Response,
     max_bytes: usize,
+    status: reqwest::StatusCode,
 ) -> Result<Vec<u8>, AsrError> {
+    let status_suffix = if status.is_success() {
+        String::new()
+    } else {
+        format!(" (HTTP {})", status.as_u16())
+    };
     if let Some(len) = resp.content_length()
         && len > max_bytes as u64
     {
         return Err(AsrError::Protocol(format!(
-            "HTTP response body too large ({len} > {max_bytes} bytes)"
+            "HTTP response body too large ({len} > {max_bytes} bytes){status_suffix}"
         )));
     }
     let mut buf = Vec::new();
     while let Some(chunk) = resp
         .chunk()
         .await
-        .map_err(|e| AsrError::Network(format!("read HTTP response body: {e}")))?
+        .map_err(|e| AsrError::Network(format!("read HTTP response body: {}", e.without_url())))?
     {
         if buf.len().saturating_add(chunk.len()) > max_bytes {
             return Err(AsrError::Protocol(format!(
-                "HTTP response body exceeded {max_bytes} bytes"
+                "HTTP response body exceeded {max_bytes} bytes{status_suffix}"
             )));
         }
         buf.extend_from_slice(&chunk);
