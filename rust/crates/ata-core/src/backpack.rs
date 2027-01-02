@@ -5,7 +5,7 @@ use std::{
     collections::HashSet,
     ffi::OsStr,
     fs::File,
-    io::{Read, Seek, Write},
+    io::{BufRead, BufReader, Seek, Write},
     os::{
         fd::AsFd,
         unix::fs::{MetadataExt, PermissionsExt},
@@ -141,60 +141,96 @@ fn open_regular(dir: impl AsFd, path: &Path) -> Result<File, String> {
     Ok(file)
 }
 
-fn bytes(dir: impl AsFd, path: &Path, max: u64) -> Result<Vec<u8>, String> {
-    let file = open_regular(dir, path)?;
+// File data goes only to a private, uncommitted destination until the final
+// length, timestamp and (for an existing item) checksum have been verified.
+fn copy_regular(file: &File, max: u64, dest: &mut dyn Write) -> Result<(u64, String), String> {
     let meta = file.metadata().map_err(|_| "无法读取文件信息。")?;
     if meta.len() > max {
         return Err("材料超出剩余空间，背包最多可放 64 MiB。".into());
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    (&file)
-        .take(max + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "读取文件失败，请检查文件权限。")?;
-    if bytes.len() as u64 != meta.len()
-        || file.metadata().and_then(|m| m.modified()).ok() != meta.modified().ok()
-    {
-        return Err("读取期间文件发生变化，请重试。".into());
+    let changed = "读取期间文件发生变化，请重试。";
+    let mut read = 0;
+    let mut hash = Sha256::new();
+    let mut reader = BufReader::with_capacity(meta.len().clamp(1, 64 * 1024) as usize, file);
+    loop {
+        let chunk = match reader.fill_buf() {
+            Ok([]) => break,
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err("读取文件失败，请检查文件权限。".into()),
+        };
+        let n = chunk.len();
+        read += n as u64;
+        if read > meta.len() {
+            return Err(changed.into());
+        }
+        dest.write_all(chunk).map_err(io_error)?;
+        hash.update(chunk);
+        reader.consume(n);
     }
-    Ok(bytes)
+    let after = file.metadata().map_err(|_| changed)?;
+    if read != meta.len() || read != after.len() || after.modified().ok() != meta.modified().ok() {
+        return Err(changed.into());
+    }
+    Ok((read, hex::encode(hash.finalize())))
 }
 
 impl Source {
-    fn read(self, remaining: u64, items: &[Item]) -> Result<(Kind, String, Vec<u8>), String> {
-        let (kind, title, text) = match self {
+    fn store(
+        self,
+        id: u64,
+        file: &mut File,
+        remaining: u64,
+        items: &[Item],
+    ) -> Result<Item, String> {
+        let text = |s: String| -> Result<Vec<u8>, String> {
+            if s.trim().is_empty() {
+                return Err("没有可以放进背包的文字。".into());
+            }
+            if s.len() > MAX_TEXT || s.len() as u64 > remaining {
+                return Err("单条文字最多 2 MiB，背包总计最多 64 MiB。".into());
+            }
+            Ok(s.into_bytes())
+        };
+        let (kind, title, data) = match self {
             Self::File(path) => {
                 let title = path
                     .file_name()
                     .and_then(|s| s.to_str())
                     .ok_or("请选用 UTF-8 文件名。")?;
-                return Ok((
-                    Kind::File,
-                    name_for(title, items)?,
-                    bytes(CWD, &path, remaining)?,
-                ));
+                let name = name_for(title, items)?;
+                let (size, checksum) = copy_regular(&open_regular(CWD, &path)?, remaining, file)?;
+                return Ok(Item {
+                    id,
+                    kind: Kind::File,
+                    name,
+                    size,
+                    checksum,
+                });
             }
-            Self::Image(data) => {
-                if !data.starts_with(b"\x89PNG\r\n\x1a\n") {
+            Self::Image(bytes) => {
+                if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
                     return Err("无法读取剪贴板图片。".into());
                 }
-                if data.len() as u64 > remaining {
+                if bytes.len() as u64 > remaining {
                     return Err("图片太大，背包最多可放 64 MiB。".into());
                 }
-                return Ok((Kind::Image, name_for("截图.png", items)?, data));
+                (Kind::Image, "截图.png", bytes)
             }
-            Self::Voice(text) => (Kind::Voice, "语音说明.txt", text),
-            Self::Text(text) => (Kind::Text, "剪贴板.txt", text),
-            Self::Note(text) => (Kind::Note, "文字说明.txt", text),
-            Self::Report(text) => (Kind::Report, "问题报告.md", text),
+            Self::Voice(s) => (Kind::Voice, "语音说明.txt", text(s)?),
+            Self::Text(s) => (Kind::Text, "剪贴板.txt", text(s)?),
+            Self::Note(s) => (Kind::Note, "文字说明.txt", text(s)?),
+            Self::Report(s) => (Kind::Report, "问题报告.md", text(s)?),
         };
-        if text.trim().is_empty() {
-            return Err("没有可以放进背包的文字。".into());
-        }
-        if text.len() > MAX_TEXT || text.len() as u64 > remaining {
-            return Err("单条文字最多 2 MiB，背包总计最多 64 MiB。".into());
-        }
-        Ok((kind, name_for(title, items)?, text.into_bytes()))
+        let name = name_for(title, items)?;
+        file.write_all(&data).map_err(io_error)?;
+        Ok(Item {
+            id,
+            kind,
+            name,
+            size: data.len() as u64,
+            checksum: hex::encode(Sha256::digest(&data)),
+        })
     }
 }
 
@@ -419,7 +455,7 @@ impl Storage {
             if let Some(entry) = self.identity(item.id)? {
                 // A user may have replaced a private copy with another file.
                 // Only delete the same inode whose contents we verified.
-                if self.checked(item).is_ok() {
+                if self.write_checked(item, &mut std::io::sink()).is_ok() {
                     pending.push(entry);
                 } else {
                     tracing::warn!("preserving a changed or unreadable backpack copy");
@@ -440,7 +476,9 @@ impl Storage {
         ) {
             return Ok(Vec::new());
         }
-        let data = bytes(&self.0, Path::new(INDEX), INDEX_LIMIT)
+        let mut data = Vec::new();
+        open_regular(&self.0, Path::new(INDEX))
+            .and_then(|file| copy_regular(&file, INDEX_LIMIT, &mut data))
             .map_err(|_| "背包清单无法读取，已保留原文件。")?;
         let invalid = "背包清单有损坏，已保留原文件。";
         let index: Index = serde_json::from_slice(&data).map_err(|_| invalid)?;
@@ -485,18 +523,22 @@ impl Storage {
         self.0.sync_all().map_err(io_error)
     }
 
-    fn checked(&self, item: &Item) -> Result<Vec<u8>, String> {
+    fn write_checked(&self, item: &Item, out: &mut dyn Write) -> Result<(), String> {
         let err = || {
             format!(
                 "「{}」的本机副本已丢失或损坏，请移除后重新添加。",
                 item.name
             )
         };
-        let data = bytes(&self.0, Path::new(&blob(item.id)), item.size).map_err(|_| err())?;
-        if data.len() as u64 != item.size || hex::encode(Sha256::digest(&data)) != item.checksum {
+        let file = open_regular(&self.0, Path::new(&blob(item.id))).map_err(|_| err())?;
+        if file.metadata().map_err(|_| err())?.len() != item.size {
             return Err(err());
         }
-        Ok(data)
+        let (size, checksum) = copy_regular(&file, item.size, out)?;
+        if size != item.size || checksum != item.checksum {
+            return Err(err());
+        }
+        Ok(())
     }
 }
 
@@ -517,7 +559,10 @@ impl Backpack {
         let _lock = self.serial.lock().unwrap();
         let storage = Storage::open(&self.root)?;
         let items = storage.read_index()?;
-        storage.checked(items.iter().find(|i| i.id == id).ok_or("材料已被移除。")?)
+        let item = items.iter().find(|i| i.id == id).ok_or("材料已被移除。")?;
+        let mut data = Vec::with_capacity(item.size as usize);
+        storage.write_checked(item, &mut data)?;
+        Ok(data)
     }
 
     /// Commit the list only after every source has been snapshotted. Clean up
@@ -537,18 +582,10 @@ impl Backpack {
         let result = (|| {
             let mut remaining = MAX_BYTES - items.iter().map(|i| i.size).sum::<u64>();
             for ((source, mut file), entry) in sources.into_iter().zip(files).zip(&pending) {
-                let (kind, name, data) = source.read(remaining, &items)?;
-                file.write_all(&data).map_err(io_error)?;
+                let item = source.store(entry.id, &mut file, remaining, &items)?;
                 file.sync_all().map_err(io_error)?;
-                let size = data.len() as u64;
-                remaining -= size;
-                items.push(Item {
-                    id: entry.id,
-                    kind,
-                    name,
-                    size,
-                    checksum: hex::encode(Sha256::digest(&data)),
-                });
+                remaining -= item.size;
+                items.push(item);
             }
             for entry in &pending {
                 if storage.identity(entry.id)? != Some(*entry) {
@@ -608,11 +645,10 @@ impl Backpack {
                 .compression_method(CompressionMethod::Deflated)
                 .unix_permissions(0o600);
             for item in &items {
-                let data = storage.checked(item)?;
                 archive
                     .start_file(&item.name, opts)
                     .map_err(|_| "无法创建压缩包条目。")?;
-                archive.write_all(&data).map_err(io_error)?;
+                storage.write_checked(item, &mut archive)?;
             }
             archive
                 .finish()
@@ -769,6 +805,81 @@ mod tests {
         assert!(pack.export(&dest, &all).is_err());
         assert!(!dest.exists());
         assert_eq!(pack.remove(first[0].id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn file_copies_are_bounded_even_when_the_destination_accepts_everything() {
+        struct Meter {
+            total: usize,
+            peak: usize,
+        }
+        impl Write for Meter {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.total += buf.len();
+                self.peak = self.peak.max(buf.len());
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let tmp = tempdir().unwrap();
+        let src = tmp.path().join("sample.dat");
+        let len = 3 * 65_536 + 37;
+        fs::write(&src, vec![7; len]).unwrap();
+        let bag = Backpack::new(tmp.path().join("bag"));
+        let entry = bag.add(vec![Source::File(src)]).unwrap().remove(0);
+        let mut out = Meter { total: 0, peak: 0 };
+        let store = Storage::open(&bag.root).unwrap();
+        store.write_checked(&entry, &mut out).unwrap();
+        assert_eq!(out.total, len);
+        assert!(out.peak <= 65_536);
+        assert_eq!(entry.checksum, hex::encode(Sha256::digest(vec![7; len])));
+    }
+
+    #[test]
+    fn growth_between_reads_stops_before_writing_past_the_observed_length() {
+        struct AppendOnWrite(File, usize);
+        impl Write for AppendOnWrite {
+            fn write(&mut self, part: &[u8]) -> std::io::Result<usize> {
+                self.0.write_all(b"x")?;
+                self.1 += part.len();
+                Ok(part.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let tmp = tempdir().unwrap();
+        let src = tmp.path().join("changing.txt");
+        fs::write(&src, vec![0; 65_537]).unwrap();
+        let source = File::open(&src).unwrap();
+        let mut out = AppendOnWrite(File::options().append(true).open(src).unwrap(), 0);
+        assert!(copy_regular(&source, MAX_BYTES, &mut out).is_err());
+        assert!(out.1 > 0 && out.1 <= 65_537);
+    }
+
+    #[test]
+    fn late_corruption_never_publishes_a_partial_zip_or_removes_the_changed_file() {
+        let tmp = tempdir().unwrap();
+        let src = tmp.path().join("sample.bin");
+        File::create(&src).unwrap().set_len(131_073).unwrap();
+        let bag = Backpack::new(tmp.path().join("bag"));
+        let items = bag
+            .add(vec![Source::Note("safe".into()), Source::File(src)])
+            .unwrap();
+        let copy = bag.root.join(blob(items[1].id));
+        let mut f = File::options().write(true).open(&copy).unwrap();
+        f.seek(std::io::SeekFrom::End(-1)).unwrap();
+        f.write_all(&[1]).unwrap();
+        let out = tmp.path().join("out");
+        fs::create_dir(&out).unwrap();
+        assert!(bag.export(&out.join("draft.zip"), &items).is_err());
+        assert!(fs::read_dir(&out).unwrap().next().is_none());
+        assert_eq!(bag.list().unwrap(), items);
+        bag.clear().unwrap();
+        assert_eq!(fs::read(copy).unwrap().last(), Some(&1));
     }
 
     #[test]

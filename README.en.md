@@ -72,7 +72,7 @@ Say “提交一个 Bug” on its own or open **语音输入 → 语音填表**.
 
 Say “保存时报错，猫猫，打个包” to add “保存时报错” as a note. Say “猫猫，打个包” by itself or open **语音输入 → 猫猫背包** to inspect the list. Only the **剪贴板** button imports the current clipboard contents. To quote the command, say “原样输入，猫猫，打个包”.
 
-- Drop in text or regular local files, pick files, write a note or paste a screenshot, text or copied files. Each item is a snapshot. Later edits to the original leave it unchanged. The limits are 32 items, 64 MiB total and 2 MiB per text item. Koe rejects directories, symbolic links and clipboard data marked private.
+- Drop in text or regular local files, pick files, write a note or paste a screenshot, text or copied files. Each item is a snapshot. Later edits to the original leave it unchanged. The limits are 32 items, 64 MiB total and 2 MiB per text item. Koe processes files in chunks of up to 64 KiB when adding local files, exporting a ZIP or clearing the backpack. Image previews still require decoding in memory. Koe rejects directories, symbolic links and clipboard data marked private.
 - Choose **写说明** and press Ctrl+Enter to add a note. If it fails to save, you can edit the draft and try again. Click an item to review the snapshot. Clearing the backpack removes only the stored copies.
 - If Koe exits while adding or removing items, the next visit cleans up unfinished copies from that batch. Other saved items and original files stay intact.
 - Choose **导出 ZIP** and a new filename. Duplicate attachment names get a number. Drag the exported archive into an app that accepts files or click to reveal it. Check for private data before sharing. The ZIP is unencrypted.
