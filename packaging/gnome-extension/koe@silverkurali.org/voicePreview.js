@@ -7,6 +7,8 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {canConfirm, canRestore, compose, label, previewParts} from './voiceClip.js';
 import {captureSources, sourceSlots, slotMenu, canPasteSelection} from './voiceSources.js';
+import {fileDraft, restoreFile} from './voiceFiles.js';
+import {fileSummary} from './fileSummary.js';
 import {animationSlot} from './voiceCompanions.js';
 import {deliverNote, motionReduced, stageHeight} from './voiceDelivery.js';
 
@@ -95,7 +97,10 @@ export class VoicePreview {
             this.values = [];
             return this._open();
         }
-        this.model = await captureSources(this.draft, this.bridge, this.history, this.options.stopped_us);
+        const stopped = this.options.stopped_us;
+        const previousFiles = this.options.history_enabled && this.sources.includes('clipboard')
+            ? this.bridge.previousFilePaths(stopped) : [];
+        this.model = await captureSources(this.draft, this.bridge, this.history, stopped, previousFiles);
         if (!this.reply)
             return;
         this.history = null;
@@ -150,6 +155,8 @@ export class VoicePreview {
         const content = verticalBox('koe-voice-lines');
         scroll.set_child(content);
         this.card.add_child(scroll);
+        if (this.model?.files)
+            content.add_child(fileSummary(this.model.files, true));
         const available = this.width - 42 * this.scale; // Card padding and borders.
         let row = null;
         let used = 0;
@@ -166,8 +173,8 @@ export class VoicePreview {
             row.add_child(actor);
             used += width + 6 * this.scale;
         };
-        previewParts(this.draft).forEach(({spoken: text, suffix}, i) => {
-            const separate = text.endsWith('\n') && this.sources[i] === 'selection';
+        previewParts(fileDraft(this.draft, this.model)).forEach(({spoken: text, suffix}, i) => {
+            const separate = text.endsWith('\n') && (this.sources[i] === 'selection' || !!this.model?.files);
             if (text) {
                 const part = new St.Label({text: separate ? text.trimEnd() : text, y_align: Clutter.ActorAlign.CENTER});
                 part.clutter_text.line_wrap = true;
@@ -182,7 +189,9 @@ export class VoicePreview {
                 row = null;
             const primary = this.sources[i] === 'selection';
             const value = this.values[i];
-            const prefix = primary && value === this.model.selection ? '选区 · ' : '';
+            const option = !primary && this.model.options.find(o => o.text === value);
+            const prefix = primary && value === this.model.selection ? '选区 · ' :
+                option ? option.title + ' · ' : '';
             const caption = value ? prefix + label(value, 40) : primary ? '未获取选区' : '选择文本';
             const chip = button(caption + '  ▾',
                 'koe-voice-chip' + (this.slot === i ? ' active' : ''), () => this._pick(i));
@@ -213,7 +222,10 @@ export class VoicePreview {
             const first = Math.max(0, Math.min(this.index - 1, this.menu.length - 4));
             this.menu.slice(first, first + 4).forEach((text, offset) => {
                 const n = first + offset;
-                const title = n === this.menu.length - 1 ? '保留口令原文' : label(text, 60);
+                const option = this.sources[this.slot] !== 'selection' &&
+                    this.model.options.find(o => o.text === text);
+                const title = n === this.menu.length - 1 ? '保留口令原文' :
+                    (option ? option.title + ' · ' : '') + label(text, 60);
                 const entry = button(title, 'koe-voice-item' + (n === this.index ? ' active' : ''),
                     () => this._select(n));
                 entry.x_align = Clutter.ActorAlign.FILL;
@@ -225,14 +237,15 @@ export class VoicePreview {
         const footer = new St.BoxLayout({style_class: 'koe-voice-footer'});
         const ready = this.recall || canConfirm(this.values);
         this.paste = !this.hold && this.options.auto_submit && !!this.target && !this.copyFallback &&
-            canRestore(this.bridge.getClipboardFormats());
+            (canRestore(this.bridge.getClipboardFormats()) || !!restoreFile(this.model, this.bridge));
         this.move = this.paste && this.selectionRequest;
         const hint = selecting ? `${this.index + 1} / ${this.menu.length}    ↑ ↓ 选择  ·  Enter 选中` :
             !ready ? this.model.reasons[this.values.indexOf(null)] ?? '请补全未选择的文本' :
             this.hold ? '暂存到灵感纸条  ·  Tab 换一条' :
             this.options.auto_submit && !this.paste ? '无法安全上屏，复制将替换剪贴板' :
             this.move ? '保留原文，切换窗口后再粘贴' :
-            this.recall ? '灵感纸条  ·  使用后保留' : 'Tab 换一条';
+            this.recall ? '灵感纸条  ·  使用后保留' :
+            this.model.files ? (this.model.files.paths.length > 1 ? 'Tab 选路径、文件名或清单' : 'Tab 选路径或文件名') : 'Tab 换一条';
         footer.add_child(new St.Label({text: hint, style_class: 'koe-voice-hint',
             x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
         footer.add_child(button(selecting ? '返回  Esc' : '取消  Esc', 'koe-voice-cancel',
@@ -307,7 +320,7 @@ export class VoicePreview {
     _confirm(copyOnly = false) {
         if (this.submitting || this.handoff || !this.reply)
             return;
-        const text = this.recall ? this.draft.parts[0] : compose(this.draft, this.values);
+        const text = this.recall ? this.draft.parts[0] : compose(fileDraft(this.draft, this.model), this.values);
         if (this.hold)
             return this.close(this.bridge.notes.add(text, this.companion));
         if (this.move && !copyOnly)
@@ -338,7 +351,7 @@ export class VoicePreview {
 
     _allowed(win) {
         return !Main.overview.visible && canPasteSelection(this.target, win, this.bridge.isTerminal(win),
-            this.bridge.getClipboardFormats());
+            this.bridge.getClipboardFormats(), !!restoreFile(this.model, this.bridge));
     }
 
     _updateHandoff() {

@@ -57,8 +57,17 @@ enum NativeToggleOutcome {
     Fallback { try_position: bool },
 }
 
-fn serialize_native_popup_payload(grouped: &GroupedItems) -> Option<String> {
-    let payload = NativePopupPayload::from_grouped(grouped);
+fn serialize_native_popup_payload(grouped: &GroupedItems, auto_paste: bool) -> Option<String> {
+    #[derive(serde::Serialize)]
+    struct Popup {
+        #[serde(flatten)]
+        items: NativePopupPayload,
+        file_auto_paste: bool,
+    }
+    let payload = Popup {
+        items: NativePopupPayload::from_grouped(grouped),
+        file_auto_paste: auto_paste,
+    };
     match serde_json::to_string(&payload) {
         Ok(json) => Some(json),
         Err(err) => {
@@ -475,6 +484,7 @@ fn build_primary_ui(
     let popup_toggle_gen: Rc<Cell<u64>> = Rc::new(Cell::new(0));
 
     let refresh_clipboard_views: Rc<dyn Fn()> = {
+        let state = Arc::clone(&hooks.state);
         let store = Arc::clone(&hooks.clipboard_store);
         let handle = hooks.tokio_handle.clone();
         let page_slot = Rc::clone(&clipboard_page_weak_slot);
@@ -487,6 +497,7 @@ fn build_primary_ui(
                 let res = store.list_grouped().map_err(|err| err.to_string());
                 let _ = tx.send_blocking(res);
             });
+            let auto_paste = state.current_config().clipboard.auto_paste;
             let page_slot = Rc::clone(&page_slot);
             let popup_slot = Rc::clone(&popup_slot);
             let clip_tx = clip_tx.clone();
@@ -501,7 +512,9 @@ fn build_primary_ui(
                         {
                             popup.set_items(&grouped);
                         }
-                        if let Some(items_json) = serialize_native_popup_payload(&grouped) {
+                        if let Some(items_json) =
+                            serialize_native_popup_payload(&grouped, auto_paste)
+                        {
                             let _ = clip_tx
                                 .send(ClipboardBridgeCmd::UpdateNativePopup { items_json });
                         }
@@ -914,6 +927,7 @@ fn build_primary_ui(
     );
 
     let toggle_clipboard_popup: Rc<dyn Fn(bool)> = {
+        let state = Arc::clone(&hooks.state);
         let store = Arc::clone(&hooks.clipboard_store);
         let handle = hooks.tokio_handle.clone();
         let clip_tx = clip_cmd_tx.clone();
@@ -932,6 +946,7 @@ fn build_primary_ui(
                 return;
             }
 
+            let auto_paste = state.current_config().clipboard.auto_paste;
             let my_gen = gen_ref.get().wrapping_add(1);
             gen_ref.set(my_gen);
             let store = Arc::clone(&store);
@@ -964,7 +979,7 @@ fn build_primary_ui(
                     return;
                 }
 
-                let items_json = serialize_native_popup_payload(&grouped)
+                let items_json = serialize_native_popup_payload(&grouped, auto_paste)
                     .unwrap_or_else(|| "{\"pinned\":[],\"recent\":[]}".to_string());
                 let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
                 let sent = clip_tx
@@ -1918,6 +1933,17 @@ mod tests {
     use crate::viewmodel::{VoiceDoubaoForm, apply_doubao_patch, apply_voice_control_patch};
 
     use super::*;
+
+    #[test]
+    fn popup_payload_carries_the_clipboard_paste_choice() {
+        for auto_paste in [false, true] {
+            let raw = serialize_native_popup_payload(&GroupedItems::default(), auto_paste).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(value["file_auto_paste"], auto_paste);
+            assert_eq!(value["pinned"], serde_json::json!([]));
+            assert_eq!(value["recent"], serde_json::json!([]));
+        }
+    }
 
     #[tokio::test]
     async fn serialized_config_mutations_preserve_both_concurrent_toggles() {

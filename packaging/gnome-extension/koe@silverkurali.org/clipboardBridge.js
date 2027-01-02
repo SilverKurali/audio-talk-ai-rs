@@ -4,6 +4,7 @@ import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 
 import {canRestore, textMime} from './voiceClip.js';
+import {FileShelf, fileMime, restoreFile} from './voiceFiles.js';
 import {VoicePreview} from './voicePreview.js';
 import {VoiceNotes} from './voiceNotes.js';
 import {ClipboardOverlayPopup} from './clipboardPopup.js';
@@ -198,11 +199,13 @@ export class ClipboardBridge {
         this._dbusImpl = null;
         this._busOwnerId = 0;
         this._nativePopup = null;
+        this._files = new FileShelf();
+        this._filePasteTarget = null;
     }
 
     enable({enabled = true} = {}) {
         if (!this._destroyed && this._dbusImpl) {
-            this._enabled = Boolean(enabled);
+            this.setConfig({enabled});
             return;
         }
         this._destroyed = false;
@@ -223,6 +226,11 @@ export class ClipboardBridge {
         if (this._destroyed)
             return;
         this._enabled = Boolean(enabled);
+        if (!this._enabled) {
+            this._files.clear();
+            this._filePasteTarget = null;
+            this._nativePopup?.refreshFiles();
+        }
     }
 
     updateVoiceState({voiceEnabled, state, autoSubmit, capsulePosition}) {
@@ -244,6 +252,8 @@ export class ClipboardBridge {
             return;
         this.preview?.close(false);
         this.notes.clear();
+        this._files.clear();
+        this._filePasteTarget = null;
         this._restoreVoice?.();
         this._destroyed = true;
         this._enabled = false;
@@ -260,6 +270,10 @@ export class ClipboardBridge {
         this._pendingPosition = null;
         this._virtualKeyboard = null;
         this._selection = null;
+    }
+
+    previousFilePaths(stopped) {
+        return this._enabled ? this._files.pathsBefore(stopped) : [];
     }
 
     getClipboardFormats(source = 'clipboard') {
@@ -300,7 +314,8 @@ export class ClipboardBridge {
         this._selection.set_owner(Meta.SelectionType.SELECTION_CLIPBOARD, source);
     }
 
-    // Preserve the current text/image. Never replace a newer copy during restoration.
+    // Preserve text/image or the exact native copied-file offer. A newer
+    // clipboard owner always wins, including during the restore delay.
     async commitVoiceText(text, target, paste) {
         const bytes = new TextEncoder().encode(text);
         const utf8 = 'text/plain;charset=utf-8';
@@ -311,11 +326,12 @@ export class ClipboardBridge {
         const serial = this.clipSerial;
         const preview = this.preview;
         const formats = this.getClipboardFormats();
-        if (!canRestore(formats))
+        const files = restoreFile(preview?.model, this);
+        if (!files && !canRestore(formats))
             return false;
-        const mime = formats.find(m => m.startsWith('image/')) ??
+        const mime = files?.mime ?? formats.find(m => m.startsWith('image/')) ??
             textMime(formats);
-        const previous = mime ? await this.readClipboard(mime) : null;
+        const previous = files?.bytes ?? (mime ? await this.readClipboard(mime) : null);
         if (this._destroyed || this.clipSerial !== serial || !preview || this.preview !== preview ||
             !target || global.display.get_focus_window() !== target || !this._ensureVirtualKeyboard())
             return false;
@@ -345,19 +361,7 @@ export class ClipboardBridge {
                     resolve(false);
                     return;
                 }
-                // Submit the Linux key codes directly. Reverse mapping a keysym
-                // through Mutter's current layout can silently drop the chord.
-                const ctrl = 29, shift = 42, v = 47;
-                const keys = isTerminalWmClass(target.get_wm_class()) ? [ctrl, shift, v] : [ctrl, v];
-                const kb = this._virtualKeyboard;
-                try {
-                    for (const code of keys)
-                        kb.notify_key(GLib.get_monotonic_time(), code, Clutter.KeyState.PRESSED);
-                } finally {
-                    for (const code of keys.reverse())
-                        kb.notify_key(GLib.get_monotonic_time(), code, Clutter.KeyState.RELEASED);
-                }
-                resolve(true);
+                resolve(this._pasteKeys(this.isTerminal(target)));
             });
         });
     }
@@ -485,7 +489,9 @@ export class ClipboardBridge {
         const focused = global.display.get_focus_window();
         if (focused && !matchesPopupWindow(focused, this._popupWmClass, this._popupTitle))
             this._setPrevWindow(focused);
-        this._ensureNativePopup().show(x, y, payload);
+        this._filePasteTarget = payload?.file_auto_paste === true ? focused : null;
+        const currentFiles = this._enabled && this._files.current(this.clipSerial);
+        this._ensureNativePopup().show(x, y, payload, currentFiles);
     }
 
     hideNativePopup() {
@@ -502,6 +508,8 @@ export class ClipboardBridge {
             console.error(`[KOE-CopyLite] Invalid JSON in UpdateNativePopup: ${err?.message ?? err}`);
             return;
         }
+        if (payload?.file_auto_paste !== true)
+            this._filePasteTarget = null;
         this._nativePopup.update(payload);
     }
 
@@ -513,6 +521,7 @@ export class ClipboardBridge {
         if (!this._nativePopup) {
             this._nativePopup = new ClipboardOverlayPopup({
                 onAction: (action, itemId) => this._handlePopupAction(action, itemId),
+                fileItems: () => this._files.items,
             });
         }
         return this._nativePopup;
@@ -521,12 +530,51 @@ export class ClipboardBridge {
     _handlePopupAction(action, itemId) {
         if (this._destroyed)
             return;
+        if (action === 'clear_files' || action === 'clear_unpinned') {
+            this._files.clear();
+            this._nativePopup?.refreshFiles();
+            if (action === 'clear_files')
+                return;
+        }
+        if (itemId < 0) {
+            const files = this._files.get(itemId);
+            if (!files || !this._enabled)
+                return;
+            if (action === 'activate')
+                this._copyFiles(files);
+            else if (action === 'delete') {
+                this._files.remove(itemId);
+                this._nativePopup?.refreshFiles();
+            }
+            return;
+        }
         if (action === 'activate' && this._nativePopup?.isVisible())
             this._nativePopup.hide(false);
         this._emitSignal(
             'PopupAction',
             new GLib.Variant('(sx)', [String(action), Number(itemId) || 0])
         );
+    }
+
+    _copyFiles(files) {
+        const target = this._filePasteTarget;
+        this._filePasteTarget = null;
+        this.setClipboard(files.mime, files.bytes);
+        // Other applications may attach or send files immediately. Only paste
+        // into the original Files window, if neither focus nor owner changed.
+        if (!target || target !== global.display.get_focus_window() ||
+            !/^(?:org\.gnome\.)?nautilus$/i.test(target.get_wm_class() ?? ''))
+            return;
+        const serial = this.clipSerial;
+        if (this._pasteTimeoutId)
+            GLib.Source.remove(this._pasteTimeoutId);
+        this._pasteTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 80, () => {
+            this._pasteTimeoutId = 0;
+            if (!this._destroyed && this._enabled && serial === this.clipSerial &&
+                target === global.display.get_focus_window() && !this.preview && !this.isNativePopupVisible())
+                this._pasteKeys(false);
+            return GLib.SOURCE_REMOVE;
+        });
     }
 
     _connectSelection() {
@@ -554,6 +602,12 @@ export class ClipboardBridge {
                 ) ?? [];
                 if (mimes.length === 0)
                     return;
+                if (fileMime(mimes)) {
+                    this._files.capture(this).then(added => {
+                        if (added && !this._destroyed && this._enabled)
+                            this._nativePopup?.refreshFiles();
+                    }).catch(() => {});
+                }
                 this._onClipboardChanged?.(mimes);
                 this._emitSignal('ClipboardChanged', new GLib.Variant('(as)', [mimes]));
             }
@@ -705,7 +759,8 @@ export class ClipboardBridge {
         this._selection.transfer_async(
             source === 'selection' ? Meta.SelectionType.SELECTION_PRIMARY : Meta.SelectionType.SELECTION_CLIPBOARD,
             mime,
-            source === 'selection' ? 1024 * 1024 + 1 : MAX_READ_BYTES,
+            source === 'selection' ? 1024 * 1024 + 1 :
+                /copied-files|^text\/uri-list/i.test(mime) ? 256 * 1024 + 1 : MAX_READ_BYTES,
             outStream,
             cancellable,
             (sel, res) => {
@@ -757,6 +812,23 @@ export class ClipboardBridge {
             this._virtualKeyboard = null;
         }
         return this._virtualKeyboard;
+    }
+
+    // Reverse-mapping key symbols through the current layout can lose the
+    // chord. Use the Linux keyboard codes for Ctrl, Shift and V.
+    _pasteKeys(useShift) {
+        const kb = this._ensureVirtualKeyboard();
+        if (!kb)
+            return false;
+        const keys = useShift ? [29, 42, 47] : [29, 47];
+        try {
+            for (const code of keys)
+                kb.notify_key(GLib.get_monotonic_time(), code, Clutter.KeyState.PRESSED);
+        } finally {
+            for (const code of keys.reverse())
+                kb.notify_key(GLib.get_monotonic_time(), code, Clutter.KeyState.RELEASED);
+        }
+        return true;
     }
 
     _emitPasteChord(useShift) {

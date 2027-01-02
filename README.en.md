@@ -59,6 +59,14 @@ Select code in the editor and say “猫猫，带上这段，帮我检查并发�
 - **Read locally.** The source application must support the Wayland primary selection (PRIMARY). Changed, sensitive, unreadable or oversized selections (over 1 MiB) are never silently replaced with clipboard data. You can copy the text and say “猫猫，叼过来” instead. Prefix commands with “原样输入” to keep them literal.
 - **Protect content.** The GNOME extension only reads the selection after detecting a selection command. Selection and clipboard commands may occur in the same sentence. Transcription history and subsequent ASR context contain only the corresponding placeholders. Update the extension together with Koe.
 
+## Copied files (development build)
+
+Copy local files or folders in GNOME Files and say “交接文档放在，猫猫，叼过来，里面有下一步计划。” The preview shows the copied name and a full-path chip. A single item can include its icon and size. Click the chip or press **Tab** to choose paths, names, a bulleted list or an individual entry. A standalone command adds no period. Say “文件名是” or “文件清单” before the command to preselect a format.
+
+- With clipboard history enabled, the native popup keeps the last five groups of references in memory. Press **Tab** to switch between files and regular history. Selecting files restores the copy offer. With clipboard auto-paste enabled, Koe also pastes into the original window in GNOME Files. Deleting a card only removes its reference. Turning history off, quitting Koe or locking the screen and disabling the extension clears these entries. They stay out of the persistent text history and GTK fallback list.
+- GNOME copy offers and local file URI lists are limited to 64 entries and 256 KiB per group. Cut operations, remote URIs and protected or potentially sensitive paths cause the entire group to be skipped. Koe reads references and display metadata only. Later copies do not automatically fill earlier dictation.
+- After auto-paste, Koe restores one original file format. Other formats offered by the source application may be lost. Confirming “复制” replaces the clipboard. Update the GNOME extension together with the application.
+
 ## Voice clipboard insertion (development build)
 
 Copy a **plain-text path** and say “交接文档放在，猫猫，叼过来，里面有下一步计划。” After recording, Koe replaces the command locally with a selectable path chip. “猫猫，叼过来” brings out the selected companion (KOE Cat by default). “插入刚才那条” opens the same preview without the animation. Ordinary dictation keeps its usual output behavior.
@@ -69,7 +77,7 @@ Copy a **plain-text path** and say “交接文档放在，猫猫，叼过来，
 - **Enter** confirms paste or copy-only mode. Click a chip or press **Tab** to choose another item with **↑ ↓** and **Enter**. **Esc** goes back or cancels. Prefix a command with “原样输入” to dictate it literally.
 - If the clipboard changes after recording, choose the item manually. One command uses current text. With multiple commands, path, URL, source code and diagnostic cues select entries separately in copy order within each type. Matching alternatives come first, with empty slots prioritized. Up to 16 slots and 12 recent text candidates are supported.
 - Insertions bypass speech corrections. Transcript history and future ASR context contain placeholders. Existing clipboard history preferences still apply. Images, file objects, protected data, suspected credentials and text over 1 MiB are excluded from automatic selection. Check before confirming as detection can miss sensitive content.
-- When the clipboard holds files, protected formats or data that cannot be backed up, the preview offers copy-only mode. Confirming replaces the clipboard. Press **Esc** to cancel.
+- When the clipboard holds unsupported file offers, protected formats or data that cannot be backed up, the preview offers copy-only mode. Confirming replaces the clipboard. Press **Esc** to cancel.
 - Update the companion GNOME extension too. If preview is unavailable, commands will not auto-paste.
 
 ## Screenshots & Previews

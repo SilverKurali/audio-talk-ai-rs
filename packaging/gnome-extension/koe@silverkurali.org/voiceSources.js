@@ -1,6 +1,7 @@
 // Source data stays in the local preview. Only the user's spoken fragments and
 // the type of each placeholder cross the application / Shell boundary.
 import {alternatives, canRestore, choices, initialSelection, safeText, textMime} from './voiceClip.js';
+import {decodeFiles, FileOfferError, fileMime, fileOptions} from './voiceFiles.js';
 
 export function sourceSlots(draft) {
     if (draft.sources === undefined)
@@ -21,8 +22,21 @@ async function readOffer(bridge, source, stopped) {
     const formats = bridge.getClipboardFormats(source);
     if (formats.some(m => /passwordmanagerhint|sensitive|secret/i.test(m)))
         return {reason: '已跳过受保护内容'};
-    if (formats.some(m => m.startsWith('image/') || /copied-files|^text\/uri-list/i.test(m)))
-        return {reason: primary ? empty : '图片或文件暂不支持，请选文本'};
+    if (formats.some(m => /copied-files|cutselection|^text\/uri-list/i.test(m))) {
+        const mime = fileMime(formats);
+        if (primary || !mime)
+            return {reason: primary ? empty : '已跳过无法确认的文件操作'};
+        try {
+            const files = decodeFiles(mime, await bridge.readClipboard(mime, source));
+            return {files, value: files.paths.join('\n')};
+        } catch (err) {
+            const reason = err instanceof FileOfferError
+                ? err.message : '无法安全读取文件，请改选文本';
+            return {reason};
+        }
+    }
+    if (formats.some(m => m.startsWith('image/')))
+        return {reason: primary ? empty : '剪贴板是图片，请选文本'};
     const mime = textMime(formats);
     if (!mime)
         return {reason: empty};
@@ -41,7 +55,7 @@ async function readOffer(bridge, source, stopped) {
     }
 }
 
-export async function captureSources(draft, bridge, history, stopped) {
+export async function captureSources(draft, bridge, history, stopped, previousFiles = []) {
     const sources = sourceSlots(draft);
     const needsClip = sources.includes('clipboard');
     const {clipSerial, primarySerial} = bridge;
@@ -52,28 +66,43 @@ export async function captureSources(draft, bridge, history, stopped) {
     // Either owner can change while the other transfer is still pending.
     if (clipSerial !== bridge.clipSerial) {
         clip.value = null;
+        clip.files = null;
         clip.reason = '停录后剪贴板已更改，请选一条';
     }
     if (primarySerial !== bridge.primarySerial) {
         primary.value = null;
         primary.reason = '停录后选区已更改，请重新选择';
     }
-    const items = needsClip ? choices(clip.value, history) : [];
+    const files = clip.files ?? null;
+    const inline = sources.length === 1 && !/^[\s。！？.!?]*$/.test(draft.parts[1]);
+    const options = files ? fileOptions(files, inline ? '、' : '\n') : [];
+    // The last path in the offer is the newest to the existing reverse picker.
+    // Aggregate forms are presentation choices, not additional copied items.
+    const items = needsClip ? files
+        ? choices(null, [...files.paths.slice().reverse(), ...previousFiles, ...history])
+        : choices(clip.value, [...history, ...previousFiles]) : [];
     const selection = primary.value ?? null;
     const values = initialSelection(draft, items, !!clip.value, selection);
+    if (files && sources.filter(s => s === 'clipboard').length === 1) {
+        const i = sources.indexOf('clipboard');
+        const hint = draft.parts[i];
+        const index = /文件名(?:称)?(?:是|为)?\s*$/.test(hint) ? 1 :
+            /清单(?:是|为)?\s*$/.test(hint) && options.length > 2 ? 2 : 0;
+        values[i] = options[index].text;
+    }
     const reasons = sources.map(source => source === 'selection' ? primary.reason : clip.reason);
-    return {values, items, selection, reasons};
+    return {values, items, selection, reasons, files, options, clipSerial};
 }
 
 export function slotMenu(draft, model, index) {
     const candidates = sourceSlots(draft)[index] === 'selection'
         ? (model.selection ? [model.selection] : [])
-        : alternatives(draft, model.items, index);
+        : [...new Set([...model.options.map(o => o.text), ...alternatives(draft, model.items, index)])];
     return [...candidates, draft.commands[index]];
 }
 
 // A paste into the source editor would replace exactly the text we just read.
 // Never submit a potentially multiline excerpt to a terminal on window change.
-export function canPasteSelection(original, target, terminal, formats) {
-    return !!original && !!target && original !== target && !terminal && canRestore(formats);
+export function canPasteSelection(original, target, terminal, formats, fileRestore = false) {
+    return !!original && !!target && original !== target && !terminal && (fileRestore || canRestore(formats));
 }

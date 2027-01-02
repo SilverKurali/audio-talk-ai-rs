@@ -145,7 +145,7 @@ export function textMime(formats) {
 // Auto-paste temporarily takes ownership. Only do that if we can restore the
 // prior selection or return to an empty clipboard.
 export function canRestore(formats) {
-    if (formats.some(m => /passwordmanagerhint|sensitive|secret|copied-files|^text\/uri-list/i.test(m)))
+    if (formats.some(m => /passwordmanagerhint|sensitive|secret|copied-files|cutselection|^text\/uri-list/i.test(m)))
         return false;
     return !formats.length || !!textMime(formats) || formats.some(m => m.startsWith('image/'));
 }

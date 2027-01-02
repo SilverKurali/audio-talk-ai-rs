@@ -211,6 +211,15 @@ pub fn should_skip_for_sensitive_hint(hint_read: Result<&[u8], &str>) -> bool {
 }
 
 pub fn select_payload_mime(mimes: &[String]) -> Option<(String, PayloadKind)> {
+    // Nautilus also offers text/plain for file copies and moves. It would
+    // expose names in the persistent text store and lose the operation type.
+    if mimes.iter().any(|mime| {
+        mime.eq_ignore_ascii_case("x-special/gnome-copied-files")
+            || mime.eq_ignore_ascii_case("text/uri-list")
+            || mime.eq_ignore_ascii_case("application/x-kde-cutselection")
+    }) {
+        return None;
+    }
     for target in IMAGE_MIME_PRIORITY {
         if let Some(found) = mimes.iter().find(|m| m.eq_ignore_ascii_case(target)) {
             return Some((found.clone(), PayloadKind::Image));
@@ -1425,6 +1434,18 @@ mod tests {
         // Non-secret hint value allows capture.
         assert!(!should_skip_for_sensitive_hint(Ok(b"public")));
         assert!(!should_skip_for_sensitive_hint(Ok(b"")));
+    }
+
+    #[test]
+    fn file_offers_never_persist_their_incidental_text_paths() {
+        for mime in [
+            "x-special/gnome-copied-files",
+            "TEXT/URI-LIST",
+            "application/x-kde-cutselection",
+        ] {
+            let mimes = vec!["text/plain;charset=utf-8".to_string(), mime.to_string()];
+            assert_eq!(select_payload_mime(&mimes), None);
+        }
     }
 
     #[test]

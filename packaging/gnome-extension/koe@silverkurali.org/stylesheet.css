@@ -401,6 +401,7 @@
 }
 .koe-voice-chip:hover, .koe-voice-item:hover, .koe-voice-cancel:hover { background-color: #47565e; }
 .koe-voice-footer { spacing: 8px; }
+.koe-file-summary { spacing: 9px; padding: 2px 0 4px; }
 .koe-voice-hint { font-size: 10pt; color: #c2cbd5; }
 .koe-voice-ok { background-color: #8ee4cb; color: #122e29; font-weight: bold; }
 .koe-voice-ok:hover { background-color: #bbf9e8; }
@@ -432,3 +433,7 @@
 .koe-note-close:hover { color: #9a2825; background-color: #ffdfd5; }
 .koe-note-use { background-color: #493e68; color: #ffffff; }
 .koe-note-use:hover { background-color: #65558e; }
+
+.koe-file-detail { font-size: 12px; padding-top: 2px; }
+.koe-clip-dark .koe-file-detail { color: rgba(255, 255, 255, 0.72); }
+.koe-clip-light .koe-file-detail { color: rgba(24, 24, 28, 0.72); }

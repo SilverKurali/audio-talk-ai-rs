@@ -73,6 +73,10 @@ install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/clipboardPopup.
 
 install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceClip.js \
     %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceClip.js
+install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/fileSummary.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/fileSummary.js
+install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceFiles.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceFiles.js
 install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceSources.js \
     %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceSources.js
 
@@ -152,6 +156,8 @@ update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/clipboardBridge.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/clipboardPopup.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceClip.js
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/fileSummary.js
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceFiles.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceSources.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceCat.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceCatMotion.js
