@@ -1,3 +1,5 @@
+use crate::config::TextReplacement;
+
 /// Local zero-latency post-processor for Chinese/English mixed Vibe Coding dictation.
 ///
 /// Works alongside Doubao 2.0 native semantic smoothing (`enable_ddc`) and `dialog_ctx`:
@@ -17,6 +19,78 @@ pub fn tidy_transcription(text: &str, hotwords: &[String]) -> String {
     out = clean_spacing_and_punctuation(&out);
     out = apply_hotword_canonical_casing(&out, hotwords);
     out.trim().to_string()
+}
+
+/// Applies user-configured custom text replacements in a single pass.
+///
+/// Rules are evaluated longest `from` first (stable on ties). Empty/whitespace-only `from`
+/// entries are ignored. Pure ASCII token rules (`[A-Za-z0-9_-]+`) match case-insensitively
+/// when not adjacent to an ASCII alphanumeric character; all other rules match directly as
+/// substrings. Output text is never re-scanned, preventing chained/infinite replacements.
+pub fn apply_text_replacements(text: &str, replacements: &[TextReplacement]) -> String {
+    if text.is_empty() || replacements.is_empty() {
+        return text.to_string();
+    }
+
+    struct Rule<'a> {
+        from: &'a str,
+        to: &'a str,
+        ascii_token: bool,
+    }
+
+    let mut rules: Vec<Rule<'_>> = replacements
+        .iter()
+        .filter(|r| !r.from.trim().is_empty())
+        .map(|r| Rule {
+            from: r.from.as_str(),
+            to: r.to.as_str(),
+            ascii_token: r
+                .from
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+        })
+        .collect();
+    if rules.is_empty() {
+        return text.to_string();
+    }
+    rules.sort_by_key(|r| std::cmp::Reverse(r.from.len()));
+
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+
+    while cursor < text.len() {
+        let mut matched: Option<(&str, usize)> = None;
+        for rule in &rules {
+            if rule.ascii_token {
+                let end = cursor + rule.from.len();
+                if end <= bytes.len() && bytes[cursor..end].eq_ignore_ascii_case(rule.from.as_bytes())
+                {
+                    let left_ok = cursor == 0 || !bytes[cursor - 1].is_ascii_alphanumeric();
+                    let right_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+                    if left_ok && right_ok {
+                        matched = Some((rule.to, rule.from.len()));
+                        break;
+                    }
+                }
+            } else if text[cursor..].starts_with(rule.from) {
+                matched = Some((rule.to, rule.from.len()));
+                break;
+            }
+        }
+
+        if let Some((replacement, consumed)) = matched {
+            out.push_str(replacement);
+            cursor += consumed;
+        } else if let Some(ch) = text[cursor..].chars().next() {
+            out.push(ch);
+            cursor += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    out
 }
 
 fn strip_leading_fillers(input: &str) -> String {
@@ -255,5 +329,75 @@ mod tests {
             tidy_transcription("把go代码删掉，保留cargo和google", &hotwords),
             "把Go代码删掉，保留cargo和google"
         );
+    }
+
+    #[test]
+    fn apply_text_replacements_ascii_token_boundaries_and_case_insensitive() {
+        let rules = vec![
+            TextReplacement {
+                from: "AS2".to_string(),
+                to: "ASR".to_string(),
+            },
+            TextReplacement {
+                from: "koe".to_string(),
+                to: "Koe".to_string(),
+            },
+        ];
+        assert_eq!(
+            apply_text_replacements("用 AS2 接口调试 as2，别动 MYAS200 和 as2x，koe-app。", &rules),
+            "用 ASR 接口调试 ASR，别动 MYAS200 和 as2x，Koe-app。"
+        );
+        assert_eq!(apply_text_replacements("as2", &rules), "ASR");
+        assert_eq!(apply_text_replacements("MYAS200", &rules), "MYAS200");
+        assert_eq!(apply_text_replacements("用AS2接口", &rules), "用ASR接口");
+    }
+
+    #[test]
+    fn apply_text_replacements_cjk_longest_match_and_empty_or_cycle_safety() {
+        let rules = vec![
+            TextReplacement {
+                from: "".to_string(),
+                to: "BAD".to_string(),
+            },
+            TextReplacement {
+                from: "   ".to_string(),
+                to: "BAD".to_string(),
+            },
+            TextReplacement {
+                from: "AS2".to_string(),
+                to: "ASR".to_string(),
+            },
+            TextReplacement {
+                from: "AS2 引擎".to_string(),
+                to: "语音引擎".to_string(),
+            },
+            TextReplacement {
+                from: "箭头函数".to_string(),
+                to: "=>".to_string(),
+            },
+            TextReplacement {
+                from: "句号".to_string(),
+                to: "。".to_string(),
+            },
+            // Cycle & growth safety (single pass)
+            TextReplacement {
+                from: "AAA".to_string(),
+                to: "BBB".to_string(),
+            },
+            TextReplacement {
+                from: "BBB".to_string(),
+                to: "CCC".to_string(),
+            },
+            TextReplacement {
+                from: "foo".to_string(),
+                to: "foobar".to_string(),
+            },
+        ];
+        assert_eq!(
+            apply_text_replacements("使用 AS2 引擎 和 AS2，写个箭头函数句号 AAA BBB foo", &rules),
+            "使用 语音引擎 和 ASR，写个=>。 BBB CCC foobar"
+        );
+        assert_eq!(apply_text_replacements("", &rules), "");
+        assert_eq!(apply_text_replacements("原样保留", &[]), "原样保留");
     }
 }

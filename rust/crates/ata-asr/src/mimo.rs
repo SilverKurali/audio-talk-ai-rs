@@ -3,7 +3,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ata_core::{AsrClient, AsrCommon, AsrError, AsrResult, FieldDef, FieldType, ProviderMeta};
+use ata_core::{
+    AsrClient, AsrCommon, AsrError, AsrResult, FieldDef, FieldType, ProviderCategory, ProviderMeta,
+};
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -72,6 +74,8 @@ pub fn meta_mimo() -> ProviderMeta {
         display_name: "小米 MiMo ASR".to_string(),
         is_streaming: false,
         verification_badge: "按已验证客户端协议实现 · 录完转写".to_string(),
+        category: ProviderCategory::ChinaCloud,
+        console_url: "https://platform.xiaomimimo.com/console".to_string(),
         fields: mimo_fields(
             MIMO_DEFAULT_URL,
             "默认使用小米 MiMo 标准节点；填 /v1 结尾会自动补全 /chat/completions",
@@ -91,6 +95,8 @@ pub fn meta_mimo_token_plan() -> ProviderMeta {
         display_name: "小米 MiMo ASR（Token Plan）".to_string(),
         is_streaming: false,
         verification_badge: "按已验证客户端协议实现 · 录完转写".to_string(),
+        category: ProviderCategory::ChinaCloud,
+        console_url: "https://platform.xiaomimimo.com/console".to_string(),
         fields: mimo_fields(
             MIMO_TOKEN_PLAN_URL,
             "默认使用 Token Plan 国内节点；填 /v1 结尾会自动补全 /chat/completions",

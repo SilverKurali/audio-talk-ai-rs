@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ata_core::{AsrClient, AsrCommon, AsrError, AsrResult, FieldDef, FieldType, ProviderMeta};
+use ata_core::{
+    AsrClient, AsrCommon, AsrError, AsrResult, FieldDef, FieldType, ProviderCategory, ProviderMeta,
+};
 use async_trait::async_trait;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
@@ -79,6 +81,8 @@ pub fn meta() -> ProviderMeta {
         display_name: "OpenAI Realtime".to_string(),
         is_streaming: true,
         verification_badge: "通用流式协议".to_string(),
+        category: ProviderCategory::Streaming,
+        console_url: "https://platform.openai.com/api-keys".to_string(),
         fields: vec![
             FieldDef {
                 key: "api_key".to_string(),

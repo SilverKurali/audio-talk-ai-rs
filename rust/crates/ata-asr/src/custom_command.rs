@@ -9,7 +9,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ata_core::{AsrClient, AsrCommon, AsrError, AsrResult, FieldDef, FieldType, ProviderMeta};
+use ata_core::{
+    AsrClient, AsrCommon, AsrError, AsrResult, FieldDef, FieldType, ProviderCategory, ProviderMeta,
+};
 use async_trait::async_trait;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -189,6 +191,8 @@ pub fn meta() -> ProviderMeta {
         display_name: "自定义命令（插件协议 v1）".to_string(),
         is_streaming: false,
         verification_badge: "本地子进程 · 协议 v1".to_string(),
+        category: ProviderCategory::LocalAndCustom,
+        console_url: String::new(),
         fields: vec![
             FieldDef {
                 key: "command".to_string(),

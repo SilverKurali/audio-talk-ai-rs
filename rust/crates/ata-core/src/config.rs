@@ -44,6 +44,14 @@ pub struct Config {
     pub debug: DebugConfig,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TextReplacement {
+    #[serde(default)]
+    pub from: String,
+    #[serde(default)]
+    pub to: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceConfig {
     #[serde(default = "default_true")]
@@ -78,6 +86,10 @@ pub struct VoiceConfig {
     pub context_prompt: String,
     #[serde(default = "default_recent_context_turns")]
     pub recent_context_turns: i32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub backup_provider: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replacements: Vec<TextReplacement>,
 }
 
 impl Default for VoiceConfig {
@@ -99,6 +111,8 @@ impl Default for VoiceConfig {
             tidy_text: true,
             context_prompt: default_context_prompt(),
             recent_context_turns: DEFAULT_RECENT_CONTEXT_TURNS,
+            backup_provider: String::new(),
+            replacements: Vec::new(),
         }
     }
 }
@@ -320,12 +334,37 @@ impl Config {
         let mut active = providers
             .iter()
             .find(|p| p.default && !p.provider_type.trim().is_empty())
-            .or_else(|| providers.first())
+            .or_else(|| providers.iter().find(|p| !p.provider_type.trim().is_empty()))
             .cloned()?;
         if active.provider_type == "doubao" && active.resource_id.trim().is_empty() {
             active.resource_id = default_resource_id();
         }
         Some(active)
+    }
+
+    pub fn resolve_backup_asr_provider(&self) -> Option<AsrProviderConfig> {
+        let backup_type = self.voice.backup_provider.trim();
+        if backup_type.is_empty() {
+            return None;
+        }
+        let active_type = self.resolve_active_asr_provider().map(|p| p.provider_type);
+        let providers = self.resolve_asr_providers();
+        let mut backup = providers
+            .iter()
+            .find(|p| !p.provider_type.trim().is_empty() && p.provider_type == backup_type)
+            .or_else(|| {
+                providers
+                    .iter()
+                    .find(|p| !p.provider_type.trim().is_empty() && p.name == backup_type)
+            })
+            .cloned()?;
+        if active_type.as_deref() == Some(backup.provider_type.as_str()) {
+            return None;
+        }
+        if backup.provider_type == "doubao" && backup.resource_id.trim().is_empty() {
+            backup.resource_id = default_resource_id();
+        }
+        Some(backup)
     }
 
     pub fn upsert_asr_provider(&mut self, mut entry: AsrProviderConfig, set_default: bool) {
@@ -1799,5 +1838,187 @@ custom_extra = "extra-secret-123"
             p.to_cfg_map().get("auth_prefix").map(String::as_str),
             Some("")
         );
+    }
+
+    #[test]
+    fn voice_config_backup_provider_and_replacements_roundtrip_and_default_empty() {
+        let def = Config::default();
+        assert!(def.voice.backup_provider.is_empty());
+        assert!(def.voice.replacements.is_empty());
+        let serialized_def = toml::to_string_pretty(&def).unwrap();
+        assert!(!serialized_def.contains("backup_provider"));
+        assert!(!serialized_def.contains("replacements"));
+
+        let raw_toml = r#"[voice]
+enabled = true
+push_to_talk = "F9"
+backup_provider = "xiaomi-mimo-asr"
+
+[[voice.replacements]]
+from = "AS2"
+to = "ASR"
+
+[[voice.replacements]]
+from = "箭头函数"
+to = "=>"
+"#;
+        let parsed: Config = toml::from_str(raw_toml).unwrap();
+        assert_eq!(parsed.voice.backup_provider, "xiaomi-mimo-asr");
+        assert_eq!(
+            parsed.voice.replacements,
+            vec![
+                TextReplacement {
+                    from: "AS2".to_string(),
+                    to: "ASR".to_string(),
+                },
+                TextReplacement {
+                    from: "箭头函数".to_string(),
+                    to: "=>".to_string(),
+                },
+            ]
+        );
+
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("key");
+        save_config(&parsed, Some(&cfg_path), Some(&key_path)).unwrap();
+        let reloaded = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
+        assert_eq!(reloaded.voice.backup_provider, "xiaomi-mimo-asr");
+        assert_eq!(reloaded.voice.replacements, parsed.voice.replacements);
+    }
+
+    #[test]
+    fn resolve_backup_asr_provider_matches_type_or_name_skips_same_as_active_and_defaults_doubao() {
+        let mut cfg = Config::default();
+        assert!(cfg.resolve_backup_asr_provider().is_none());
+
+        cfg.asr_providers.push(AsrProviderConfig {
+            name: "primary-doubao".to_string(),
+            provider_type: "doubao".to_string(),
+            default: true,
+            app_key: "app".to_string(),
+            access_key: "acc".to_string(),
+            ..Default::default()
+        });
+        cfg.asr_providers.push(AsrProviderConfig {
+            name: "mimo-fallback".to_string(),
+            provider_type: "xiaomi-mimo-asr".to_string(),
+            api_key: "sk-mimo".to_string(),
+            ..Default::default()
+        });
+
+        // Empty backup_provider -> None
+        assert!(cfg.resolve_backup_asr_provider().is_none());
+
+        // Same provider_type as active -> None
+        cfg.voice.backup_provider = "doubao".to_string();
+        assert!(cfg.resolve_backup_asr_provider().is_none());
+        cfg.voice.backup_provider = "primary-doubao".to_string();
+        assert!(cfg.resolve_backup_asr_provider().is_none());
+
+        // Match by provider_type
+        cfg.voice.backup_provider = "xiaomi-mimo-asr".to_string();
+        let by_type = cfg.resolve_backup_asr_provider().unwrap();
+        assert_eq!(by_type.name, "mimo-fallback");
+        assert_eq!(by_type.provider_type, "xiaomi-mimo-asr");
+
+        // Match by name
+        cfg.voice.backup_provider = "mimo-fallback".to_string();
+        let by_name = cfg.resolve_backup_asr_provider().unwrap();
+        assert_eq!(by_name.name, "mimo-fallback");
+
+        // Unknown backup -> None
+        cfg.voice.backup_provider = "nonexistent".to_string();
+        assert!(cfg.resolve_backup_asr_provider().is_none());
+
+        // Doubao as backup fills DEFAULT_DOUBAO_RESOURCE_ID when blank
+        cfg.asr_providers[0].default = false;
+        cfg.asr_providers[1].default = true;
+        cfg.voice.backup_provider = "doubao".to_string();
+        let doubao_backup = cfg.resolve_backup_asr_provider().unwrap();
+        assert_eq!(doubao_backup.provider_type, "doubao");
+        assert_eq!(doubao_backup.resource_id, DEFAULT_DOUBAO_RESOURCE_ID);
+    }
+
+    #[test]
+    fn resolve_active_asr_provider_skips_blank_provider_type_on_fallback() {
+        let mut cfg = Config::default();
+        cfg.asr_providers.push(AsrProviderConfig {
+            name: "broken-blank".to_string(),
+            provider_type: "   ".to_string(),
+            default: false,
+            ..Default::default()
+        });
+        cfg.asr_providers.push(AsrProviderConfig {
+            name: "valid-moss".to_string(),
+            provider_type: "moss".to_string(),
+            default: false,
+            api_key: "sk-moss".to_string(),
+            ..Default::default()
+        });
+
+        let active = cfg
+            .resolve_active_asr_provider()
+            .expect("should skip blank provider_type and pick valid-moss");
+        assert_eq!(active.name, "valid-moss");
+        assert_eq!(active.provider_type, "moss");
+
+        // If every entry has blank provider_type, return None.
+        let mut all_blank = Config::default();
+        all_blank.asr_providers.push(AsrProviderConfig {
+            name: "empty".to_string(),
+            provider_type: "".to_string(),
+            ..Default::default()
+        });
+        assert!(all_blank.resolve_active_asr_provider().is_none());
+    }
+
+    #[test]
+    fn legacy_encrypted_endpoint_decrypts_on_load_and_migrate() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+        let key_path = dir.path().join("key");
+        let key = load_or_create_key_at(&key_path).unwrap();
+
+        let enc_endpoint = encrypt_string("https://legacy.example.com/v1/audio", &key).unwrap();
+        let raw_toml = format!(
+            r#"[[asr_providers]]
+name = "legacy-whisper"
+type = "openai-whisper"
+default = true
+endpoint = "{enc_endpoint}"
+api_key = "plain-sk-123"
+"#
+        );
+        std::fs::write(&cfg_path, &raw_toml).unwrap();
+
+        // load_config decrypts legacy endpoint = "enc:..." into base_url.
+        let raw = load_config_raw(Some(&cfg_path)).unwrap();
+        assert!(has_encrypted_secrets(&raw));
+        assert!(raw.asr_providers[0].base_url.starts_with(ENC_PREFIX));
+
+        let loaded = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
+        assert_eq!(
+            loaded.asr_providers[0].base_url,
+            "https://legacy.example.com/v1/audio"
+        );
+        assert_eq!(loaded.asr_providers[0].api_key, "plain-sk-123");
+
+        // migrate_plaintext_secrets decrypts legacy endpoint and encrypts api_key cleanly.
+        assert!(migrate_plaintext_secrets(&cfg_path, &key_path).unwrap());
+        let raw_after = load_config_raw(Some(&cfg_path)).unwrap();
+        assert!(!has_plaintext_secrets(&raw_after));
+        assert_eq!(
+            raw_after.asr_providers[0].base_url,
+            "https://legacy.example.com/v1/audio"
+        );
+        assert!(raw_after.asr_providers[0].api_key.starts_with(ENC_PREFIX));
+
+        let reloaded = load_config(Some(&cfg_path), Some(&key_path)).unwrap();
+        assert_eq!(
+            reloaded.asr_providers[0].base_url,
+            "https://legacy.example.com/v1/audio"
+        );
+        assert_eq!(reloaded.asr_providers[0].api_key, "plain-sk-123");
     }
 }

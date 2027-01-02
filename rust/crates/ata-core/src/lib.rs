@@ -19,8 +19,9 @@ pub use config::{
     AppConfig, AsrProviderConfig, ClipboardConfig, Config, ConfigError,
     DEFAULT_CLIPBOARD_MAX_ITEMS, DEFAULT_DOUBAO_RESOURCE_ID, DEFAULT_RECENT_CONTEXT_TURNS,
     DEFAULT_VIBE_CODING_CONTEXT, DebugConfig, MAX_CLIPBOARD_MAX_ITEMS, MAX_RECENT_CONTEXT_TURNS,
-    MIN_CLIPBOARD_MAX_ITEMS, VoiceConfig, default_config_path, find_config, has_encrypted_secrets,
-    has_plaintext_secrets, load_config, load_config_raw, migrate_plaintext_secrets, save_config,
+    MIN_CLIPBOARD_MAX_ITEMS, TextReplacement, VoiceConfig, default_config_path, find_config,
+    has_encrypted_secrets, has_plaintext_secrets, load_config, load_config_raw,
+    migrate_plaintext_secrets, save_config,
 };
 pub use crypto::{
     CryptoError, ENC_PREFIX, decrypt_string, encrypt_string, key_file_path, load_or_create_key_at,
@@ -34,7 +35,7 @@ pub use state::{
     AppState, TranscriptionEvent, VoiceState, VoiceStats, VoiceStatus, count_non_whitespace_chars,
     state_dir, stats_file_path,
 };
-pub use tidy::tidy_transcription;
+pub use tidy::{apply_text_replacements, tidy_transcription};
 pub use tracker::KeyStateTracker;
 pub use voice::{VoiceCoordinator, VoiceTimeouts};
 
@@ -102,6 +103,16 @@ fn is_false(v: &bool) -> bool {
     !*v
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderCategory {
+    #[default]
+    Streaming,
+    ChinaCloud,
+    GlobalCloud,
+    LocalAndCustom,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderMeta {
     pub display_name: String,
@@ -110,6 +121,10 @@ pub struct ProviderMeta {
     pub is_streaming: bool,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub verification_badge: String,
+    #[serde(default)]
+    pub category: ProviderCategory,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub console_url: String,
 }
 
 #[async_trait]

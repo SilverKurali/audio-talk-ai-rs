@@ -3,7 +3,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ata_core::{AsrClient, AsrCommon, AsrError, AsrResult, FieldDef, FieldType, ProviderMeta};
+use ata_core::{
+    AsrClient, AsrCommon, AsrError, AsrResult, FieldDef, FieldType, ProviderCategory, ProviderMeta,
+};
 use async_trait::async_trait;
 use reqwest::Url;
 use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue};
@@ -38,6 +40,8 @@ pub fn meta_moss() -> ProviderMeta {
         display_name: "MOSS 语音转写".to_string(),
         is_streaming: false,
         verification_badge: "按官方协议实现 · 录完转写".to_string(),
+        category: ProviderCategory::ChinaCloud,
+        console_url: "https://platform.moss.cn".to_string(),
         fields: vec![
             FieldDef {
                 key: "api_key".to_string(),
@@ -96,6 +100,8 @@ pub fn meta_openai_whisper() -> ProviderMeta {
         display_name: "OpenAI 音频接口".to_string(),
         is_streaming: false,
         verification_badge: "按官方协议实现 · 录完转写".to_string(),
+        category: ProviderCategory::GlobalCloud,
+        console_url: "https://platform.openai.com/api-keys".to_string(),
         fields: vec![
             FieldDef {
                 key: "api_key".to_string(),

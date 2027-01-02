@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use ata_core::{
     AsrClient, AsrCommon, AsrError, AsrResult, DEFAULT_DOUBAO_RESOURCE_ID, FieldDef, FieldType,
-    ProviderMeta,
+    ProviderCategory, ProviderMeta,
 };
 use async_trait::async_trait;
 use flate2::read::GzDecoder;
@@ -108,6 +108,8 @@ pub fn meta() -> ProviderMeta {
         display_name: "豆包".to_string(),
         is_streaming: true,
         verification_badge: "真机实测 · 实时流式".to_string(),
+        category: ProviderCategory::Streaming,
+        console_url: "https://console.volcengine.com/speech/service/8".to_string(),
         fields: vec![
             FieldDef {
                 key: "app_key".to_string(),

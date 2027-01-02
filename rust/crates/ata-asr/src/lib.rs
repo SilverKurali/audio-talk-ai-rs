@@ -193,6 +193,7 @@ mod tests {
             };
             check_no_emoji(&meta.display_name, "display_name");
             check_no_emoji(&meta.verification_badge, "verification_badge");
+            check_no_emoji(&meta.console_url, "console_url");
             for field in &meta.fields {
                 check_no_emoji(&field.label, "field.label");
                 check_no_emoji(&field.help, "field.help");
@@ -206,6 +207,53 @@ mod tests {
         assert!(!metas["xiaomi-mimo-asr"].is_streaming);
         assert!(!metas["xiaomi-mimo-asr-TokenPlan"].is_streaming);
         assert!(!metas["custom-command"].is_streaming);
+
+        use ata_core::ProviderCategory;
+        assert_eq!(metas["doubao"].category, ProviderCategory::Streaming);
+        assert_eq!(
+            metas["openai-realtime"].category,
+            ProviderCategory::Streaming
+        );
+        assert_eq!(metas["moss"].category, ProviderCategory::ChinaCloud);
+        assert_eq!(
+            metas["xiaomi-mimo-asr"].category,
+            ProviderCategory::ChinaCloud
+        );
+        assert_eq!(
+            metas["xiaomi-mimo-asr-TokenPlan"].category,
+            ProviderCategory::ChinaCloud
+        );
+        assert_eq!(
+            metas["openai-whisper"].category,
+            ProviderCategory::GlobalCloud
+        );
+        assert_eq!(
+            metas["custom-command"].category,
+            ProviderCategory::LocalAndCustom
+        );
+
+        assert_eq!(
+            metas["doubao"].console_url,
+            "https://console.volcengine.com/speech/service/8"
+        );
+        assert_eq!(metas["moss"].console_url, "https://platform.moss.cn");
+        assert_eq!(
+            metas["xiaomi-mimo-asr"].console_url,
+            "https://platform.xiaomimimo.com/console"
+        );
+        assert_eq!(
+            metas["xiaomi-mimo-asr-TokenPlan"].console_url,
+            "https://platform.xiaomimimo.com/console"
+        );
+        assert_eq!(
+            metas["openai-whisper"].console_url,
+            "https://platform.openai.com/api-keys"
+        );
+        assert_eq!(
+            metas["openai-realtime"].console_url,
+            "https://platform.openai.com/api-keys"
+        );
+        assert_eq!(metas["custom-command"].console_url, "");
 
         let doubao_fields: Vec<&str> = metas["doubao"]
             .fields
