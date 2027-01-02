@@ -82,6 +82,7 @@ const KNOWN_SUBPAGE_TAGS: &[&str] = &[
     "accuracy-context",
     "accuracy-hotwords",
     "accuracy-commands",
+    "accuracy-projects",
     "accuracy-replacements",
     "system-logs",
 ];
@@ -872,6 +873,10 @@ fn build_primary_ui(
         let nav_ref = nav_view.clone();
         Rc::new(move || push_subpage_by_tag_safe(&nav_ref, "accuracy-commands"))
     };
+    let on_open_projects: Rc<dyn Fn()> = {
+        let nav_ref = nav_view.clone();
+        Rc::new(move || push_subpage_by_tag_safe(&nav_ref, "accuracy-projects"))
+    };
     let on_open_context: Rc<dyn Fn()> = {
         let nav_ref = nav_view.clone();
         Rc::new(move || push_subpage_by_tag_safe(&nav_ref, "accuracy-context"))
@@ -893,6 +898,7 @@ fn build_primary_ui(
         toast_overlay.clone(),
         hooks.tokio_handle.clone(),
         on_open_commands,
+        on_open_projects,
         on_open_context,
         on_open_hotwords,
         on_open_replacements,
@@ -1134,6 +1140,7 @@ fn build_primary_ui(
         &clipboard_page.settings_subpage,
         &accuracy_page.context_subpage,
         &accuracy_page.commands.page,
+        &accuracy_page.projects.page,
         &accuracy_page.hotwords_subpage,
         &accuracy_page.replacements_subpage,
         &system_page.logs_subpage,
@@ -2143,6 +2150,18 @@ mod tests {
         assert!(should_bubble_escape_close_search(gdk::Key::Escape, true));
         assert!(!should_bubble_escape_close_search(gdk::Key::Escape, false));
         assert!(!should_bubble_escape_close_search(gdk::Key::Return, true));
+    }
+
+    #[test]
+    fn project_word_search_opens_the_local_editor() {
+        for query in ["项目词库", "固定项目", "候选词", "workspace"] {
+            let hit = resolve_search_activate_target(query).expect("project settings");
+            assert_eq!(
+                navigation_target_tags(hit.page_id, hit.subpage_tag),
+                ["accuracy", "accuracy-projects"],
+                "{query}"
+            );
+        }
     }
 
     #[test]

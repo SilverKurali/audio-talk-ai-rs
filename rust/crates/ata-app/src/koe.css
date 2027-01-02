@@ -95,3 +95,10 @@ window.koe.contrast {--koe-line: currentColor;}
 .koe .koe-tiles button {border-radius: 12px; padding: 8px 5px;}
 .koe .koe-tiles .picked {background: var(--koe-light); color: var(--koe-mark);}
 .koe .koe-tiles .picked:hover {outline: 2px solid var(--koe-mark);}
+
+.koe .koe-sheet {padding: 16px 18px 16px 20px;}
+.koe .koe-edit {padding: 12px; border-radius: 14px; background: var(--koe-paper); border: 1px solid var(--koe-line);}
+.koe .koe-edit:focus-within {outline: 2px solid var(--accent-color);}
+.koe .koe-edit text, .koe textview.koe-edit {color: var(--koe-ink);}
+.koe .koe-edit text {background: transparent;}
+.koe .koe-warm {color: var(--koe-mark); font-weight: 700;}

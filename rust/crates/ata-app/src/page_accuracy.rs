@@ -23,6 +23,7 @@ pub(crate) const HOTWORDS_PRESET_BTN_LABEL: &str = "+ Vibe Coding 词库";
 pub(crate) struct AccuracyPage {
     pub nav_page: adw::NavigationPage,
     pub commands: Rc<CommandEditor>,
+    pub(crate) projects: Rc<crate::page_projects::Projects>,
     pub context_subpage: adw::NavigationPage,
     pub hotwords_subpage: adw::NavigationPage,
     pub replacements_subpage: adw::NavigationPage,
@@ -63,6 +64,7 @@ impl AccuracyPage {
         toast_overlay: adw::ToastOverlay,
         tokio_handle: tokio::runtime::Handle,
         on_open_commands: Rc<dyn Fn()>,
+        on_open_projects: Rc<dyn Fn()>,
         on_open_context: Rc<dyn Fn()>,
         on_open_hotwords: Rc<dyn Fn()>,
         on_open_replacements: Rc<dyn Fn()>,
@@ -98,11 +100,13 @@ impl AccuracyPage {
             .build();
         let remember_row = adw::SwitchRow::builder()
             .title("长期记住纠错")
-            .subtitle("只在本机保存内置词对、用法和次数。关闭后清空记录，只记到退出。")
+            .subtitle(
+                "在本机保存词对、用法、次数和项目名。关闭后清空含个人词条的记忆，只记到退出。",
+            )
             .build();
         let forget_resay = gtk4::Button::builder()
             .label("清空纠错记忆")
-            .tooltip_text("只清除重说学到的词，不影响手动替换表和语音上文")
+            .tooltip_text("清除内置学习记录及项目词库，不影响全局替换表和语音上文")
             .valign(gtk4::Align::Center)
             .css_classes(["flat"])
             .build();
@@ -144,6 +148,19 @@ impl AccuracyPage {
         commands_nav_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
         commands_nav_row.connect_activated(move |_| on_open_commands());
         editor_group.add(&commands_nav_row);
+        let projects = crate::page_projects::Projects::new(
+            state.clone(),
+            toast_overlay.clone(),
+            tokio_handle.clone(),
+        );
+        let project_row = adw::ActionRow::builder()
+            .title("项目词库")
+            .subtitle("自动切换项目，查看候选、补词或删除个人词条")
+            .activatable(true)
+            .build();
+        project_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+        project_row.connect_activated(move |_| on_open_projects());
+        editor_group.add(&project_row);
 
         let context_nav_row = adw::ActionRow::builder()
             .title("领域提示词")
@@ -433,6 +450,7 @@ impl AccuracyPage {
         let page = Rc::new(Self {
             nav_page,
             commands,
+            projects,
             context_subpage,
             hotwords_subpage,
             replacements_subpage,
@@ -487,6 +505,24 @@ impl AccuracyPage {
             );
         });
 
+        let weak = Rc::downgrade(&page);
+        page.projects.apply.connect_clicked(move |_| {
+            let Some(page) = weak.upgrade() else { return };
+            let (enabled, pinned) = page.projects.settings();
+            page.persist_mutation(
+                move |current| {
+                    if !ata_core::project::valid_project(&pinned) {
+                        return Err("项目名请用不超过 48 字的短名称，字母或汉字开头，不要填路径或敏感信息。".into());
+                    }
+                    let mut next = current.clone();
+                    next.voice.project_memory = enabled;
+                    next.voice.pinned_project = pinned;
+                    Ok(next)
+                },
+                Some("已保存词库范围，下次录音生效".into()),
+            );
+        });
+
         // Navigation row triggers.
         page.context_nav_row.connect_activated(move |_| {
             (on_open_context)();
@@ -515,36 +551,31 @@ impl AccuracyPage {
                 }
             });
         }
-        {
-            let p = Rc::clone(&page);
-            page.resay_row.connect_active_notify(move |row| {
-                if !p.suppress_signals.get() {
-                    let active = row.is_active();
+        for (row, lifetime) in [(&page.resay_row, false), (&page.remember_row, true)] {
+            let weak = Rc::downgrade(&page);
+            row.connect_active_notify(move |row| {
+                let Some(p) = weak.upgrade() else { return };
+                if p.suppress_signals.get() { return; }
+                let active = row.is_active();
+                let row = row.clone();
+                glib::spawn_future_local(async move {
+                    if !p.state.word_list().is_empty() && !crate::desk_widgets::confirm(
+                        &row, "重置纠错记忆？",
+                        "更改记忆方式会移除当前项目词库和通用词库里的个人词条。只想暂时停用项目识别时，可在项目词库里关闭按项目区分。", "重置并继续",
+                    ).await {
+                        p.apply_config_to_widgets(&p.state.current_config());
+                        return;
+                    }
                     p.persist_mutation(
                         move |current| {
                             let mut next = current.clone();
-                            next.voice.resay = active;
+                            if lifetime { next.voice.remember_resay = active; }
+                            else { next.voice.resay = active; }
                             Ok(next)
                         },
                         None,
                     );
-                }
-            });
-        }
-        {
-            let p = Rc::clone(&page);
-            page.remember_row.connect_active_notify(move |row| {
-                if !p.suppress_signals.get() {
-                    let active = row.is_active();
-                    p.persist_mutation(
-                        move |current| {
-                            let mut next = current.clone();
-                            next.voice.remember_resay = active;
-                            Ok(next)
-                        },
-                        None,
-                    );
-                }
+                });
             });
         }
         {
@@ -556,8 +587,16 @@ impl AccuracyPage {
                 let toast = toast.clone();
                 let button = button.clone();
                 button.set_sensitive(false);
-                let result = runtime.spawn_blocking(move || state.clear_resay());
+                let runtime = runtime.clone();
                 glib::MainContext::default().spawn_local(async move {
+                    if !crate::desk_widgets::confirm(
+                        &button, "清空纠错记忆？",
+                        "会移除所有项目和通用词库里的手动词条、候选和已学会的词。全局替换表不受影响。", "清空",
+                    ).await {
+                        button.set_sensitive(true);
+                        return;
+                    }
+                    let result = runtime.spawn_blocking(move || state.clear_resay());
                     let message = if matches!(result.await, Ok(true)) {
                         "已清空重说纠错记忆"
                     } else {
@@ -718,6 +757,7 @@ impl AccuracyPage {
     pub fn apply_config_to_widgets(&self, cfg: &Config) {
         self.suppress_signals.set(true);
         self.commands.apply_saved(&cfg.voice.commands);
+        self.projects.sync(&cfg.voice);
         self.enable_ddc_row.set_active(cfg.voice.enable_ddc);
         self.tidy_text_row.set_active(cfg.voice.tidy_text);
         self.resay_row.set_active(cfg.voice.resay);

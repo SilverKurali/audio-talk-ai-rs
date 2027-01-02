@@ -28,6 +28,10 @@ pub fn valid_project(name: &str) -> bool {
     name.is_empty() || label(name)
 }
 
+pub fn valid_pair(alias: &str, term: &str) -> bool {
+    word(alias) && word(term) && alias != term
+}
+
 fn word(s: &str) -> bool {
     (2..=32).contains(&s.chars().count())
         && s.starts_with(|c: char| han(c) || c.is_ascii_alphabetic())
@@ -89,9 +93,7 @@ impl Word {
 
     fn valid(&self) -> bool {
         valid_project(&self.project)
-            && word(&self.alias)
-            && word(&self.term)
-            && self.alias != self.term
+            && valid_pair(&self.alias, &self.term)
             && if self.verb.is_empty() {
                 self.count == 2
             } else {

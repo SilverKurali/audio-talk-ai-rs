@@ -167,6 +167,14 @@ pub const SEARCH_ENTRIES: &[SearchEntry] = &[
         keywords: "dialog_ctx context memory rounds 上下文 记忆 轮数 清空 上文",
     },
     SearchEntry {
+        id: "accuracy-projects",
+        title: "项目词库",
+        path_label: "识别与词库 → 项目词库",
+        page_id: "accuracy",
+        subpage_tag: Some("accuracy-projects"),
+        keywords: "固定项目 项目记忆 通用词库 新词 候选词 纠错习惯 个人词典 project workspace",
+    },
+    SearchEntry {
         id: "accuracy-commands",
         title: "自定义语音口令",
         path_label: "识别与词库 → 自定义语音口令",

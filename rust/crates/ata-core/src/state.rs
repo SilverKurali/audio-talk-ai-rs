@@ -185,6 +185,7 @@ pub struct AppState {
     log_buf: Mutex<VecDeque<String>>,
     recent_transcriptions: Mutex<VecDeque<String>>,
     project: Mutex<crate::project::Scope>,
+    words_changed: watch::Sender<()>,
     resay: Mutex<crate::resay::Memory>,
     resay_io: Mutex<()>,
     transcription_tx: broadcast::Sender<TranscriptionEvent>,
@@ -223,6 +224,7 @@ impl AppState {
             log_buf: Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES)),
             recent_transcriptions: Mutex::new(VecDeque::with_capacity(MAX_RECENT_TRANSCRIPTIONS)),
             project: Mutex::default(),
+            words_changed: watch::channel(()).0,
             resay: Mutex::new(learned),
             resay_io: Mutex::default(),
             transcription_tx,
@@ -335,7 +337,12 @@ impl AppState {
         let epoch = self.resay.lock().unwrap().epoch();
         let scope = crate::project::Scope::new(cfg, hint, epoch);
         *self.project.lock().unwrap() = scope.clone();
+        self.words_changed.send_replace(());
         scope
+    }
+
+    pub fn words_changed(&self) -> watch::Receiver<()> {
+        self.words_changed.subscribe()
     }
 
     pub fn word_list(&self) -> Vec<crate::project::Word> {
@@ -394,14 +401,19 @@ impl AppState {
 
     pub(crate) fn accept_resay(&self, evidence: crate::resay::Evidence) {
         let changed = self.resay.lock().unwrap().accept(evidence);
-        if changed && self.config_tx.borrow().voice.remember_resay {
-            self.save_resay();
+        if changed {
+            if self.config_tx.borrow().voice.remember_resay {
+                self.save_resay();
+            } else {
+                self.words_changed.send_replace(());
+            }
         }
     }
 
     // Read the latest snapshot *after* obtaining the writer lock, so a slow
     // output cannot resurrect cleared pairs. No disk I/O under the live lock.
     fn save_resay(&self) -> bool {
+        self.words_changed.send_replace(());
         let _writer = self.resay_io.lock().unwrap();
         let (fixed, custom) = {
             let cfg = self.config_tx.borrow();

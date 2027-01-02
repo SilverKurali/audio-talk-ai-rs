@@ -36,6 +36,21 @@ async fn portrait(id: &str, w: i32, h: i32) -> Option<gdk::Texture> {
     Some(gdk::Texture::for_pixbuf(&frame))
 }
 
+pub(crate) fn illustration(id: &'static str, size: i32) -> gtk4::Image {
+    let image = crate::appearance::mascot(size);
+    if let Some((_, _, w, h)) = CAST.into_iter().find(|role| role.0 == id && role.2 > 0) {
+        let image = image.downgrade();
+        glib::spawn_future_local(async move {
+            if let Some(texture) = portrait(id, w, h).await
+                && let Some(image) = image.upgrade()
+            {
+                image.set_paintable(Some(&texture));
+            }
+        });
+    }
+    image
+}
+
 /// Claude's open book marks the space for future transcripts. Keep the bundled
 /// cat as a fallback for a desktop app installed without the extension.
 pub(crate) fn history_portrait(page: &adw::StatusPage) {
