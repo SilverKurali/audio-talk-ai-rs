@@ -45,6 +45,8 @@ check: test clippy
 	node --check packaging/gnome-extension/koe@silverkurali.org/voiceCompanions.js
 	node --check packaging/gnome-extension/koe@silverkurali.org/voiceDelivery.js
 	node --check packaging/gnome-extension/koe@silverkurali.org/voiceNotes.js
+	node --check packaging/gnome-extension/koe@silverkurali.org/voiceNativeNote.js
+	node --check packaging/gnome-extension/koe@silverkurali.org/noteWindow.js
 	node --check packaging/gnome-extension/koe@silverkurali.org/voiceReactions.js
 	node --check packaging/gnome-extension/koe@silverkurali.org/voiceBuddy.js
 	node --check packaging/gnome-extension/koe@silverkurali.org/voicePreview.js

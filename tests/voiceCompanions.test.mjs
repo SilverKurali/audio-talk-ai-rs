@@ -191,3 +191,17 @@ test('only live time and term corrections get a temporary caption', async () => 
     assert.equal(correctionLabel({state: 'recording', detail: '录音中'}), '');
     assert.equal(correctionLabel({state: 'recording'}), '');
 });
+
+test('native note drag support ships its GTK client, host and KOE cat in both RPM targets', () => {
+    const root = new URL('../packaging/gnome-extension/koe@silverkurali.org/', import.meta.url);
+    const spec = readFileSync(new URL('../packaging/rpm/koe.spec', import.meta.url), 'utf8');
+    const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+    for (const file of ['voiceNativeNote.js', 'noteWindow.js']) {
+        assert.ok(readFileSync(new URL(file, root)).length > 0);
+        assert.ok(spec.includes('packaging/gnome-extension/koe@silverkurali.org/' + file));
+        assert.ok(spec.includes('%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/' + file));
+        assert.ok(ci.includes('/usr/share/gnome-shell/extensions/koe@silverkurali.org/' + file));
+    }
+    assert.ok(readFileSync(new URL('companions/koe.png', root)).length > 10000);
+    assert.match(spec, /^Requires:\s+gjs$/m);
+});

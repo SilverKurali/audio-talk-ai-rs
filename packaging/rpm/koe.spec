@@ -18,6 +18,7 @@ BuildRequires:  pkgconfig(gtk4)
 BuildRequires:  pkgconfig(libadwaita-1)
 
 Requires:       gtk4
+Requires:       gjs
 Requires:       libadwaita
 Requires:       pipewire-utils
 Requires:       wl-clipboard
@@ -101,6 +102,10 @@ install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceDelivery.j
 
 install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceNotes.js \
     %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceNotes.js
+install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceNativeNote.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceNativeNote.js
+install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/noteWindow.js \
+    %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/noteWindow.js
 install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceReactions.js \
     %{buildroot}%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceReactions.js
 install -Dpm 0644 packaging/gnome-extension/koe@silverkurali.org/voiceBuddy.js \
@@ -166,6 +171,8 @@ update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceCompanions.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceDelivery.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceNotes.js
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceNativeNote.js
+%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/noteWindow.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceReactions.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voiceBuddy.js
 %{_datadir}/gnome-shell/extensions/koe@silverkurali.org/voicePreview.js

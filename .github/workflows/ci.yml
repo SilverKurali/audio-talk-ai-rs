@@ -51,6 +51,8 @@ jobs:
           node --check packaging/gnome-extension/koe@silverkurali.org/voiceCompanions.js
           node --check packaging/gnome-extension/koe@silverkurali.org/voiceDelivery.js
           node --check packaging/gnome-extension/koe@silverkurali.org/voiceNotes.js
+          node --check packaging/gnome-extension/koe@silverkurali.org/voiceNativeNote.js
+          node --check packaging/gnome-extension/koe@silverkurali.org/noteWindow.js
           node --check packaging/gnome-extension/koe@silverkurali.org/voiceReactions.js
           node --check packaging/gnome-extension/koe@silverkurali.org/voiceBuddy.js
           node --check packaging/gnome-extension/koe@silverkurali.org/voicePreview.js
@@ -181,6 +183,9 @@ jobs:
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/extension.js \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/clipboardBridge.js \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/clipboardPopup.js \
+                /usr/share/gnome-shell/extensions/koe@silverkurali.org/voiceNativeNote.js \
+                /usr/share/gnome-shell/extensions/koe@silverkurali.org/noteWindow.js \
+                /usr/share/gnome-shell/extensions/koe@silverkurali.org/companions/koe.png \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/stylesheet.css \
                 /usr/lib/udev/rules.d/70-koe-uinput.rules \
                 /usr/lib/modules-load.d/koe-uinput.conf \
