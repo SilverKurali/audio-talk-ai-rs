@@ -12,10 +12,37 @@ import {drawEffects, sheets, spritePose} from './voiceActors.js';
 const PREFERENCE = 'koe-voice-companion';
 export const stageHeight = id => id === 'cat' ? 70 : 174;
 
-export function motionReduced() {
-    const settings = St.Settings.get();
-    return !settings.enable_animations || (St.ReducedMotion &&
-        settings.reduced_motion === St.ReducedMotion.REDUCE);
+let reduced = false;
+export const motionReduced = () => reduced;
+
+// Shell 50 has the desktop preference but doesn't expose it through St yet.
+// The extension owns the signals. Drawing code only needs the cached flag.
+export function watchMotion(onChange) {
+    const st = St.Settings.get();
+    const schema = St.ReducedMotion ? null :
+        Gio.SettingsSchemaSource.get_default()?.lookup('org.gnome.desktop.a11y.interface', true);
+    const a11y = schema?.has_key('reduced-motion') ? new Gio.Settings({settings_schema: schema}) : null;
+    const read = () => !st.enable_animations || (St.ReducedMotion
+        ? st.reduced_motion === St.ReducedMotion.REDUCE
+        : a11y?.get_string('reduced-motion') === 'reduce');
+    const sync = () => {
+        const next = read();
+        if (next === reduced)
+            return;
+        reduced = next;
+        onChange();
+    };
+    const animationsId = st.connect('notify::enable-animations', sync);
+    const motionId = St.ReducedMotion
+        ? st.connect('notify::reduced-motion', sync)
+        : a11y?.connect('changed::reduced-motion', sync);
+    reduced = read();
+    return () => {
+        st.disconnect(animationsId);
+        if (motionId)
+            (a11y ?? st).disconnect(motionId);
+        reduced = false;
+    };
 }
 
 // Decode off the Shell thread. Only the selected actor needs the full sheet.
@@ -105,6 +132,8 @@ export function deliverNote(card, chip, hasText, id, demo = false) {
     };
     let t, p;
     const update = () => {
+        if (!still && motionReduced())
+            return stop();
         t = still ? motion.land + 220 : timeline.get_progress() * motion.duration;
         p = motion.pose(t);
         move?.(p);

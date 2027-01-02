@@ -13,6 +13,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {fileSummary} from './fileSummary.js';
 
 import {label as shortLabel, previewKind} from './voiceClip.js';
+import {motionReduced} from './voiceDelivery.js';
 
 const TYPE_ICONS = {
     url: 'web-browser-symbolic',
@@ -218,14 +219,6 @@ export class ClipboardOverlayPopup {
         this._applyTheme();
     }
 
-    _animationsEnabled() {
-        if (!this._settings || !this._settings.enable_animations)
-            return false;
-        if (St.ReducedMotion && this._settings.reduced_motion === St.ReducedMotion.REDUCE)
-            return false;
-        return true;
-    }
-
     show(x, y, payload, currentFiles = false) {
         if (this._destroyed)
             return;
@@ -239,7 +232,7 @@ export class ClipboardOverlayPopup {
         this._container.reactive = true;
 
         const wasVisible = this._visible;
-        const shouldAnimate = !wasVisible && this._animationsEnabled();
+        const shouldAnimate = !wasVisible && !motionReduced();
 
         // Show and position before pushModal so the actor is mapped and receives key focus cleanly.
         this._container.translation_y = 0;
@@ -342,7 +335,7 @@ export class ClipboardOverlayPopup {
         if (this._container) {
             this._container.reactive = false;
             this._container.remove_all_transitions();
-            if (this._animationsEnabled() && this._container.visible) {
+            if (!motionReduced() && this._container.visible) {
                 const exitOffset = this._placedAbove ? EXIT_SLIDE_OFFSET_PX : -EXIT_SLIDE_OFFSET_PX;
                 this._container.pivot_point = new Graphene.Point({
                     x: 0.5,

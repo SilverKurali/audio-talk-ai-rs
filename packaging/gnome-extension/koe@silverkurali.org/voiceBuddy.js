@@ -38,12 +38,11 @@ export class VoiceBuddy {
             this._drop();
             this._sync();
         });
-        const settings = St.Settings.get();
-        const refresh = () => this._sync(true);
-        watch(settings, 'notify::enable-animations', refresh);
-        if (St.ReducedMotion)
-            watch(settings, 'notify::reduced-motion', refresh);
         this._sync();
+    }
+
+    syncMotion() {
+        this._sync(true);
     }
 
     block(reason, blocked) {

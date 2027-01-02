@@ -12,7 +12,7 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {ClipboardBridge} from './clipboardBridge.js';
 import {correctionLabel, recordingLabel} from './voiceReactions.js';
 import {VoiceBuddy} from './voiceBuddy.js';
-import {CompanionPicker} from './voiceDelivery.js';
+import {CompanionPicker, motionReduced, watchMotion} from './voiceDelivery.js';
 
 const BUS_NAME = 'org.silverkurali.Koe.Shell';
 const OBJECT_PATH = '/org/silverkurali/Koe/Shell';
@@ -67,6 +67,7 @@ class KoeCapsule {
     constructor(buddy) {
         this._buddy = buddy;
         this._visible = false;
+        this._recording = false;
         this._position = 'bottom-center';
         this._pulseSourceId = 0;
         this._pulseDimmed = false;
@@ -139,14 +140,12 @@ class KoeCapsule {
         let waveClass = 'koe-wave';
         let primaryText = '';
         let secondaryText = '';
-        let shouldPulse = false;
 
         switch (snapshot.state) {
         case 'recording':
             waveClass = 'koe-wave koe-wave-recording';
             primaryText = recordingLabel(snapshot);
             secondaryText = snapshot.partialText.trim();
-            shouldPulse = true;
             break;
         case 'connecting':
             waveClass = 'koe-wave koe-wave-busy';
@@ -191,11 +190,8 @@ class KoeCapsule {
             this._partialLabel.hide();
         }
 
-        if (shouldPulse)
-            this._startPulse();
-        else
-            this._stopPulse();
-
+        this._recording = snapshot.state === 'recording';
+        this.syncPulse();
         this._showAndPosition();
         this._buddy.voice(snapshot, !!this._rewindSourceId);
     }
@@ -217,7 +213,7 @@ class KoeCapsule {
             return;
 
         this._stateLabel.add_style_class_name('koe-rewound');
-        if (this._animationsEnabled()) {
+        if (!motionReduced()) {
             this._partialLabel.translation_x = 12;
             this._partialLabel.opacity = 80;
             this._partialLabel.ease({
@@ -235,15 +231,6 @@ class KoeCapsule {
         });
     }
 
-    _animationsEnabled() {
-        const settings = St.Settings.get();
-        if (!settings.enable_animations)
-            return false;
-        if (St.ReducedMotion && settings.reduced_motion === St.ReducedMotion.REDUCE)
-            return false;
-        return true;
-    }
-
     _showAndPosition() {
         if (!this._container)
             return;
@@ -253,7 +240,7 @@ class KoeCapsule {
         this._visible = true;
         this._container.remove_all_transitions();
 
-        const animate = this._animationsEnabled();
+        const animate = !motionReduced();
         if (appearing) {
             this._container.opacity = animate ? 0 : 255;
             this._container.show();
@@ -304,15 +291,13 @@ class KoeCapsule {
         this._container.set_position(x, Math.round(y));
     }
 
-    _startPulse() {
-        if (this._pulseSourceId || !this._animationsEnabled())
+    syncPulse() {
+        const pulse = this._recording && !motionReduced();
+        if (pulse === !!this._pulseSourceId)
             return;
+        if (!pulse)
+            return this._stopPulse();
         this._pulseSourceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, PULSE_INTERVAL_MS, () => {
-            if (!this._animationsEnabled()) {
-                this._pulseSourceId = 0;
-                this._stopPulse();
-                return GLib.SOURCE_REMOVE;
-            }
             this._pulseDimmed = !this._pulseDimmed;
             this._bars.forEach((bar, i) => bar.ease({
                 scale_y: (i % 2 === 0) === this._pulseDimmed ? .55 : 1,
@@ -338,6 +323,7 @@ class KoeCapsule {
     hide() {
         this._buddy.voice(null, false);
         this._showCorrection('');
+        this._recording = false;
         this._stopPulse();
         if (!this._visible)
             return;
@@ -359,7 +345,7 @@ class KoeCapsule {
             this._separator.hide();
         };
         this._container.remove_all_transitions();
-        if (this._animationsEnabled()) {
+        if (!motionReduced()) {
             this._container.ease({
                 opacity: 0,
                 translation_y: this._position === 'top-center' ? -6 : 6,
@@ -616,6 +602,10 @@ class KoeIndicator {
 export default class KoeExtension extends Extension {
     enable() {
         this._enabled = true;
+        this._stopWatchingMotion = watchMotion(() => {
+            this._buddy?.syncMotion();
+            this._capsule?.syncPulse();
+        });
         this._proxy = null;
         this._proxySignalId = 0;
         this._proxyCancellable = null;
@@ -679,6 +669,8 @@ export default class KoeExtension extends Extension {
     // Strictly synchronous disable() as required by GNOME Shell 51.
     disable() {
         this._enabled = false;
+        this._stopWatchingMotion?.();
+        this._stopWatchingMotion = null;
 
         this._picker?.dismiss();
         this._picker = null;
