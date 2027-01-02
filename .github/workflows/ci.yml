@@ -80,7 +80,6 @@ jobs:
 
           for xml_path in [
               "packaging/rpm/org.silverkurali.Koe.metainfo.xml",
-              "packaging/rpm/org.silverkurali.Koe.svg",
               "packaging/rpm/org.silverkurali.Koe-symbolic.svg",
           ]:
               ET.parse(xml_path)
@@ -135,7 +134,7 @@ jobs:
               echo "==> Installing Fedora build dependencies"
               dnf install -y --setopt=install_weak_deps=False \
                 cargo rust clippy gcc pkgconf-pkg-config \
-                gtk4-devel libadwaita-devel \
+                gtk4-devel libadwaita-devel ImageMagick \
                 rpm-build redhat-rpm-config \
                 tar gzip findutils gawk binutils
 
@@ -179,6 +178,9 @@ jobs:
 
               echo "==> Verifying installed system assets"
               for f in \
+                /usr/share/icons/hicolor/128x128/apps/org.silverkurali.Koe.png \
+                /usr/share/icons/hicolor/512x512/apps/org.silverkurali.Koe.png \
+                /usr/share/icons/hicolor/symbolic/apps/org.silverkurali.Koe-symbolic.svg \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/metadata.json \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/extension.js \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/clipboardBridge.js \

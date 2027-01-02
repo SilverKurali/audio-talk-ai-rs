@@ -82,36 +82,16 @@ fn dist_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
 }
 
-fn inside_microphone(u: f32, v: f32) -> bool {
-    let cx = 0.45_f32;
-    // Capsule: rounded vertical pill from y=0.22 to y=0.50, radius=0.135
-    if dist_segment(u, v, cx, 0.25, cx, 0.48) <= 0.135 {
-        return true;
-    }
-    // U-shaped cradle around lower capsule (semicircle centered at (cx, 0.47), r=0.225, stroke=0.042)
-    let dx = u - cx;
-    let dy = v - 0.47;
-    let dist_c = (dx * dx + dy * dy).sqrt();
-    if dy >= 0.0 && (dist_c - 0.225).abs() <= 0.042 {
-        return true;
-    }
-    // Short vertical arms of the cradle
-    if (0.41..=0.47).contains(&v) && ((dx - 0.225).abs() <= 0.042 || (dx + 0.225).abs() <= 0.042) {
-        return true;
-    }
-    // Stem from bottom of cradle (0.695) to base (0.83)
-    if dist_segment(u, v, cx, 0.695, cx, 0.83) <= 0.042 {
-        return true;
-    }
-    // Horizontal base foot
-    if dist_segment(u, v, cx - 0.145, 0.835, cx + 0.145, 0.835) <= 0.042 {
-        return true;
-    }
-    false
+// Match the five strokes of the Shell's symbolic mark. Leave room for the state badge.
+fn inside_waveform(u: f32, v: f32) -> bool {
+    [0.0625, 0.21, 0.37, 0.21, 0.0625].iter().enumerate().any(|(i, height)| {
+        let x = 0.095 + i as f32 * 0.18;
+        dist_segment(u, v, x, 0.45 - height, x, 0.45 + height) <= 0.059
+    })
 }
 
 fn sample_tray_pixel(state: CompositeTrayState, u: f32, v: f32) -> Rgba {
-    let mic_color = match state {
+    let wave_color = match state {
         CompositeTrayState::IdleEnabled => Rgba::from_u8(238, 238, 240, 255),
         CompositeTrayState::IdleDisabled => Rgba::from_u8(152, 156, 164, 175),
         CompositeTrayState::Busy => Rgba::from_u8(242, 242, 246, 255),
@@ -120,11 +100,11 @@ fn sample_tray_pixel(state: CompositeTrayState, u: f32, v: f32) -> Rgba {
     };
 
     let mut color = Rgba::TRANSPARENT;
-    if inside_microphone(u, v) {
-        color = mic_color;
+    if inside_waveform(u, v) {
+        color = wave_color;
     }
 
-    // Subtle slash across disabled microphone for clear monochrome distinguishability.
+    // Subtle slash across disabled waveform for clear monochrome distinguishability.
     if state == CompositeTrayState::IdleDisabled && dist_segment(u, v, 0.20, 0.20, 0.72, 0.72) <= 0.036 {
         color = Rgba::from_u8(120, 124, 132, 225).over(color);
     }
@@ -141,10 +121,10 @@ fn sample_tray_pixel(state: CompositeTrayState, u: f32, v: f32) -> Rgba {
     }
     if bdist <= inner_r {
         let badge = match state {
-            CompositeTrayState::IdleEnabled => Rgba::from_u8(51, 209, 122, 255),
+            CompositeTrayState::IdleEnabled => Rgba::from_u8(85, 215, 187, 255),
             CompositeTrayState::IdleDisabled => Rgba::from_u8(130, 134, 142, 240),
             CompositeTrayState::Busy => Rgba::from_u8(246, 178, 46, 255),
-            CompositeTrayState::Recording => Rgba::from_u8(237, 51, 59, 255),
+            CompositeTrayState::Recording => Rgba::from_u8(247, 106, 89, 255),
             CompositeTrayState::Error => Rgba::from_u8(224, 27, 36, 255),
         };
         color = badge.over(color);

@@ -207,33 +207,6 @@ pub(crate) fn clipboard_sync_cmd_on_config_change(
     })
 }
 
-fn ensure_sidebar_quit_css() {
-    static INIT: std::sync::Once = std::sync::Once::new();
-    INIT.call_once(|| {
-        let Some(display) = gdk::Display::default() else {
-            return;
-        };
-        let provider = gtk4::CssProvider::new();
-        provider.load_from_string(
-            ".koe-sidebar-quit-btn:hover { \
-                background-color: alpha(@destructive_bg_color, 0.14); \
-                color: @destructive_color; \
-            } \
-            .koe-update-dot { \
-                min-width: 8px; \
-                min-height: 8px; \
-                border-radius: 999px; \
-                background-color: @accent_bg_color; \
-            }",
-        );
-        gtk4::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-    });
-}
-
 impl AppUi {
     fn navigate_to(&self, page_id: &str, subpage_tag: Option<&str>) {
         let tags = navigation_target_tags(page_id, subpage_tag);
@@ -372,7 +345,6 @@ fn build_primary_ui(
     start_background: bool,
 ) -> Rc<AppUi> {
     koe_copylite_ui::ensure_css_loaded();
-    ensure_sidebar_quit_css();
 
     let hold_guard = Rc::new(RefCell::new(Some(app.hold())));
     let config_save_lock = Arc::new(tokio::sync::Mutex::new(()));
@@ -469,6 +441,8 @@ fn build_primary_ui(
         .default_height(680)
         .content(&toast_overlay)
         .build();
+
+    crate::appearance::style(&window);
 
     // Close button hides to background instead of quitting the voice engine.
     window.connect_close_request(|win| {
@@ -646,6 +620,12 @@ fn build_primary_ui(
         .build();
 
     let sidebar_header = adw::HeaderBar::new();
+    let brand = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    brand.append(&crate::appearance::mascot(32));
+    let wordmark = gtk4::Label::new(Some("Koe"));
+    wordmark.add_css_class("koe-wordmark");
+    brand.append(&wordmark);
+    sidebar_header.set_title_widget(Some(&brand));
     sidebar_header.pack_start(&search_toggle_btn);
     sidebar_header.pack_end(&menu_btn);
 
@@ -664,11 +644,11 @@ fn build_primary_ui(
         .sync_create()
         .build();
 
-    // 7-item grouped navigation sidebar matching GNOME 51 Settings.
+    // Grouped navigation sidebar matching GNOME 51 Settings.
     let sidebar_list = gtk4::ListBox::builder()
         .selection_mode(gtk4::SelectionMode::Single)
         .activate_on_single_click(true)
-        .css_classes(["navigation-sidebar"])
+        .css_classes(["navigation-sidebar", "koe-nav"])
         .build();
 
     sidebar_list.set_header_func(|row, before| {
@@ -734,7 +714,7 @@ fn build_primary_ui(
     let results_list = gtk4::ListBox::builder()
         .selection_mode(gtk4::SelectionMode::None)
         .activate_on_single_click(true)
-        .css_classes(["navigation-sidebar"])
+        .css_classes(["navigation-sidebar", "koe-nav"])
         .build();
     let results_empty_label = gtk4::Label::builder()
         .label("未找到匹配的设置项")
@@ -835,7 +815,7 @@ fn build_primary_ui(
     // Weak slot for doctor banner callback (zero Rc cycles).
     let ui_weak_slot: Rc<RefCell<Option<Weak<AppUi>>>> = Rc::new(RefCell::new(None));
 
-    // Build all 7 content pages + 4 NavigationView subpages.
+    // Share the navigation stack between search and voice-page shortcuts.
     let open_diag_cb: Rc<dyn Fn()> = {
         let ui_slot = Rc::clone(&ui_weak_slot);
         Rc::new(move || {
@@ -854,6 +834,14 @@ fn build_primary_ui(
         })
     };
 
+    let commands_cb: Rc<dyn Fn()> = {
+        let ui_slot = Rc::clone(&ui_weak_slot);
+        Rc::new(move || {
+            if let Some(ui) = ui_slot.borrow().as_ref().and_then(Weak::upgrade) {
+                ui.navigate_to("accuracy", Some("accuracy-commands"));
+            }
+        })
+    };
     let voice_page = VoicePage::new(
         hooks.state.clone(),
         &initial_doctor,
@@ -866,6 +854,7 @@ fn build_primary_ui(
         hooks.tokio_handle.clone(),
         open_diag_cb,
         open_asr_cb,
+        commands_cb,
     );
 
     let audio_page = AudioPage::new(

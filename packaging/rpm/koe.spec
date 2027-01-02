@@ -14,6 +14,7 @@ ExclusiveArch:  x86_64 aarch64
 BuildRequires:  cargo
 BuildRequires:  rust
 BuildRequires:  gcc
+BuildRequires:  ImageMagick
 BuildRequires:  pkgconfig(gtk4)
 BuildRequires:  pkgconfig(libadwaita-1)
 
@@ -51,8 +52,13 @@ install -Dpm 0755 rust/target/release/koe \
 install -Dpm 0644 packaging/rpm/org.silverkurali.Koe.desktop \
     %{buildroot}%{_datadir}/applications/org.silverkurali.Koe.desktop
 
-install -Dpm 0644 packaging/rpm/org.silverkurali.Koe.svg \
-    %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/org.silverkurali.Koe.svg
+# Generate standard hicolor sizes from the same transparent artwork as the home page.
+for size in 128 512; do
+    dest="%{buildroot}%{_datadir}/icons/hicolor/${size}x${size}/apps"
+    mkdir -p "$dest"
+    magick packaging/gnome-extension/koe@silverkurali.org/companions/koe.png \
+        -resize "${size}x${size}" -strip -define png:exclude-chunk=time "$dest/org.silverkurali.Koe.png"
+done
 
 install -Dpm 0644 packaging/rpm/org.silverkurali.Koe-symbolic.svg \
     %{buildroot}%{_datadir}/icons/hicolor/symbolic/apps/org.silverkurali.Koe-symbolic.svg
@@ -152,7 +158,8 @@ update-desktop-database -q %{_datadir}/applications >/dev/null 2>&1 || :
 %doc README.md README.en.md CHANGELOG.md config.toml.example
 %{_bindir}/koe
 %{_datadir}/applications/org.silverkurali.Koe.desktop
-%{_datadir}/icons/hicolor/scalable/apps/org.silverkurali.Koe.svg
+%{_datadir}/icons/hicolor/128x128/apps/org.silverkurali.Koe.png
+%{_datadir}/icons/hicolor/512x512/apps/org.silverkurali.Koe.png
 %{_datadir}/icons/hicolor/symbolic/apps/org.silverkurali.Koe-symbolic.svg
 %{_datadir}/metainfo/org.silverkurali.Koe.metainfo.xml
 %dir %{_datadir}/gnome-shell/extensions/koe@silverkurali.org

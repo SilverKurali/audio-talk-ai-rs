@@ -50,6 +50,11 @@ function buildInterfaceXml(interfaceName) {
     return `
 <node>
   <interface name="${interfaceName}">
+    <method name="SelectVoiceCompanion">
+      <arg type="s" direction="in" name="id"/>
+      <arg type="b" direction="out" name="accepted"/>
+    </method>
+    <property name="VoiceCompanion" type="s" access="read"/>
     <method name="PreviewSelection">
       <arg type="s" direction="in" name="payload"/>
       <arg type="b" direction="out" name="accepted"/>
@@ -859,7 +864,7 @@ export class ClipboardBridge {
 
     // The preview client and the existing Shell service are different connections
     // in one Koe process. Do not display prompts from other desktop clients.
-    async _previewDictation(json, invocation, hold = false, selection = false) {
+    async _fromKoe(invocation) {
         const processId = async name => {
             const result = await Gio.DBus.session.call(
                 'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
@@ -870,7 +875,11 @@ export class ClipboardBridge {
         const [caller, koe] = await Promise.all([
             processId(invocation.get_sender()), processId('org.silverkurali.Koe.Shell'),
         ]);
-        if (caller !== koe || this._destroyed || this.preview || !this.voiceEnabled ||
+        return caller === koe;
+    }
+
+    async _previewDictation(json, invocation, hold = false, selection = false) {
+        if (!await this._fromKoe(invocation) || this._destroyed || this.preview || !this.voiceEnabled ||
             this.isNativePopupVisible() || this._restoreVoice) {
             invocation.return_value(new GLib.Variant('(b)', [false]));
             return;
@@ -911,6 +920,16 @@ export class ClipboardBridge {
     _exportDbus() {
         const self = this;
         const handler = {
+            get VoiceCompanion() {
+                return self.picker.selected.id;
+            },
+            SelectVoiceCompanionAsync([id], invocation) {
+                self._fromKoe(invocation).then(ok => {
+                    const accepted = ok && !self._destroyed && !self.preview && !self.recording &&
+                        !self.isNativePopupVisible() && self.picker.select(id);
+                    invocation.return_value(new GLib.Variant('(b)', [accepted]));
+                }).catch(() => invocation.return_value(new GLib.Variant('(b)', [false])));
+            },
             PreviewSelectionAsync([json], invocation) {
                 self._previewDictation(json, invocation, false, true).catch(() =>
                     invocation.return_value(new GLib.Variant('(b)', [false])));
@@ -981,6 +1000,8 @@ export class ClipboardBridge {
             handler
         );
         this._dbusImpl.export(Gio.DBus.session, this._objectPath);
+        this.picker.onSelected = id =>
+            this._dbusImpl?.emit_property_changed('VoiceCompanion', new GLib.Variant('s', id));
 
         this._busOwnerId = Gio.bus_own_name(
             Gio.BusType.SESSION,
@@ -993,6 +1014,7 @@ export class ClipboardBridge {
     }
 
     _unexportDbus() {
+        this.picker.onSelected = null;
         if (this._busOwnerId !== 0) {
             Gio.bus_unown_name(this._busOwnerId);
             this._busOwnerId = 0;

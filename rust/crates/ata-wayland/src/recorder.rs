@@ -410,8 +410,8 @@ mod tests {
             while count < 16_000 {
                 let len = recorder.read_chunk(&mut block).await.unwrap();
                 assert!(len > 0 && len.is_multiple_of(2));
-                for pair in block[..len].chunks_exact(2) {
-                    let amplitude = i16::from_le_bytes([pair[0], pair[1]]).unsigned_abs();
+                for &pair in block[..len].as_chunks::<2>().0 {
+                    let amplitude = i16::from_le_bytes(pair).unsigned_abs();
                     count += 1;
                     squares += u64::from(amplitude).pow(2);
                     peak = peak.max(amplitude);

@@ -143,11 +143,8 @@ impl AboutPage {
             .margin_bottom(8)
             .build();
 
-        let app_icon = gtk4::Image::builder()
-            .icon_name("org.silverkurali.Koe")
-            .pixel_size(96)
-            .halign(gtk4::Align::Center)
-            .build();
+        let app_icon = crate::appearance::mascot(126);
+        app_icon.set_halign(gtk4::Align::Center);
         let app_title = gtk4::Label::builder()
             .label("Koe")
             .css_classes(["title-1"])
@@ -160,7 +157,7 @@ impl AboutPage {
             .halign(gtk4::Align::Center)
             .build();
         let app_desc = gtk4::Label::builder()
-            .label("面向 Fedora GNOME Wayland 的原生中文语音输入与极简剪贴板")
+            .label("语音输入与剪贴板，和 KOE 猫一起用。")
             .css_classes(["dim-label"])
             .wrap(true)
             .justify(gtk4::Justification::Center)

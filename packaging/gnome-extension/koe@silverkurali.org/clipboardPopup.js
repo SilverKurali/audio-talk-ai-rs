@@ -12,11 +12,15 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {fileSummary} from './fileSummary.js';
 
-const HEADER_STACK_SVG =
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="64" height="64">' +
-    '<rect x="6" y="2.5" width="9.5" height="9.5" rx="2.6" fill="currentColor" opacity="0.28"/>' +
-    '<rect x="2.5" y="6" width="9.5" height="9.5" rx="2.6" fill="currentColor" opacity="0.90"/>' +
-    '</svg>';
+import {label as shortLabel, previewKind} from './voiceClip.js';
+
+const TYPE_ICONS = {
+    url: 'web-browser-symbolic',
+    path: 'folder-symbolic',
+    code: 'utilities-terminal-symbolic',
+    log: 'dialog-warning-symbolic',
+    text: 'text-x-generic-symbolic',
+};
 
 const PIN_OUTLINE_SVG =
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="64" height="64" ' +
@@ -150,12 +154,14 @@ export class ClipboardOverlayPopup {
         });
 
         this._headerIcon = new St.Icon({
-            icon_size: 18,
+            icon_size: 30,
+            gicon: Gio.FileIcon.new(Gio.File.new_for_uri(import.meta.url).get_parent()
+                .get_child('companions').get_child('koe.png')),
             style_class: 'koe-clip-header-icon',
             y_align: Clutter.ActorAlign.CENTER,
         });
 
-        const title = new St.Label({
+        this._title = new St.Label({
             text: '剪贴板',
             style_class: 'koe-clip-title',
             x_expand: true,
@@ -163,7 +169,7 @@ export class ClipboardOverlayPopup {
         });
 
         this._clearBtn = new St.Button({
-            label: '全部清除',
+            label: '清空最近',
             style_class: 'koe-clip-clear-btn',
             can_focus: false,
             reactive: false,
@@ -177,7 +183,7 @@ export class ClipboardOverlayPopup {
         });
 
         header.add_child(this._headerIcon);
-        header.add_child(title);
+        header.add_child(this._title);
         this._fileBtn = new St.Button({
             style_class: 'koe-clip-clear-btn',
             can_focus: false, track_hover: true, y_align: Clutter.ActorAlign.CENTER,
@@ -190,7 +196,7 @@ export class ClipboardOverlayPopup {
             style_class: 'koe-clip-scroll',
             hscrollbar_policy: St.PolicyType.NEVER,
             vscrollbar_policy: St.PolicyType.AUTOMATIC,
-            overlay_scrollbars: true,
+            overlay_scrollbars: false,
             x_expand: true,
             y_expand: true,
         });
@@ -204,6 +210,9 @@ export class ClipboardOverlayPopup {
 
         this._container.add_child(header);
         this._container.add_child(this._scrollView);
+        this._keys = new St.Label({style_class: 'koe-clip-keys',
+            x_align: Clutter.ActorAlign.CENTER});
+        this._container.add_child(this._keys);
 
         Main.layoutManager.uiGroup.add_child(this._container);
         this._applyTheme();
@@ -414,6 +423,8 @@ export class ClipboardOverlayPopup {
         }
 
         this._headerIcon = null;
+        this._title = null;
+        this._keys = null;
         this._clearBtn = null;
         this._scrollView = null;
         this._contentBox = null;
@@ -782,8 +793,6 @@ export class ClipboardOverlayPopup {
             this._container.add_style_class_name('koe-clip-dark');
         }
 
-        const headerColor = light ? '#1e1e1e' : '#ffffff';
-        this._headerIcon.set_gicon(createSvgIcon(HEADER_STACK_SVG, headerColor));
     }
 
     _rebuildContent(preserveFocus) {
@@ -800,8 +809,11 @@ export class ClipboardOverlayPopup {
         if (!files.length)
             this._fileMode = false;
         this._fileBtn.visible = files.length > 0;
+        this._keys.text = '↑ ↓  选择     Enter  使用     ' +
+            (files.length ? 'Tab  切换     ' : '') + 'Esc  关闭';
         this._fileBtn.label = this._fileMode ? '文字和图片' : '文件 · ' + files.length;
-        this._clearBtn.label = this._fileMode ? '清除记录' : '全部清除';
+        this._title.text = this._fileMode ? '最近文件' : '剪贴板';
+        this._clearBtn.label = this._fileMode ? '清空文件记录' : '清空最近';
         const pinned = this._fileMode ? [] : this._payload.pinned;
         const recent = this._fileMode ? files : this._payload.recent;
         const hasRecent = recent.length > 0 || files.length > 0;
@@ -838,7 +850,7 @@ export class ClipboardOverlayPopup {
 
         if (pinned.length > 0) {
             this._contentBox.add_child(new St.Label({
-                text: '已固定',
+                text: '已固定   ' + pinned.length,
                 style_class: 'koe-clip-section-title',
                 x_align: Clutter.ActorAlign.START,
             }));
@@ -848,7 +860,7 @@ export class ClipboardOverlayPopup {
 
         if (recent.length > 0) {
             this._contentBox.add_child(new St.Label({
-                text: !this._fileMode ? '最近' : this._payload.fileAutoPaste
+                text: !this._fileMode ? '最近复制   ' + recent.length : this._payload.fileAutoPaste
                     ? '本次会话  ·  在文件管理器粘贴，其他窗口仅复制'
                     : '本次会话  ·  选中文件后仅复制',
                 style_class: 'koe-clip-section-title',
@@ -946,7 +958,7 @@ export class ClipboardOverlayPopup {
 
     _pinButton(itemId, pinned, light) {
         const pinColor = pinned
-            ? (light ? '#3584e4' : '#78aeed')
+            ? (light ? '#096d61' : '#8cead2')
             : (light ? '#3e3e46' : '#d4d4da');
         const pinSvg = pinned ? PIN_FILLED_SVG : PIN_OUTLINE_SVG;
         const pinBtn = new St.Button({
@@ -971,18 +983,28 @@ export class ClipboardOverlayPopup {
     }
 
     _buildTextPreview(preview) {
+        const kind = previewKind(preview);
+        const keepEnd = kind === 'path' || kind === 'url';
         const label = new St.Label({
-            text: clampPreviewText(preview),
+            text: keepEnd ? shortLabel(String(preview), MAX_PREVIEW_CHARS) : clampPreviewText(preview),
             style_class: 'koe-clip-card-text',
             x_expand: true,
             y_align: Clutter.ActorAlign.CENTER,
         });
         const ct = label.clutter_text;
-        ct.line_wrap = true;
+        ct.line_wrap = !keepEnd;
         ct.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
-        ct.ellipsize = Pango.EllipsizeMode.END;
-        ct.single_line_mode = false;
-        return label;
+        ct.ellipsize = keepEnd ? Pango.EllipsizeMode.MIDDLE : Pango.EllipsizeMode.END;
+        ct.single_line_mode = keepEnd;
+        const row = new St.BoxLayout({style_class: 'koe-clip-text-row', x_expand: true});
+        row.add_child(new St.Icon({
+            icon_name: TYPE_ICONS[kind],
+            icon_size: 15,
+            style_class: 'koe-clip-type ' + kind,
+            y_align: Clutter.ActorAlign.CENTER,
+        }));
+        row.add_child(label);
+        return row;
     }
 
     _buildImagePreview(item) {

@@ -1,5 +1,7 @@
+mod appearance;
 pub mod autostart;
 pub mod clipboard_bridge;
+mod companions;
 pub mod dbus_shell;
 pub mod page_about;
 pub mod page_accuracy;
@@ -11,6 +13,7 @@ pub mod page_doctor;
 pub mod page_history;
 pub mod page_system;
 pub mod page_voice;
+mod voice_home;
 pub mod scroll_top_fab;
 pub mod search_index;
 pub mod tray;

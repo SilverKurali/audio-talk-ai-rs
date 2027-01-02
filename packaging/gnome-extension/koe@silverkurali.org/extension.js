@@ -27,7 +27,7 @@ const CLIPBOARD_POPUP_TITLE = 'KOE-CopyLite';
 const CAPSULE_BOTTOM_MARGIN = 56;
 const CAPSULE_TOP_MARGIN = 48;
 const CAPSULE_ANIM_MS = 180;
-const PULSE_INTERVAL_MS = 650;
+const PULSE_INTERVAL_MS = 390;
 const DBUS_TIMEOUT_MS = 5000;
 
 /**
@@ -81,9 +81,17 @@ class KoeCapsule {
             opacity: 0,
         });
 
-        this._dot = new St.Widget({
-            style_class: 'koe-dot',
+        // A recording indicator, never a simulated microphone level.
+        this._wave = new St.BoxLayout({
+            style_class: 'koe-wave',
             y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._bars = [6, 13, 20, 13, 6].map(height => {
+            const bar = new St.Widget({style_class: 'koe-bar', style: `height: ${height}px;`,
+                y_align: Clutter.ActorAlign.CENTER, reactive: false});
+            bar.set_pivot_point(.5, .5);
+            this._wave.add_child(bar);
+            return bar;
         });
 
         this._stateLabel = new St.Label({
@@ -108,7 +116,7 @@ class KoeCapsule {
         this._partialLabel.clutter_text.single_line_mode = true;
         this._partialLabel.clutter_text.line_wrap = false;
 
-        this._container.add_child(this._dot);
+        this._container.add_child(this._wave);
         this._container.add_child(this._stateLabel);
         this._container.add_child(this._separator);
         this._container.add_child(this._partialLabel);
@@ -128,31 +136,31 @@ class KoeCapsule {
             return;
         }
 
-        let dotClass = 'koe-dot';
+        let waveClass = 'koe-wave';
         let primaryText = '';
         let secondaryText = '';
         let shouldPulse = false;
 
         switch (snapshot.state) {
         case 'recording':
-            dotClass = 'koe-dot koe-dot-recording';
+            waveClass = 'koe-wave koe-wave-recording';
             primaryText = '正在录音';
             secondaryText = snapshot.partialText.trim();
             shouldPulse = true;
             break;
         case 'connecting':
-            dotClass = 'koe-dot koe-dot-busy';
+            waveClass = 'koe-wave koe-wave-busy';
             primaryText = '正在连接…';
             secondaryText = snapshot.partialText.trim();
             break;
         case 'stopping_delayed':
         case 'stopping':
-            dotClass = 'koe-dot koe-dot-busy';
+            waveClass = 'koe-wave koe-wave-busy';
             primaryText = '正在识别…';
             secondaryText = snapshot.partialText.trim();
             break;
         case 'error':
-            dotClass = 'koe-dot koe-dot-error';
+            waveClass = 'koe-wave koe-wave-error';
             primaryText = '识别出错';
             secondaryText = snapshot.detail.trim();
             break;
@@ -165,7 +173,7 @@ class KoeCapsule {
             ? 'top-center'
             : 'bottom-center';
 
-        this._dot.style_class = dotClass;
+        this._wave.style_class = waveClass;
         const correction = correctionLabel(snapshot);
         this._showCorrection(correction);
         this._stateLabel.text = this._rewindSourceId ? correction : primaryText;
@@ -193,7 +201,7 @@ class KoeCapsule {
     }
 
     // Repeated streaming updates may include the same correction. Show it
-    // once, without hiding the recording dot or holding back the new text.
+    // once, without hiding the recording indicator or holding back the new text.
     _showCorrection(detail) {
         if (this._rewindDetail === detail)
             return;
@@ -295,36 +303,22 @@ class KoeCapsule {
     }
 
     _startPulse() {
-        if (this._pulseSourceId !== 0)
+        if (this._pulseSourceId || !this._animationsEnabled())
             return;
-
-        this._pulseDimmed = false;
-        if (this._dot)
-            this._dot.opacity = 255;
-
-        this._pulseSourceId = GLib.timeout_add(
-            GLib.PRIORITY_DEFAULT,
-            PULSE_INTERVAL_MS,
-            () => {
-                if (!this._dot) {
-                    this._pulseSourceId = 0;
-                    return GLib.SOURCE_REMOVE;
-                }
-
-                this._pulseDimmed = !this._pulseDimmed;
-                const targetOpacity = this._pulseDimmed ? 95 : 255;
-                if (this._animationsEnabled()) {
-                    this._dot.ease({
-                        opacity: targetOpacity,
-                        duration: 300,
-                        mode: Clutter.AnimationMode.EASE_IN_OUT_SINE,
-                    });
-                } else {
-                    this._dot.opacity = targetOpacity;
-                }
-                return GLib.SOURCE_CONTINUE;
+        this._pulseSourceId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, PULSE_INTERVAL_MS, () => {
+            if (!this._animationsEnabled()) {
+                this._pulseSourceId = 0;
+                this._stopPulse();
+                return GLib.SOURCE_REMOVE;
             }
-        );
+            this._pulseDimmed = !this._pulseDimmed;
+            this._bars.forEach((bar, i) => bar.ease({
+                scale_y: (i % 2 === 0) === this._pulseDimmed ? .55 : 1,
+                duration: 340,
+                mode: Clutter.AnimationMode.EASE_IN_OUT_SINE,
+            }));
+            return GLib.SOURCE_CONTINUE;
+        });
     }
 
     _stopPulse() {
@@ -333,9 +327,9 @@ class KoeCapsule {
             this._pulseSourceId = 0;
         }
         this._pulseDimmed = false;
-        if (this._dot) {
-            this._dot.remove_all_transitions();
-            this._dot.opacity = 255;
+        for (const bar of this._bars) {
+            bar.remove_all_transitions();
+            bar.scale_y = 1;
         }
     }
 
@@ -390,7 +384,8 @@ class KoeCapsule {
             this._container = null;
         }
 
-        this._dot = null;
+        this._bars = [];
+        this._wave = null;
         this._stateLabel = null;
         this._separator = null;
         this._partialLabel = null;
@@ -412,9 +407,28 @@ class KoeIndicator {
             style_class: 'panel-status-menu-box koe-panel-box',
         });
 
-        this._icon = new St.Icon({
-            icon_name: 'audio-input-microphone-symbolic',
-            style_class: 'system-status-icon koe-panel-icon',
+        // St can load application icons as full-colour even for symbolic themes.
+        // Paint the same five strokes in the panel's actual foreground colour.
+        this._icon = new St.DrawingArea({
+            style_class: 'koe-panel-icon', y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._icon.connect('repaint', area => {
+            const cr = area.get_context();
+            try {
+                const [w, h] = area.get_surface_size();
+                const color = area.get_theme_node().get_foreground_color();
+                cr.scale(w / 16, h / 16);
+                cr.setSourceRGBA(color.red / 255, color.green / 255, color.blue / 255, color.alpha / 255);
+                cr.setLineWidth(2.15);
+                cr.setLineCap(1);
+                [1, 3.4, 6.2, 3.4, 1].forEach((r, i) => {
+                    cr.moveTo(1.6 + 3.2 * i, 8 - r);
+                    cr.lineTo(1.6 + 3.2 * i, 8 + r);
+                });
+                cr.stroke();
+            } finally {
+                cr.$dispose();
+            }
         });
 
         this._dot = new St.Widget({

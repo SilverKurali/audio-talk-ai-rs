@@ -1,64 +1,34 @@
 /* Koe Voice Input — GNOME Shell 50/51 Native OSD Capsule & Top Bar Styles */
 
-.koe-capsule {
-    padding: 10px 18px;
-    border-radius: 999px;
-    spacing: 10px;
+.osd-window.koe-capsule {
+    padding: 11px 19px;
+    border-radius: 26px;
+    border: 1px solid rgba(145, 232, 210, .28);
+    background-color: #163033;
+    color: #f7fffb;
+    box-shadow: 0 6px 22px rgba(10, 32, 30, .25);
+    spacing: 11px;
     min-width: 0;
     min-height: 0;
     max-width: 640px;
     margin: 0;
 }
-
-.koe-dot {
-    width: 10px;
-    height: 10px;
-    border-radius: 999px;
-}
-
-.koe-dot-recording {
-    background-color: #ff4d4f;
-    box-shadow: 0 0 8px rgba(255, 77, 79, 0.75);
-}
-
-.koe-dot-busy {
-    background-color: #f5a623;
-    box-shadow: 0 0 6px rgba(245, 166, 35, 0.6);
-}
-
-.koe-dot-error {
-    background-color: #e01b24;
-    box-shadow: 0 0 8px rgba(224, 27, 36, 0.75);
-}
-
-.koe-state-label {
-    font-size: 10.5pt;
-    font-weight: 700;
-}
-
-.koe-state-label.koe-rewound {
-    color: #9bf2d5;
-}
-
-.koe-separator {
-    width: 1px;
-    height: 14px;
-    background-color: rgba(255, 255, 255, 0.28);
-}
-
-.koe-partial {
-    font-size: 10pt;
-    font-weight: 400;
-    color: rgba(255, 255, 255, 0.88);
-    max-width: 460px;
-}
+.koe-wave { spacing: 2px; }
+.koe-wave .koe-bar { width: 3px; border-radius: 4px; background-color: #78e7cc; }
+.koe-wave-busy .koe-bar { background-color: #ffcc8b; }
+.koe-wave-error .koe-bar { background-color: #ff907d; }
+.koe-state-label { font-size: 10.5pt; font-weight: 700; }
+.koe-state-label.koe-rewound { color: #90f3d5; }
+.koe-separator { width: 1px; height: 16px; background-color: rgba(180,226,218,.28); }
+.koe-partial { font-size: 11pt; color: #f1fcf8; max-width: 440px; }
 
 .koe-panel-box {
     spacing: 5px;
 }
 
 .koe-panel-icon {
-    icon-size: 16px;
+    width: 16px;
+    height: 16px;
 }
 
 .koe-panel-dot {
@@ -68,7 +38,7 @@
 }
 
 .koe-panel-dot-ready {
-    background-color: #33d17a;
+    background-color: #5bddbc;
 }
 
 .koe-panel-dot-disabled {
@@ -80,7 +50,7 @@
 }
 
 .koe-panel-dot-recording {
-    background-color: #ff4d4f;
+    background-color: #ff7868;
 }
 
 .koe-panel-dot-busy {
@@ -108,31 +78,31 @@
 }
 
 .koe-clip-popup.koe-clip-dark {
-    background-color: rgba(30, 30, 34, 0.96);
+    background-color: #172627;
     border: 1px solid rgba(255, 255, 255, 0.12);
     color: rgba(255, 255, 255, 0.92);
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.36);
 }
 
 .koe-clip-popup.koe-clip-light {
-    background-color: rgba(250, 250, 252, 0.97);
-    border: 1px solid rgba(0, 0, 0, 0.10);
-    color: rgba(24, 24, 28, 0.92);
+    background-color: #f2f8f5;
+    border: 1px solid rgba(22, 67, 61, 0.14);
+    color: rgba(20, 47, 46, 0.92);
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
 }
 
 .koe-clip-header {
-    padding: 0 2px 2px 2px;
+    padding: 0 0 4px;
     spacing: 8px;
 }
 
 .koe-clip-header-icon {
-    width: 18px;
-    height: 18px;
+    width: 30px;
+    height: 30px;
 }
 
 .koe-clip-title {
-    font-size: 14.5px;
+    font-size: 16px;
     font-weight: 700;
 }
 
@@ -157,7 +127,7 @@
 
 .koe-clip-light .koe-clip-clear-btn {
     background-color: rgba(0, 0, 0, 0.055);
-    color: rgba(24, 24, 28, 0.82);
+    color: rgba(20, 47, 46, 0.82);
     border: 1px solid rgba(0, 0, 0, 0.08);
 }
 
@@ -176,7 +146,7 @@
 .koe-clip-light .koe-clip-clear-btn:insensitive,
 .koe-clip-light .koe-clip-clear-btn.disabled,
 .koe-clip-light .koe-clip-clear-btn.disabled:hover {
-    color: rgba(24, 24, 28, 0.34);
+    color: rgba(20, 47, 46, 0.34);
     background-color: rgba(0, 0, 0, 0.03);
     border: 1px solid rgba(0, 0, 0, 0.05);
 }
@@ -186,27 +156,31 @@
     border: none;
 }
 
+.koe-clip-scroll StScrollBar { min-width: 5px; padding-left: 4px; }
+.koe-clip-scroll StScrollBar > .vhandle { background-color: rgba(104,157,146,.52); border: none; }
+.koe-clip-scroll StScrollBar > .vhandle:hover { background-color: #59af9b; }
+
 .koe-clip-content {
     spacing: 8px;
 }
 
 .koe-clip-section-title {
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 700;
-    padding: 4px 0 0 4px;
+    padding: 2px 0 0 4px;
 }
 
 .koe-clip-dark .koe-clip-section-title {
-    color: rgba(255, 255, 255, 0.50);
+    color: #b9d5cd;
 }
 
 .koe-clip-light .koe-clip-section-title {
-    color: rgba(24, 24, 28, 0.50);
+    color: #456960;
 }
 
 .koe-clip-card {
     border-radius: 14px;
-    padding: 10px 10px 10px 13px;
+    padding: 9px;
     spacing: 8px;
     border: 1px solid transparent;
     transition-duration: 120ms;
@@ -221,22 +195,43 @@
 }
 
 .koe-clip-dark .koe-clip-card.focused {
-    background-color: rgba(120, 174, 237, 0.22);
-    border-color: rgba(120, 174, 237, 0.72);
+    background-color: rgba(98, 228, 198, 0.22);
+    border-color: rgba(98, 228, 198, 0.72);
 }
 
 .koe-clip-light .koe-clip-card {
-    background-color: rgba(0, 0, 0, 0.042);
+    background-color: #ffffff;
+    border-color: rgba(20, 80, 68, 0.10);
 }
 
 .koe-clip-light .koe-clip-card:hover {
-    background-color: rgba(0, 0, 0, 0.078);
+    background-color: #e5f4ee;
 }
 
 .koe-clip-light .koe-clip-card.focused {
-    background-color: rgba(53, 132, 228, 0.14);
-    border-color: rgba(53, 132, 228, 0.65);
+    background-color: #d7f3e9;
+    border-color: rgba(17, 131, 114, 0.65);
 }
+
+.koe-clip-text-row { spacing: 9px; }
+.koe-clip-type {
+    padding: 6px;
+    border-radius: 9px;
+    background-color: rgba(87,151,145,.13);
+}
+.koe-clip-light .koe-clip-type { color: #15685d; }
+.koe-clip-light .koe-clip-type.url { color: #255fac; background-color: #e2edff; }
+.koe-clip-light .koe-clip-type.code { color: #684997; background-color: #f1ebff; }
+.koe-clip-light .koe-clip-type.log { color: #984928; background-color: #ffe8d8; }
+.koe-clip-light .koe-clip-type.path { color: #945b13; background-color: #fff0ce; }
+.koe-clip-dark .koe-clip-type { color: #93e8d3; }
+.koe-clip-dark .koe-clip-type.url { color: #acd6ff; }
+.koe-clip-dark .koe-clip-type.code { color: #dac0ff; }
+.koe-clip-dark .koe-clip-type.log { color: #ffa88f; }
+.koe-clip-dark .koe-clip-type.path { color: #fbd28f; }
+.koe-clip-keys { font-size: 11.5px; padding-top: 3px; }
+.koe-clip-dark .koe-clip-keys { color: #a1bfbc; }
+.koe-clip-light .koe-clip-keys { color: #44645f; }
 
 .koe-clip-card-body {
     padding: 0;
@@ -260,7 +255,7 @@
 }
 
 .koe-clip-light .koe-clip-card-text {
-    color: rgba(24, 24, 28, 0.90);
+    color: rgba(20, 47, 46, 0.90);
 }
 
 .koe-clip-image-frame {
@@ -296,7 +291,7 @@
 }
 
 .koe-clip-light .koe-clip-image-missing {
-    color: rgba(24, 24, 28, 0.55);
+    color: rgba(20, 47, 46, 0.55);
 }
 
 .koe-clip-card-actions {
@@ -323,30 +318,30 @@
 }
 
 .koe-clip-light .koe-clip-action-btn {
-    color: rgba(24, 24, 28, 0.68);
+    color: rgba(20, 47, 46, 0.68);
 }
 
 .koe-clip-light .koe-clip-action-btn:hover {
     background-color: rgba(0, 0, 0, 0.09);
-    color: rgba(24, 24, 28, 0.95);
+    color: rgba(20, 47, 46, 0.95);
 }
 
 .koe-clip-dark .koe-clip-pin-btn.pinned {
-    color: #78aeed;
-    background-color: rgba(120, 174, 237, 0.24);
+    color: #8cead2;
+    background-color: rgba(98, 228, 198, 0.24);
 }
 
 .koe-clip-dark .koe-clip-pin-btn.pinned:hover {
-    background-color: rgba(120, 174, 237, 0.34);
+    background-color: rgba(98, 228, 198, 0.34);
 }
 
 .koe-clip-light .koe-clip-pin-btn.pinned {
-    color: #3584e4;
-    background-color: rgba(53, 132, 228, 0.16);
+    color: #096d61;
+    background-color: rgba(17, 131, 114, 0.16);
 }
 
 .koe-clip-light .koe-clip-pin-btn.pinned:hover {
-    background-color: rgba(53, 132, 228, 0.24);
+    background-color: rgba(17, 131, 114, 0.24);
 }
 
 .koe-clip-dark .koe-clip-delete-btn:hover {
@@ -370,12 +365,12 @@
 }
 
 .koe-clip-light .koe-clip-empty {
-    color: rgba(24, 24, 28, 0.45);
+    color: rgba(20, 47, 46, 0.45);
 }
 
 /* One-shot dictation preview. The recording OSD stays non-interactive. */
 .koe-voice-card {
-    background-color: #20252d;
+    background-color: #172d2f;
     color: #fafbfc;
     border: 1px solid rgba(255,255,255,0.15);
     border-radius: 22px;
@@ -391,7 +386,7 @@
     border-radius: 10px;
     font-size: 10.5pt;
     color: #f6f8fa;
-    background-color: #343b46;
+    background-color: #2a4446;
 }
 .koe-voice-chip { color: #b9f6e5; font-family: monospace; }
 .koe-voice-chip.active, .koe-voice-item.active {
@@ -399,17 +394,17 @@
     color: #c6fff1;
     box-shadow: inset 0 0 0 1px #60cbb4;
 }
-.koe-voice-chip:hover, .koe-voice-item:hover, .koe-voice-cancel:hover { background-color: #47565e; }
+.koe-voice-chip:hover, .koe-voice-item:hover, .koe-voice-cancel:hover { background-color: #3c5a5c; }
 .koe-voice-footer { spacing: 8px; }
 .koe-file-summary { spacing: 9px; padding: 2px 0 4px; }
-.koe-voice-hint { font-size: 10pt; color: #c2cbd5; }
+.koe-voice-hint { font-size: 10pt; color: #bfd6d2; }
 .koe-voice-ok { background-color: #8ee4cb; color: #122e29; font-weight: bold; }
 .koe-voice-ok:hover { background-color: #bbf9e8; }
 .koe-voice-transfer { spacing: 8px; padding: 10px 12px; border-radius: 18px; }
 
 .koe-note {
-    background-color: #fff9eb;
-    color: #332c45;
+    background-color: #eaf8f0;
+    color: #17393b;
     border: 1px solid rgba(67,44,30,0.12);
     border-radius: 20px;
     padding: 12px 14px;
@@ -419,21 +414,21 @@
 .koe-note-row { spacing: 6px; }
 .koe-note-title { font-size: 11pt; font-weight: bold; }
 .koe-note-text { font-size: 12pt; padding: 2px 6px 8px; }
-.koe-note-hint { color: #736958; font-size: 9.5pt; padding-left: 6px; }
+.koe-note-hint { color: #426967; font-size: 9.5pt; padding-left: 6px; }
 .koe-note-action, .koe-note-use {
     padding: 5px 9px;
     border-radius: 10px;
     font-size: 10pt;
     font-weight: 600;
-    background-color: #efe8d9;
-    color: #524858;
+    background-color: #d1ece1;
+    color: #224b49;
 }
 .koe-note-close { font-size: 12pt; padding: 3px 8px; }
-.koe-note-action:hover { background-color: #e6dec9; }
+.koe-note-action:hover { background-color: #baded1; }
 .koe-note-close:hover { color: #9a2825; background-color: #ffdfd5; }
-.koe-note-use { background-color: #493e68; color: #ffffff; }
-.koe-note-use:hover { background-color: #65558e; }
+.koe-note-use { background-color: #10665f; color: #ffffff; }
+.koe-note-use:hover { background-color: #09564e; }
 
 .koe-file-detail { font-size: 12px; padding-top: 2px; }
 .koe-clip-dark .koe-file-detail { color: rgba(255, 255, 255, 0.72); }
-.koe-clip-light .koe-file-detail { color: rgba(24, 24, 28, 0.72); }
+.koe-clip-light .koe-file-detail { color: rgba(20, 47, 46, 0.72); }

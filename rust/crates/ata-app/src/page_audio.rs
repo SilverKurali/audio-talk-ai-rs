@@ -62,8 +62,8 @@ struct LevelCheck {
 impl LevelCheck {
     fn add(&mut self, block: &[u8], gain: i32) {
         // Capture before gain to distinguish a hot device from software clipping.
-        for bytes in block.chunks_exact(2) {
-            let level = i16::from_le_bytes([bytes[0], bytes[1]]).unsigned_abs();
+        for &bytes in block.as_chunks::<2>().0 {
+            let level = i16::from_le_bytes(bytes).unsigned_abs();
             self.samples += 1;
             self.peak = self.peak.max(level);
             self.clipped += u32::from(level >= 32767);

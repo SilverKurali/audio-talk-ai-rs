@@ -5,7 +5,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-import {companions, companionFor, companionMotion} from './voiceCompanions.js';
+import {companions, companionFor, selectableCompanion, companionMotion} from './voiceCompanions.js';
 import {drawCat, drawLanding} from './voiceCat.js';
 import {drawEffects, sheets, spritePose} from './voiceActors.js';
 
@@ -54,19 +54,11 @@ export function portrait(id, scale) {
     const icon = new St.Widget({reactive: false, width: size, height: size,
         clip_to_allocation: true, y_align: Clutter.ActorAlign.CENTER});
     if (id === 'cat') {
-        const canvas = new St.DrawingArea({width: size, height: size});
-        canvas.connect('repaint', actor => {
-            const cr = actor.get_context();
-            try {
-                cr.scale(scale * .62, scale * .62);
-                cr.translate(0, -3);
-                const p = companionMotion(id, 300, 210, -40, true).pose(950);
-                drawCat(cr, {...p, x: 21, y: 34, blink: 0, note: null}, {goalY: -40}, false);
-            } finally {
-                cr.$dispose();
-            }
-        });
-        icon.add_child(canvas);
+        const file = Gio.File.new_for_uri(import.meta.url).get_parent()
+            .get_child('companions').get_child('koe.png');
+        const avatar = St.TextureCache.get_default().load_file_async(file, size, size, 1, 1);
+        avatar.set_size(size, size);
+        icon.add_child(avatar);
     } else {
         const limit = Math.ceil(270 * scale);
         const sprite = loadSheet(id, limit);
@@ -152,15 +144,7 @@ export class CompanionPicker {
             // Keep all six choices visible on a standard 800px desktop.
             row.set_style('padding-top: 4px; padding-bottom: 4px;');
             this.item.menu.addMenuItem(row);
-            row.connect('activate', () => {
-                this.dismiss();
-                if (c !== this.selected) {
-                    this.selected = c;
-                    this._sync();
-                    global.set_persistent_state(PREFERENCE, new GLib.Variant('s', c.id));
-                }
-                this._demo(c);
-            });
+            row.connect('activate', () => this.select(c.id));
             return row;
         });
         this.item.menu.connect('open-state-changed', (_menu, open) => {
@@ -178,6 +162,21 @@ export class CompanionPicker {
             });
         });
         this._sync();
+    }
+
+    select(id) {
+        const choice = selectableCompanion(id);
+        if (!choice)
+            return false;
+        this.dismiss();
+        if (choice !== this.selected) {
+            this.selected = choice;
+            this._sync();
+            global.set_persistent_state(PREFERENCE, new GLib.Variant('s', id));
+            this.onSelected?.(id);
+        }
+        this._demo(choice);
+        return true;
     }
 
     _sync() {
