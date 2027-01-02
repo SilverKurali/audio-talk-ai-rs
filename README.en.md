@@ -74,6 +74,7 @@ Say “保存时报错，猫猫，打个包” to add “保存时报错” as a
 
 - Drop in text or regular local files, pick files, write a note or paste a screenshot, text or copied files. Each item is a snapshot. Later edits to the original leave it unchanged. The limits are 32 items, 64 MiB total and 2 MiB per text item. Koe rejects directories, symbolic links and clipboard data marked private.
 - Choose **写说明** and press Ctrl+Enter to add a note. If it fails to save, you can edit the draft and try again. Click an item to review the snapshot. Clearing the backpack removes only the stored copies.
+- If Koe exits while adding or removing items, the next visit cleans up unfinished copies from that batch. Other saved items and original files stay intact.
 - Choose **导出 ZIP** and a new filename. Duplicate attachment names get a number. Drag the exported archive into an app that accepts files or click to reveal it. Check for private data before sharing. The ZIP is unencrypted.
 - These features need no extra model or key. Your configured recognizer still processes the audio. Project hints, personal vocabulary and backpack files stay local. Project dictation, results corrected with personal terms and form answers are excluded from subsequent recognition context.
 

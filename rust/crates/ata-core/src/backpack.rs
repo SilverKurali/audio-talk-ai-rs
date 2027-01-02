@@ -5,16 +5,19 @@ use std::{
     collections::HashSet,
     ffi::OsStr,
     fs::File,
-    io::{Read, Write},
-    os::{fd::AsFd, unix::fs::PermissionsExt},
+    io::{Read, Seek, Write},
+    os::{
+        fd::AsFd,
+        unix::fs::{MetadataExt, PermissionsExt},
+    },
     path::{Component, Path, PathBuf},
     sync::Mutex,
 };
 
 use rustix::{
     fs::{
-        AtFlags, CWD, Mode, OFlags, RenameFlags, ResolveFlags, mkdirat, openat, openat2,
-        renameat_with, statat, unlinkat,
+        AtFlags, CWD, FileType, Mode, OFlags, RenameFlags, ResolveFlags, linkat, mkdirat, openat,
+        openat2, renameat_with, statat, unlinkat,
     },
     io::Errno,
 };
@@ -62,6 +65,17 @@ pub enum Source {
 struct Index {
     version: u8,
     items: Vec<Item>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending: Vec<Pending>,
+}
+
+// IDs in pending are exclusively uncommitted additions or removals.
+// A successfully committed index retains its original v1 encoding.
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pending {
+    id: u64,
+    ino: u64,
 }
 
 pub struct Backpack {
@@ -227,9 +241,52 @@ fn unlink(dir: &File, name: &str) -> Result<(), String> {
     }
 }
 
+fn publish_error(err: Errno) -> String {
+    if err == Errno::EXIST {
+        "同名文件已存在，请换个文件名。".to_owned()
+    } else {
+        sys_error(err)
+    }
+}
+
 /// All filenames passed here are single components. Publish only after
 /// writing the whole file. Only the private index is replaceable.
 fn publish(
+    dir: &File,
+    name: &OsStr,
+    flags: RenameFlags,
+    write: impl FnOnce(&mut File) -> Result<(), String>,
+) -> Result<(), String> {
+    // A large ZIP should not leave a partial copy behind if the process
+    // exits. On filesystems without O_TMPFILE keep the named fallback.
+    if flags == RenameFlags::NOREPLACE
+        && let Ok(fd) = openat(
+            dir,
+            ".",
+            OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+    {
+        let mut output = File::from(fd);
+        write(&mut output)?;
+        output.sync_all().map_err(io_error)?;
+        match linkat(&output, "", dir, name, AtFlags::EMPTY_PATH) {
+            Ok(()) => return Ok(()),
+            // Some mounts allow anonymous writing but restrict publishing
+            // through an empty path. Never retry a collision or rerun the writer.
+            Err(Errno::PERM | Errno::ACCESS | Errno::NOENT | Errno::OPNOTSUPP | Errno::INVAL) => {
+                output.rewind().map_err(io_error)?;
+                return publish_named(dir, name, flags, |f| {
+                    std::io::copy(&mut output, f).map(|_| ()).map_err(io_error)
+                });
+            }
+            Err(err) => return Err(publish_error(err)),
+        }
+    }
+    publish_named(dir, name, flags, write)
+}
+
+fn publish_named(
     dir: &File,
     name: &OsStr,
     flags: RenameFlags,
@@ -248,13 +305,7 @@ fn publish(
     let result = (|| {
         write(&mut output)?;
         output.sync_all().map_err(io_error)?;
-        renameat_with(dir, temporary.as_str(), dir, name, flags).map_err(|err| {
-            if err == Errno::EXIST {
-                "同名文件已存在，请换个文件名。".to_owned()
-            } else {
-                sys_error(err)
-            }
-        })
+        renameat_with(dir, temporary.as_str(), dir, name, flags).map_err(publish_error)
     })();
     if result.is_err() {
         let _ = unlink(dir, &temporary);
@@ -277,12 +328,109 @@ impl Storage {
         if dir.metadata().map_err(io_error)?.permissions().mode() & 0o077 != 0 {
             return Err("背包目录不是私有目录，请检查本机状态目录权限。".into());
         }
+        // O_PATH cannot be locked or synced. Lock the directory inode,
+        // which survives index replacement and protects concurrent reopen.
+        let dir = File::from(
+            openat(
+                &dir,
+                ".",
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(sys_error)?,
+        );
+        dir.try_lock()
+            .map_err(|_| "背包正在使用中或无法锁定，请稍后重试。")?;
         Ok(Self(dir))
     }
 
-    fn erase(&self, id: u64) -> Result<(), String> {
-        unlink(&self.0, &blob(id))
-            .map_err(|_| "已从清单移除，但未能清除磁盘副本，请检查状态目录。".into())
+    fn identity(&self, id: u64) -> Result<Option<Pending>, String> {
+        match statat(&self.0, blob(id).as_str(), AtFlags::SYMLINK_NOFOLLOW) {
+            Err(Errno::NOENT) => Ok(None),
+            Err(e) => Err(sys_error(e)),
+            Ok(stat) if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile => Ok(None),
+            Ok(stat) => Ok(Some(Pending {
+                id,
+                ino: stat.st_ino,
+            })),
+        }
+    }
+
+    // Recovery never enumerates a folder or trusts a filename from disk.
+    // If another file took this name after interruption, leave it alone.
+    fn erase(&self, pending: &[Pending]) -> Result<(), String> {
+        for entry in pending {
+            match self.identity(entry.id)? {
+                None => continue,
+                Some(current) if current == *entry => unlink(&self.0, &blob(entry.id))?,
+                Some(_) => tracing::warn!("backpack copy replaced, preserving the new file"),
+            }
+        }
+        self.0.sync_all().map_err(io_error)
+    }
+
+    // Reserve all names exclusively and persist their identities before the
+    // first byte of material is written. Keep the original descriptors.
+    fn reserve(&self, items: &[Item], count: usize) -> Result<(Vec<File>, Vec<Pending>), String> {
+        let mut files = Vec::with_capacity(count);
+        let mut pending = Vec::with_capacity(count);
+        let prepare = (|| {
+            for _ in 0..count {
+                let id = rand::random();
+                if items.iter().any(|item| item.id == id) {
+                    return Err("背包编号冲突，请重试。".to_owned());
+                }
+                let name = blob(id);
+                let file = File::from(
+                    openat(
+                        &self.0,
+                        name.as_str(),
+                        OFlags::WRONLY
+                            | OFlags::CREATE
+                            | OFlags::EXCL
+                            | OFlags::CLOEXEC
+                            | OFlags::NOFOLLOW,
+                        Mode::RUSR | Mode::WUSR,
+                    )
+                    .map_err(sys_error)?,
+                );
+                let metadata = file.metadata().map_err(|e| {
+                    let _ = unlink(&self.0, &name);
+                    io_error(e)
+                })?;
+                pending.push(Pending {
+                    id,
+                    ino: metadata.ino(),
+                });
+                files.push(file);
+            }
+            self.save(items, &pending)
+        })();
+        if let Err(e) = prepare {
+            self.erase(&pending)?;
+            return Err(e);
+        }
+        Ok((files, pending))
+    }
+
+    fn discard(&self, kept: &[Item], removed: &[Item]) -> Result<(), String> {
+        let mut pending = Vec::new();
+        for item in removed {
+            if let Some(entry) = self.identity(item.id)? {
+                // A user may have replaced a private copy with another file.
+                // Only delete the same inode whose contents we verified.
+                if self.checked(item).is_ok() {
+                    pending.push(entry);
+                } else {
+                    tracing::warn!("preserving a changed or unreadable backpack copy");
+                }
+            }
+        }
+        if !pending.is_empty() {
+            self.save(kept, &pending)?;
+            self.erase(&pending)?;
+        }
+        self.save(kept, &[])
     }
 
     fn read_index(&self) -> Result<Vec<Item>, String> {
@@ -299,7 +447,8 @@ impl Storage {
         let mut ids = HashSet::new();
         let mut names = HashSet::new();
         if index.version != 1
-            || index.items.len() > MAX_ITEMS
+            || index.items.len() + index.pending.len() > MAX_ITEMS
+            || index.pending.iter().any(|entry| !ids.insert(entry.id))
             || index.items.iter().any(|item| {
                 !safe_name(&item.name)
                     || !ids.insert(item.id)
@@ -312,21 +461,28 @@ impl Storage {
         {
             return Err(invalid.into());
         }
+        if !index.pending.is_empty() {
+            self.erase(&index.pending)?;
+            self.save(&index.items, &[])?;
+        }
         Ok(index.items)
     }
 
-    fn save(&self, items: &[Item]) -> Result<(), String> {
-        if items.is_empty() {
-            return unlink(&self.0, INDEX);
+    fn save(&self, items: &[Item], pending: &[Pending]) -> Result<(), String> {
+        if items.is_empty() && pending.is_empty() {
+            unlink(&self.0, INDEX)?;
+            return self.0.sync_all().map_err(io_error);
         }
         let data = serde_json::to_vec(&Index {
             version: 1,
             items: items.to_owned(),
+            pending: pending.to_owned(),
         })
         .map_err(|_| "无法生成背包清单。")?;
         publish(&self.0, OsStr::new(INDEX), RenameFlags::empty(), |f| {
             f.write_all(&data).map_err(io_error)
-        })
+        })?;
+        self.0.sync_all().map_err(io_error)
     }
 
     fn checked(&self, item: &Item) -> Result<Vec<u8>, String> {
@@ -377,33 +533,34 @@ impl Backpack {
         if sources.len() > MAX_ITEMS - old {
             return Err("背包最多可以放入 32 项，请先移除部分材料。".into());
         }
+        let (files, pending) = storage.reserve(&items, sources.len())?;
         let result = (|| {
             let mut remaining = MAX_BYTES - items.iter().map(|i| i.size).sum::<u64>();
-            for source in sources {
+            for ((source, mut file), entry) in sources.into_iter().zip(files).zip(&pending) {
                 let (kind, name, data) = source.read(remaining, &items)?;
-                let id = rand::random();
-                publish(
-                    &storage.0,
-                    OsStr::new(&blob(id)),
-                    RenameFlags::NOREPLACE,
-                    |f| f.write_all(&data).map_err(io_error),
-                )?;
+                file.write_all(&data).map_err(io_error)?;
+                file.sync_all().map_err(io_error)?;
                 let size = data.len() as u64;
                 remaining -= size;
                 items.push(Item {
-                    id,
+                    id: entry.id,
                     kind,
                     name,
                     size,
                     checksum: hex::encode(Sha256::digest(&data)),
                 });
             }
-            storage.save(&items)
+            for entry in &pending {
+                if storage.identity(entry.id)? != Some(*entry) {
+                    return Err("写入期间背包副本已变化，请重试。".to_owned());
+                }
+            }
+            storage.save(&items, &[])
         })();
         if let Err(e) = result {
-            for item in &items[old..] {
-                let _ = storage.erase(item.id);
-            }
+            // A directory sync can fail after the commit is visible. Only
+            // roll back what the index on disk still marks as unfinished.
+            storage.read_index()?;
             return Err(e);
         }
         Ok(items)
@@ -417,9 +574,8 @@ impl Backpack {
             .iter()
             .position(|i| i.id == id)
             .ok_or("材料已移除。")?;
-        items.remove(pos);
-        storage.save(&items)?;
-        storage.erase(id)?;
+        let removed = items.remove(pos);
+        storage.discard(&items, &[removed])?;
         Ok(items)
     }
 
@@ -427,14 +583,7 @@ impl Backpack {
         let _lock = self.serial.lock().unwrap();
         let storage = Storage::open(&self.root)?;
         let items = storage.read_index()?;
-        storage.save(&[])?;
-        let mut error = None;
-        for item in items {
-            if let Err(e) = storage.erase(item.id) {
-                error = Some(e);
-            }
-        }
-        error.map_or(Ok(()), Err)
+        storage.discard(&[], &items)
     }
 
     pub fn export(&self, path: &Path, reviewed: &[Item]) -> Result<(), String> {
@@ -689,6 +838,158 @@ mod tests {
         assert!(pack.add(vec![Source::Note("no".into())]).is_err());
         assert!(root.join("index.json").is_symlink());
         assert!(!outside.exists());
+    }
+
+    #[test]
+    fn interrupted_batch_recovers_only_reserved_copies() {
+        let dir = tempdir().unwrap();
+        let root = &dir.path().join("bag");
+        let pack = Backpack::new(root);
+        let previous = pack.add(vec![Source::Note("kept".into())]).unwrap();
+        let index = root.join(INDEX);
+        let clean = fs::read(&index).unwrap();
+        let unknown = root.join(blob(72));
+        fs::write(&unknown, "unrelated").unwrap();
+        let staged = root.join(blob(73));
+        fs::write(&staged, "partial copy").unwrap();
+        let replaced = root.join(blob(74));
+        fs::write(&replaced, "partial copy").unwrap();
+        let mut data: serde_json::Value = serde_json::from_slice(&clean).unwrap();
+        data["pending"] = serde_json::json!([
+            {"id":73,"ino":staged.metadata().unwrap().ino()},
+            {"id":74,"ino":replaced.metadata().unwrap().ino()},
+            {"id":75,"ino":123},
+        ]);
+        fs::write(&index, serde_json::to_vec(&data).unwrap()).unwrap();
+        fs::rename(&replaced, root.join("moved")).unwrap();
+        fs::write(&replaced, "new file").unwrap();
+
+        let restored = Backpack::new(root);
+        assert_eq!(restored.list().unwrap(), previous);
+        assert!(!staged.exists());
+        assert_eq!(fs::read(&unknown).unwrap(), b"unrelated");
+        assert_eq!(fs::read(&replaced).unwrap(), b"new file");
+        assert_eq!(fs::read(&index).unwrap(), clean);
+        assert_eq!(restored.preview(previous[0].id).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn overlapping_recovery_intent_preserves_the_whole_directory() {
+        let dir = tempdir().unwrap();
+        let root = &dir.path().join("bag");
+        let pack = Backpack::new(root);
+        let item = pack
+            .add(vec![Source::Note("saved".into())])
+            .unwrap()
+            .remove(0);
+        let file = root.join(blob(item.id));
+        let extra = root.join(blob(81));
+        fs::write(&extra, "other").unwrap();
+        let index = root.join(INDEX);
+        let mut data: serde_json::Value =
+            serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
+        data["pending"] = serde_json::json!([
+            {"id":81,"ino":extra.metadata().unwrap().ino()},
+            {"id":item.id,"ino":file.metadata().unwrap().ino()},
+        ]);
+        let invalid = serde_json::to_vec(&data).unwrap();
+        fs::write(&index, &invalid).unwrap();
+        assert!(pack.list().is_err());
+        assert!(pack.add(vec![Source::Voice("late".into())]).is_err());
+        assert_eq!(fs::read(index).unwrap(), invalid);
+        assert_eq!(fs::read(file).unwrap(), b"saved");
+        assert_eq!(fs::read(extra).unwrap(), b"other");
+    }
+
+    #[test]
+    fn export_exposes_no_partial_archive_when_unnamed_files_are_supported() {
+        let dir = tempdir().unwrap();
+        let folder = directory(dir.path(), false).unwrap();
+        let supported = openat(
+            &folder,
+            ".",
+            OFlags::TMPFILE | OFlags::RDWR | OFlags::CLOEXEC,
+            Mode::RUSR | Mode::WUSR,
+        )
+        .is_ok();
+        publish(
+            &folder,
+            OsStr::new("ready.zip"),
+            RenameFlags::NOREPLACE,
+            |f| {
+                f.write_all(b"payload").unwrap();
+                if supported {
+                    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(fs::read(dir.path().join("ready.zip")).unwrap(), b"payload");
+    }
+
+    #[test]
+    fn interrupted_clear_finishes_removals_but_preserves_foreign_links() {
+        let dir = tempdir().unwrap();
+        let root = &dir.path().join("bag");
+        let pack = Backpack::new(root);
+        let entries = pack
+            .add(vec![Source::Text("one".into()), Source::Text("two".into())])
+            .unwrap();
+        let target = dir.path().join("other");
+        fs::write(&target, "keep me").unwrap();
+        let link = root.join(blob(91));
+        symlink(&target, &link).unwrap();
+        let storage = Storage::open(root).unwrap();
+        let mut pending: Vec<_> = entries
+            .iter()
+            .map(|i| storage.identity(i.id).unwrap().unwrap())
+            .collect();
+        pending.push(Pending {
+            id: 91,
+            ino: fs::symlink_metadata(&link).unwrap().ino(),
+        });
+        storage.save(&[], &pending).unwrap();
+        fs::remove_file(root.join(blob(entries[0].id))).unwrap();
+        drop(storage);
+
+        assert!(Backpack::new(root).list().unwrap().is_empty());
+        assert!(link.is_symlink());
+        assert_eq!(fs::read(target).unwrap(), b"keep me");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn removal_cannot_claim_an_unrelated_file_under_an_old_name() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("bag");
+        let pack = Backpack::new(&root);
+        let items = pack
+            .add(vec![Source::Note("one".into()), Source::Note("two".into())])
+            .unwrap();
+        for item in &items {
+            let path = root.join(blob(item.id));
+            fs::rename(&path, dir.path().join(blob(item.id))).unwrap();
+            fs::write(path, b"new").unwrap();
+        }
+        pack.remove(items[0].id).unwrap();
+        pack.clear().unwrap();
+        assert!(pack.list().unwrap().is_empty());
+        for item in &items {
+            assert_eq!(fs::read(root.join(blob(item.id))).unwrap(), b"new");
+        }
+    }
+
+    #[test]
+    fn recovery_never_races_an_active_writer() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("private");
+        let owner = Storage::open(&root).unwrap();
+        let other = Backpack::new(&root);
+        assert!(other.list().is_err());
+        assert!(other.add(vec![Source::Voice("second".into())]).is_err());
+        drop(owner);
+        assert!(other.list().unwrap().is_empty());
     }
 
     #[test]
