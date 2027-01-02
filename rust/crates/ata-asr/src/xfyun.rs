@@ -27,7 +27,7 @@ use tracing::{debug, info, warn};
 use crate::util::{
     BackgroundTask, CompletionLatch, WS_HANDSHAKE_TIMEOUT, WsStream, ensure_rustls_crypto_provider,
 };
-use crate::wav::truncate_utf8;
+use crate::wav::{strip_url_query, truncate_utf8};
 
 pub const XFYUN_SPARK_DEFAULT_URL: &str = "wss://iat.xf-yun.com/v1";
 pub const XFYUN_IAT_DEFAULT_URL: &str = "wss://iat-api.xfyun.cn/v2/iat";
@@ -330,15 +330,6 @@ impl ResolvedConfig {
 
 fn non_empty_trimmed<'a>(cfg: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
     cfg.get(key).map(|s| s.trim()).filter(|s| !s.is_empty())
-}
-
-fn strip_url_query(raw: &str) -> String {
-    if let Ok(mut parsed) = Url::parse(raw) {
-        parsed.set_query(None);
-        parsed.set_fragment(None);
-        return parsed.to_string();
-    }
-    raw.split(['?', '#']).next().unwrap_or(raw).to_string()
 }
 
 pub fn rfc1123_now() -> String {
@@ -702,7 +693,11 @@ fn handle_server_text(
                 return false;
             };
             if msg.header.code != 0 {
-                let err_msg = format!("讯飞错误 {}: {}", msg.header.code, msg.header.message);
+                let err_msg = format!(
+                    "讯飞错误 {}: {}",
+                    msg.header.code,
+                    truncate_utf8(&msg.header.message, MAX_ERROR_SNIPPET_CHARS)
+                );
                 warn!(code = msg.header.code, message = %msg.header.message, "xfyun-spark ASR error");
                 emit_server_error(AsrError::Protocol(err_msg), last_err, results_tx, latch);
                 return true;
@@ -734,6 +729,10 @@ fn handle_server_text(
                 return false;
             }
             let Ok(text_data) = serde_json::from_slice::<TextResult>(&decoded) else {
+                if is_final {
+                    final_received.store(true, Ordering::SeqCst);
+                    latch.mark_done();
+                }
                 return false;
             };
             emit_segment_result(&text_data, is_final, state, final_received, results_tx, latch);
@@ -744,7 +743,11 @@ fn handle_server_text(
                 return false;
             };
             if msg.code != 0 {
-                let err_msg = format!("讯飞IAT错误 {}: {}", msg.code, msg.message);
+                let err_msg = format!(
+                    "讯飞IAT错误 {}: {}",
+                    msg.code,
+                    truncate_utf8(&msg.message, MAX_ERROR_SNIPPET_CHARS)
+                );
                 warn!(code = msg.code, message = %msg.message, "xfyun-iat ASR error");
                 emit_server_error(AsrError::Protocol(err_msg), last_err, results_tx, latch);
                 return true;
@@ -999,16 +1002,21 @@ impl AsrClient for XfyunClient {
         let pcm_adj = attenuate_if_clipping(pcm);
         let bytes = pcm_adj.as_ref();
         let mut offset = 0usize;
+        let mut sent_final = false;
         while offset < bytes.len() {
             let end = (offset + FRAME_SIZE).min(bytes.len());
             let chunk = &bytes[offset..end];
             offset = end;
 
             state.seq += 1;
-            let mut status = if state.seq == 1 { 0 } else { 1 };
-            if is_last && offset >= bytes.len() {
-                status = 2;
-            }
+            let status = if state.seq == 1 {
+                0
+            } else if is_last && offset >= bytes.len() {
+                sent_final = true;
+                2
+            } else {
+                1
+            };
             let payload = match self.cfg.variant {
                 XfyunVariant::Spark => {
                     build_spark_frame(&self.cfg, &self.common, chunk, state.seq, status)
@@ -1020,7 +1028,7 @@ impl AsrClient for XfyunClient {
             send_ws_text_bounded(&mut state.sink, self.cfg.variant.label(), payload).await?;
         }
 
-        if is_last && bytes.is_empty() {
+        if is_last && !sent_final {
             state.seq += 1;
             let payload = match self.cfg.variant {
                 XfyunVariant::Spark => {
@@ -1453,5 +1461,64 @@ mod tests {
             matches!(err, AsrError::Auth(ref m) if m.contains("401") && m.contains("讯飞")),
             "unexpected err: {err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn xfyun_single_chunk_is_last_emits_status_0_then_empty_status_2() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            let ws = tokio_tungstenite::accept_async(sock).await.unwrap();
+            let (mut sink, mut stream) = ws.split();
+
+            let f1 = match stream.next().await.unwrap().unwrap() {
+                Message::Text(t) => serde_json::from_str::<Value>(&t).unwrap(),
+                other => panic!("expected text f1, got {other:?}"),
+            };
+            assert_eq!(f1["payload"]["audio"]["seq"], 1);
+            assert_eq!(f1["header"]["status"], 0);
+            assert!(f1.get("parameter").is_some());
+            let a1 = BASE64_STANDARD
+                .decode(f1["payload"]["audio"]["audio"].as_str().unwrap())
+                .unwrap();
+            assert_eq!(a1.len(), 320);
+
+            let f2 = match stream.next().await.unwrap().unwrap() {
+                Message::Text(t) => serde_json::from_str::<Value>(&t).unwrap(),
+                other => panic!("expected text f2, got {other:?}"),
+            };
+            assert_eq!(f2["payload"]["audio"]["seq"], 2);
+            assert_eq!(f2["header"]["status"], 2);
+            assert_eq!(f2["payload"]["audio"]["audio"], "");
+            assert!(f2.get("parameter").is_none());
+
+            // Malformed JSON on an is_final=true Spark frame must still unblock wait_final.
+            let bad_final = json!({
+                "header": { "code": 0, "message": "ok", "status": 2 },
+                "payload": { "result": { "text": BASE64_STANDARD.encode(b"not-json"), "status": 2 } }
+            });
+            sink.send(Message::Text(bad_final.to_string().into()))
+                .await
+                .unwrap();
+            let _ = tokio::time::timeout(Duration::from_secs(2), stream.next()).await;
+        });
+
+        let cfg = BTreeMap::from([
+            ("app_id".to_string(), "a".to_string()),
+            ("api_key".to_string(), "k".to_string()),
+            ("api_secret".to_string(), "s".to_string()),
+            ("base_url".to_string(), format!("ws://{addr}/v1")),
+        ]);
+        let client = create_spark(AsrCommon::default(), cfg).unwrap();
+        client.connect().await.unwrap();
+        client.send_audio(&[0u8; 320], true).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), client.wait_final())
+            .await
+            .expect("malformed final Spark frame must unblock wait_final")
+            .unwrap();
+        client.close().await.unwrap();
+        server.await.unwrap();
     }
 }

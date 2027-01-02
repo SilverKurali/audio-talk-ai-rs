@@ -60,6 +60,7 @@ struct ChatAsrPreset {
     model_help: &'static str,
     send_asr_options: bool,
     include_text_prompt: bool,
+    use_audio_data_uri: bool,
 }
 
 const PRESET_MIMO: ChatAsrPreset = ChatAsrPreset {
@@ -77,6 +78,7 @@ const PRESET_MIMO: ChatAsrPreset = ChatAsrPreset {
     model_help: "当前默认 mimo-v2.5-asr",
     send_asr_options: true,
     include_text_prompt: false,
+    use_audio_data_uri: true,
 };
 
 const PRESET_MIMO_TOKEN_PLAN: ChatAsrPreset = ChatAsrPreset {
@@ -94,6 +96,7 @@ const PRESET_MIMO_TOKEN_PLAN: ChatAsrPreset = ChatAsrPreset {
     model_help: "当前默认 mimo-v2.5-asr",
     send_asr_options: true,
     include_text_prompt: false,
+    use_audio_data_uri: true,
 };
 
 const PRESET_DASHSCOPE_QWEN: ChatAsrPreset = ChatAsrPreset {
@@ -111,6 +114,7 @@ const PRESET_DASHSCOPE_QWEN: ChatAsrPreset = ChatAsrPreset {
     model_help: "当前默认 qwen3-asr-flash",
     send_asr_options: true,
     include_text_prompt: false,
+    use_audio_data_uri: true,
 };
 
 const PRESET_GEMINI: ChatAsrPreset = ChatAsrPreset {
@@ -128,6 +132,7 @@ const PRESET_GEMINI: ChatAsrPreset = ChatAsrPreset {
     model_help: "当前默认 gemini-2.5-flash",
     send_asr_options: false,
     include_text_prompt: true,
+    use_audio_data_uri: false,
 };
 
 fn preset_for(provider_type: &str) -> &'static ChatAsrPreset {
@@ -273,6 +278,7 @@ struct ResolvedConfig {
     fallback_lang: String,
     send_asr_options: bool,
     include_text_prompt: bool,
+    use_audio_data_uri: bool,
 }
 
 impl ResolvedConfig {
@@ -352,6 +358,7 @@ impl ResolvedConfig {
             fallback_lang,
             send_asr_options: preset.send_asr_options,
             include_text_prompt: preset.include_text_prompt,
+            use_audio_data_uri: preset.use_audio_data_uri,
         })
     }
 }
@@ -403,10 +410,15 @@ fn build_request_body(cfg: &ResolvedConfig, common: &AsrCommon, wav_bytes: &[u8]
             "text": prompt_text
         }));
     }
+    let audio_data = if cfg.use_audio_data_uri {
+        format!("data:audio/wav;base64,{b64}")
+    } else {
+        b64
+    };
     content.push(json!({
         "type": "input_audio",
         "input_audio": {
-            "data": format!("data:audio/wav;base64,{b64}"),
+            "data": audio_data,
             "format": "wav"
         }
     }));
@@ -1242,6 +1254,13 @@ mod tests {
         assert!(!ds_req.headers.contains_key("api-key"));
         let ds_payload: Value = serde_json::from_slice(&ds_req.body).unwrap();
         assert_eq!(ds_payload["model"], DASHSCOPE_QWEN_ASR_DEFAULT_MODEL);
+        let ds_audio = ds_payload["messages"][0]["content"][0]["input_audio"]["data"]
+            .as_str()
+            .unwrap();
+        assert!(
+            ds_audio.starts_with("data:audio/wav;base64,"),
+            "DashScope must use data URI prefix, got: {ds_audio}"
+        );
         assert_eq!(ds_payload["asr_options"]["language"], "zh");
         assert_eq!(ds_payload["asr_options"]["hotwords"], json!(["Koe"]));
         assert_eq!(ds_client.last_text(), "你好百炼");
@@ -1290,6 +1309,17 @@ mod tests {
         assert!(prompt_text.contains("Rust, GNOME"));
         assert_eq!(content[1]["type"], "input_audio");
         assert_eq!(content[1]["input_audio"]["format"], "wav");
+        let gm_audio = content[1]["input_audio"]["data"].as_str().unwrap();
+        assert!(
+            !gm_audio.starts_with("data:"),
+            "Gemini OpenAI-compat must send raw base64, not a data URI: {gm_audio}"
+        );
+        let gm_wav = BASE64_STANDARD
+            .decode(gm_audio)
+            .expect("Gemini input_audio.data must decode as raw base64");
+        assert_eq!(&gm_wav[0..4], b"RIFF");
+        assert_eq!(&gm_wav[8..12], b"WAVE");
+        assert_eq!(u32::from_le_bytes(gm_wav[40..44].try_into().unwrap()), 320);
         assert_eq!(gm_client.last_text(), "Hello Gemini");
 
         // 3) Missing message object and empty choices must return Protocol error with snippet.

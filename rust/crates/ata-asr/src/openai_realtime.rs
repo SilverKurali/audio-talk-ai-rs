@@ -24,7 +24,10 @@ use tracing::{debug, info, warn};
 use crate::util::{
     BackgroundTask, CompletionLatch, WS_HANDSHAKE_TIMEOUT, WsStream, ensure_rustls_crypto_provider,
 };
-use crate::wav::{is_loopback_url, normalize_iso639_lang, resample_pcm16_16k_to_24k, truncate_utf8};
+use crate::wav::{
+    is_loopback_url, normalize_iso639_lang, resample_pcm16_16k_to_24k, strip_url_query,
+    truncate_utf8,
+};
 
 pub const OPENAI_REALTIME_DEFAULT_URL: &str = "wss://api.openai.com/v1/realtime?intent=transcription";
 pub const OPENAI_REALTIME_DEFAULT_MODEL: &str = "gpt-4o-mini-transcribe";
@@ -36,15 +39,6 @@ const WS_CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_PROMPT_HOTWORDS: usize = 64;
 const MAX_PROMPT_CHARS: usize = 240;
 const MAX_ERROR_SNIPPET_CHARS: usize = 240;
-
-fn strip_url_query(raw: &str) -> String {
-    if let Ok(mut parsed) = Url::parse(raw) {
-        parsed.set_query(None);
-        parsed.set_fragment(None);
-        return parsed.to_string();
-    }
-    raw.split(['?', '#']).next().unwrap_or(raw).to_string()
-}
 
 async fn send_ws_text_bounded(
     sink: &mut SplitSink<WsStream, Message>,

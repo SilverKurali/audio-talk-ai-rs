@@ -137,7 +137,7 @@ const PRESET_LOCAL_WHISPER: AudioPreset = AudioPreset {
     url_help: "支持 whisper.cpp、faster-whisper-server、Speaches、vLLM；填 /v1 会自动补全路径",
     model_help: "默认 whisper-1（按本地服务实际加载的模型名修改）",
     default_strip_diarization: false,
-    default_allow_empty_key: true,
+    default_allow_empty_key: false,
 };
 
 fn preset_for(provider_type: &str) -> &'static AudioPreset {
@@ -1174,6 +1174,18 @@ mod tests {
             assert_eq!(resolved.model, expected_model, "{ptype} default model");
             assert!(!resolved.strip_diarization_tags, "{ptype} strip default");
         }
+
+        // Non-loopback local-whisper still requires API key unless allow_empty_key=true.
+        assert!(matches!(
+            ResolvedConfig::from_cfg(
+                "local-whisper",
+                &BTreeMap::from([(
+                    "base_url".to_string(),
+                    "https://remote.example.com/v1/audio/transcriptions".to_string(),
+                )]),
+            ),
+            Err(AsrError::Config(_))
+        ));
 
         // Verify a curated preset posts its default model via loopback.
         let resp = br#"{"text":"ok-groq"}"#;

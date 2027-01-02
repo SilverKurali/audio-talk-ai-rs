@@ -17,7 +17,7 @@ use tracing::{debug, info};
 use crate::util::{BackgroundTask, CompletionLatch, ensure_rustls_crypto_provider};
 use crate::wav::{
     MAX_BATCH_PCM_BYTES, is_loopback_url, normalize_iso639_lang, pcm16_to_wav, silent_test_wav,
-    truncate_utf8,
+    strip_url_query, truncate_utf8,
 };
 
 pub const DEEPGRAM_DEFAULT_URL: &str = "https://api.deepgram.com/v1/listen";
@@ -138,7 +138,8 @@ pub async fn test_deepgram_connection(cfg: &BTreeMap<String, String>) -> Result<
     let latency_ms = started.elapsed().as_millis() as u64;
     Ok(format!(
         "连接成功 ({latency_ms} ms，模型：{}，端点：{})",
-        resolved.model, resolved.endpoint
+        resolved.model,
+        strip_url_query(&resolved.endpoint)
     ))
 }
 
@@ -304,10 +305,11 @@ async fn send_listen_request(
     }
 
     let resp = req.send().await.map_err(|e| {
-        if e.is_timeout() {
-            AsrError::Timeout(format!("{PROVIDER_DEEPGRAM}: request timed out: {e}"))
+        let safe_err = e.without_url();
+        if safe_err.is_timeout() {
+            AsrError::Timeout(format!("{PROVIDER_DEEPGRAM}: request timed out: {safe_err}"))
         } else {
-            AsrError::Network(format!("{PROVIDER_DEEPGRAM}: request failed: {e}"))
+            AsrError::Network(format!("{PROVIDER_DEEPGRAM}: request failed: {safe_err}"))
         }
     })?;
 
@@ -372,7 +374,11 @@ async fn read_body_capped(
 fn parse_listen_response(body: &[u8], content_type: &str) -> Result<String, AsrError> {
     let raw = String::from_utf8_lossy(body);
     let trimmed = raw.trim();
-    if content_type.to_ascii_lowercase().starts_with("text/html") {
+    if content_type
+        .trim_start()
+        .to_ascii_lowercase()
+        .starts_with("text/html")
+    {
         let snippet = truncate_utf8(&trimmed.replace(['\r', '\n'], " "), MAX_ERROR_SNIPPET_CHARS);
         return Err(AsrError::Protocol(format!(
             "{PROVIDER_DEEPGRAM}: unexpected HTML response instead of JSON: {snippet}"
@@ -429,7 +435,7 @@ impl AsrClient for DeepgramClient {
         }
         info!(
             provider = PROVIDER_DEEPGRAM,
-            endpoint = %self.cfg.endpoint,
+            endpoint = %strip_url_query(&self.cfg.endpoint),
             model = %self.cfg.model,
             "deepgram ASR client ready"
         );
@@ -730,13 +736,25 @@ mod tests {
         let ok_body = br#"{"results":{"channels":[{"alternatives":[{"transcript":""}]}]}}"#;
         let (base_ok, server_ok) = spawn_mock_http_server("200 OK", "application/json", ok_body).await;
         let ok_cfg = BTreeMap::from([
-            ("base_url".to_string(), format!("{base_ok}/v1/listen")),
+            (
+                "base_url".to_string(),
+                format!("{base_ok}/v1/listen?token=secret-query-value"),
+            ),
             ("api_key".to_string(), "dg-ok".to_string()),
         ]);
         let msg = test_deepgram_connection(&ok_cfg).await.expect("200 ok");
         assert!(msg.contains("连接成功"), "unexpected msg: {msg}");
+        assert!(
+            !msg.contains("secret-query-value"),
+            "probe message must strip query string: {msg}"
+        );
         let req_ok = server_ok.await.unwrap();
         assert_eq!(u32::from_le_bytes(req_ok.body[40..44].try_into().unwrap()), 16_000);
+
+        // Leading whitespace before text/html content-type is still rejected.
+        let html_err = parse_listen_response(b"<html>bad</html>", "  text/html; charset=utf-8")
+            .expect_err("HTML response must fail");
+        assert!(matches!(html_err, AsrError::Protocol(_)));
 
         let err_body = br#"{"err_msg":"INVALID_AUTH"}"#;
         let (base_err, server_err) =

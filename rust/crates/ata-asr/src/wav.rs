@@ -297,6 +297,16 @@ pub fn truncate_utf8(s: &str, max_chars: usize) -> String {
     s.chars().take(max_chars).collect()
 }
 
+/// Removes query parameters and fragments from a URL so tokens/signatures are never logged.
+pub fn strip_url_query(raw: &str) -> String {
+    if let Ok(mut parsed) = Url::parse(raw) {
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        return parsed.to_string();
+    }
+    raw.split(['?', '#']).next().unwrap_or(raw).to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
