@@ -146,6 +146,8 @@ pub(crate) struct ClipboardPage {
     shortcut_row: adw::ActionRow,
     configure_shortcut_btn: gtk4::Button,
     history_view: Rc<ClipboardHistoryView>,
+    history_stack: gtk4::Stack,
+    empty_history: adw::StatusPage,
     portal_state: RefCell<PortalShortcutState>,
     enabled: Cell<bool>,
     syncing: Cell<bool>,
@@ -306,7 +308,20 @@ impl ClipboardPage {
 
         let root_toolbar = adw::ToolbarView::new();
         root_toolbar.add_top_bar(&root_header);
-        root_toolbar.set_content(Some(&history_overlay));
+        let setup = gtk4::Button::builder()
+            .label("剪贴板设置")
+            .css_classes(["pill"])
+            .halign(gtk4::Align::Center)
+            .build();
+        setup.connect_clicked(move |_| settings_btn.emit_clicked());
+        let empty_history = adw::StatusPage::builder()
+            .paintable(&crate::appearance::mascot_texture())
+            .child(&setup)
+            .build();
+        let history_stack = gtk4::Stack::new();
+        history_stack.add_named(&empty_history, Some("empty"));
+        history_stack.add_named(&history_overlay, Some("items"));
+        root_toolbar.set_content(Some(&history_stack));
 
         let nav_page = adw::NavigationPage::builder()
             .tag("clipboard")
@@ -396,6 +411,8 @@ impl ClipboardPage {
             shortcut_row,
             configure_shortcut_btn,
             history_view,
+            history_stack,
+            empty_history,
             portal_state: RefCell::new(PortalShortcutState::default()),
             enabled: Cell::new(initial_cfg.clipboard.enabled),
             syncing: Cell::new(false),
@@ -498,10 +515,26 @@ impl ClipboardPage {
 
     pub fn set_items(&self, grouped: &GroupedItems) {
         self.history_view.set_items(grouped);
+        let empty = grouped.pinned.is_empty() && grouped.recent.is_empty();
+        self.history_stack
+            .set_visible_child_name(if empty { "empty" } else { "items" });
     }
 
     fn refresh_shortcut_row(&self) {
         let enabled = self.enabled.get();
+        let (title, hint) = if enabled {
+            (
+                "还没有复制记录",
+                "复制一段文字或一张图片，就能在这里找到它。",
+            )
+        } else {
+            (
+                "剪贴板历史已关闭",
+                "在剪贴板设置里开启记录后，就能找回复制过的文字和图片。",
+            )
+        };
+        self.empty_history.set_title(title);
+        self.empty_history.set_description(Some(hint));
         let subtitle = format_portal_shortcut_status(enabled, &self.portal_state.borrow());
         self.shortcut_row.set_subtitle(&subtitle);
         self.configure_shortcut_btn.set_sensitive(enabled);

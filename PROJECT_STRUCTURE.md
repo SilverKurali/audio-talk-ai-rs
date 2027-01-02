@@ -16,6 +16,10 @@ koe/
 │       │       ├── hotkey.rs                      # 热键组合解析与合法性校验
 │       │       ├── tracker.rs                     # 按键状态跟踪器（过滤内核连发）
 │       │       ├── state.rs                       # AppState：状态广播、流式 partial_text、统计与日志环形缓冲
+│       │       ├── voice_commands.rs              # 自定义称呼、口令匹配、冲突检查
+│       │       ├── voice_clip.rs                  # 插入、选区、暂存与历史占位符
+│       │       ├── rewind.rs                      # 录音中改词、改句与时间修正
+│       │       ├── resay.rs                       # 重说证据和本地词对计数
 │       │       └── voice.rs                       # VoiceCoordinator：录音、流式 ASR、去重上屏、Esc/R 控制
 │       │
 │       ├── ata-asr/                               # 豆包流式 ASR 客户端（零 OpenSSL）
@@ -35,8 +39,15 @@ koe/
 │       │
 │       ├── ata-app/                               # GTK4 + Libadwaita 桌面 UI 与托盘/D-Bus 桥接
 │       │   └── src/
-│       │       ├── window.rs                      # AdwApplication 单实例 4 页面主窗口与原生/GTK4 回退剪贴板浮窗（关闭隐藏至后台）
-│       │       ├── page_voice.rs                  # 语音设置、豆包凭据、热键捕获与实时状态页
+│       │       ├── window.rs                      # AdwApplication 单实例 8 页面主窗口与原生/GTK4 回退剪贴板浮窗（关闭隐藏至后台）
+│       │       ├── page_voice.rs                  # 语音设置、热键捕获与实时状态页
+│       │       ├── voice_home.rs                  # 当前状态、引导操作和统计
+│       │       ├── companions.rs                  # 六位搭档的缩略图、选择与扩展同步
+│       │       ├── appearance.rs / koe.css        # 插画、明暗主题、控件样式与高对比度
+│       │       ├── page_audio.rs                  # 采集设备、增益与本机试音
+│       │       ├── page_commands.rs               # 自定义口令编辑与本地试填
+│       │       ├── page_accuracy.rs               # 识别与词库、重说记忆开关
+│       │       ├── page_asr.rs / page_about.rs    # 语音引擎、应用信息与更新
 │       │       ├── page_history.rs                # 转写历史搜索、复制、日期清理与导出页
 │       │       ├── page_clipboard.rs              # 历史剪贴板管理、预览浮窗与 GNOME GlobalShortcuts v2 快捷键页
 │       │       ├── page_doctor.rs                 # 环境诊断、一键启用 GNOME 扩展与日志页
@@ -58,6 +69,12 @@ koe/
 │   │   ├── extension.js                           # 原生 .osd-window 磨砂语音胶囊与顶栏状态菜单
 │   │   ├── clipboardBridge.js                     # org.silverkurali.Koe.ClipboardBridge 剪贴板读写、原生浮窗与粘贴路由桥接
 │   │   ├── clipboardPopup.js                      # 原生 GNOME Shell St / uiGroup 剪贴板浮窗（零 Meta.Window、零 Dock 冲突）
+│   │   ├── voicePreview.js / voiceClip.js         # 插入预览、候选切换、受保护的文字片段
+│   │   ├── voiceSources.js / voiceFiles.js        # 选区读取、本地文件引用和会话记录
+│   │   ├── voiceNotes.js / voiceNativeNote.js     # 临时纸条、焦点与原生窗口回退
+│   │   ├── noteWindow.js                          # GJS / GTK4 纯文本拖放窗口
+│   │   ├── voiceCompanions.js / voiceDelivery.js  # 搭档选择与递送动效
+│   │   ├── companions/                            # 角色图集，koe.png 同时生成 RPM 彩色图标
 │   │   └── stylesheet.css                         # 胶囊、顶栏状态点与 .koe-clip-* 浮窗样式
 │   └── rpm/                                       # Fedora RPM 构建文件
 │       ├── koe.spec                               # RPM spec（含 udev、modules-load 与扩展部署）
@@ -66,7 +83,6 @@ koe/
 │       ├── koe-uinput.conf                        # 开机自动加载 uinput 内核模块配置
 │       ├── org.silverkurali.Koe.desktop           # GNOME 桌面应用入口
 │       ├── org.silverkurali.Koe.metainfo.xml      # AppStream 元数据
-│       ├── org.silverkurali.Koe.svg               # 应用彩色图标
 │       └── org.silverkurali.Koe-symbolic.svg      # 顶栏单色符号图标
 │
 ├── .github/workflows/

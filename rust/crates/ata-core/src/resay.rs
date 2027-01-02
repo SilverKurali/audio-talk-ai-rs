@@ -1,0 +1,363 @@
+//! Local retakes within a single ASR hypothesis. Only built-in terms and
+//! verbs are used as keys. No utterance, audio or clipboard data is retained.
+use crate::TextReplacement;
+use regex::Regex;
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
+use std::{fs, io, path::Path};
+
+use serde::{Deserialize, Serialize};
+
+const TERMS: &[(&str, &str)] = &[
+    ("微蓝", "Wayland"),
+    ("威兰", "Wayland"),
+    ("维兰", "Wayland"),
+    ("派森", "Python"),
+    ("道客", "Docker"),
+    ("多克", "Docker"),
+    ("吉特哈布", "GitHub"),
+    ("吉特", "Git"),
+    ("拉斯特", "Rust"),
+    ("派普外尔", "PipeWire"),
+    ("派普威尔", "PipeWire"),
+    ("菲多拉", "Fedora"),
+    ("费多拉", "Fedora"),
+    ("里纳克斯", "Linux"),
+    ("扣得克斯", "Codex"),
+    ("扣德克斯", "Codex"),
+    ("扣衣", "Koe"),
+    ("迪普西克", "DeepSeek"),
+    ("杰米奈", "Gemini"),
+    ("克劳德", "Claude"),
+    ("泰普斯克里普特", "TypeScript"),
+    ("瑞迪斯", "Redis"),
+    ("恩吉欧艾克斯", "Nginx"),
+    ("提西皮", "TCP"),
+    ("诶皮艾", "API"),
+];
+
+const VERBS: &[&str] = &[
+    "切换到",
+    "切到",
+    "换成",
+    "换到",
+    "安装",
+    "卸载",
+    "使用",
+    "改用",
+    "启用",
+    "停用",
+    "调用",
+    "运行",
+    "启动",
+    "打开",
+    "配置",
+    "部署",
+    "升级",
+    "更新",
+    "修复",
+    "编译",
+    "测试",
+    "调试",
+    "重启",
+    "支持",
+    "基于",
+    "检查",
+    "用",
+];
+
+static ALIASES: LazyLock<Regex> = LazyLock::new(|| {
+    let pattern = TERMS
+        .iter()
+        .map(|(word, _)| regex::escape(word))
+        .collect::<Vec<_>>()
+        .join("|");
+    Regex::new(&pattern).expect("fixed resay vocabulary")
+});
+
+type Key = (&'static str, &'static str);
+
+#[derive(Default)]
+pub(crate) struct Memory {
+    generation: u64,
+    counts: HashMap<Key, u8>,
+}
+
+#[derive(Default)]
+pub(crate) struct Evidence {
+    generation: u64,
+    keys: HashSet<Key>,
+}
+
+impl Evidence {
+    /// A rewind or a manual substitution may have undone a retake. Require
+    /// the same verb and the complete corrected term in the final output.
+    pub(crate) fn retain_delivered(&mut self, text: &str) {
+        self.keys.retain(|&(verb, alias)| {
+            let Some(&(_, term)) = TERMS.iter().find(|(key, _)| *key == alias) else {
+                return false;
+            };
+            text.match_indices(verb).any(|(offset, _)| {
+                let following = text[offset + verb.len()..].trim_start_matches(horizontal);
+                following.strip_prefix(term).is_some_and(boundary)
+            })
+        });
+    }
+}
+
+pub struct Retake<'a> {
+    pub text: Cow<'a, str>,
+    pub term: Option<&'static str>,
+    pub(crate) evidence: Evidence,
+}
+
+impl<'a> Retake<'a> {
+    pub(crate) fn unchanged(raw: &'a str) -> Self {
+        Self {
+            text: Cow::Borrowed(raw),
+            term: None,
+            evidence: Evidence::default(),
+        }
+    }
+}
+
+fn horizontal(ch: char) -> bool {
+    matches!(ch, ' ' | '\t' | '　')
+}
+
+fn pause(ch: char) -> bool {
+    horizontal(ch) || matches!(ch, '，' | ',')
+}
+
+fn han(ch: char) -> bool {
+    ('\u{3400}'..='\u{9fff}').contains(&ch)
+}
+
+// Do not consume part of a filename, URL, command line option or identifier.
+fn boundary(s: &str) -> bool {
+    let Some(c) = s.chars().next() else {
+        return true;
+    };
+    c.is_whitespace()
+        || han(c)
+        || "，。！？；：,!?;、".contains(c)
+        || (c == '.' && s[1..].chars().next().is_none_or(char::is_whitespace))
+}
+
+fn repeated<'a>(tail: &'a str, verb: &str, term: &str) -> Option<&'a str> {
+    let mut rest = tail.trim_start_matches(pause);
+    let standalone = verb.is_empty() && !rest.starts_with("不对");
+    if let Some(after) = rest.strip_prefix("不对") {
+        rest = after.trim_start_matches(pause);
+        if let Some(after) = rest.strip_prefix('是') {
+            rest = after.trim_start_matches(pause);
+        }
+    } else if verb.is_empty() && rest.len() == tail.len() {
+        // Some engines join CJK and Latin words without adding a pause.
+        // Require a technical verb before interpreting that as a retake.
+        return None;
+    }
+    if !verb.is_empty()
+        && let Some(after) = rest.strip_prefix(verb)
+    {
+        rest = after.trim_start_matches(horizontal);
+    }
+    // Accept split syllables and spelled-out acronyms. Preserve trailing space.
+    for b in term.bytes() {
+        rest = rest.trim_start_matches(horizontal);
+        if !rest.as_bytes().first()?.eq_ignore_ascii_case(&b) {
+            return None;
+        }
+        rest = &rest[1..];
+    }
+    if standalone
+        && !rest
+            .trim_matches([' ', '。', '！', '？', '!', '?', '.'])
+            .is_empty()
+    {
+        return None;
+    }
+    boundary(rest).then_some(rest)
+}
+
+// An incomplete or conflicting second attempt must never be "fixed" by
+// a previous success. Also exclude technical-looking filename prefixes.
+fn technical_end(tail: &str, alias: &str) -> bool {
+    let tail = tail.trim_start_matches(horizontal);
+    if tail.starts_with(['，', ',']) {
+        let next = tail.trim_start_matches(pause);
+        return next.starts_with(han) && !next.starts_with("不对") && !next.starts_with(alias);
+    }
+    if tail.is_empty() || tail.starts_with(['。', '？', '！', '；', '?', '!', ';', '\n']) {
+        return true;
+    }
+    [
+        "会话", "服务", "环境", "版本", "项目", "接口", "桌面", "窗口", "协议", "配置", "脚本",
+        "应用",
+    ]
+    .iter()
+    .any(|s| tail.strip_prefix(s).is_some_and(boundary))
+}
+
+// Use the literal names of the fixed entries instead of positional indices.
+// A new version may reorder or drop terms. Never accept arbitrary replacements.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Saved {
+    version: u8,
+    pairs: Vec<(String, String, u8)>,
+}
+
+impl Memory {
+    pub(crate) fn load(path: &Path) -> Self {
+        let read = || -> Option<Self> {
+            let meta = fs::symlink_metadata(path).ok()?;
+            if !meta.is_file() || meta.len() > 65_536 {
+                return None;
+            }
+            let saved: Saved = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+            if saved.version != 1 || saved.pairs.len() > TERMS.len() * VERBS.len() {
+                return None;
+            }
+            let mut memory = Self::default();
+            for (verb, alias, n) in saved.pairs {
+                let verb = VERBS.iter().copied().find(|&word| word == verb)?;
+                let (alias, _) = TERMS.iter().copied().find(|(word, _)| *word == alias)?;
+                if !(1..=2).contains(&n) || memory.counts.insert((verb, alias), n).is_some() {
+                    return None;
+                }
+            }
+            Some(memory)
+        };
+        read().unwrap_or_default()
+    }
+
+    pub(crate) fn encoded(&self) -> Option<Vec<u8>> {
+        if self.counts.is_empty() {
+            return None;
+        }
+        let mut pairs: Vec<_> = self
+            .counts
+            .iter()
+            .map(|(&(verb, alias), &n)| (verb.to_owned(), alias.to_owned(), n))
+            .collect();
+        pairs.sort_unstable();
+        Some(serde_json::to_vec(&Saved { version: 1, pairs }).expect("built-in resay vocabulary"))
+    }
+
+    pub(crate) fn forget_file(path: &Path) -> io::Result<()> {
+        match fs::remove_file(path) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
+    pub(crate) fn invalidate_pending(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.invalidate_pending();
+        self.counts.clear();
+    }
+
+    pub(crate) fn accept(&mut self, evidence: Evidence) -> bool {
+        // An output operation may still be in flight when the user clears memory.
+        if self.generation != evidence.generation {
+            return false;
+        }
+        let mut changed = false;
+        for key in evidence.keys {
+            let n = self.counts.entry(key).or_default();
+            changed |= *n < 2;
+            *n = (*n + 1).min(2);
+        }
+        changed
+    }
+
+    pub(crate) fn rewrite<'a>(
+        &self,
+        raw: &'a str,
+        manual: &[TextReplacement],
+        commands: &crate::voice_commands::CommandSet,
+    ) -> Retake<'a> {
+        let mut result = Retake::unchanged(raw);
+        if raw.len() > 8192
+            || raw.contains([
+                '“', '”', '「', '」', '"', '\'', '‘', '’', '『', '』', '\u{60}',
+            ])
+        {
+            return result;
+        }
+        let mut out = String::new();
+        let mut cursor = 0;
+        for m in ALIASES.find_iter(raw) {
+            if m.start() < cursor {
+                continue;
+            }
+            let prefix = raw[..m.start()].trim_end_matches(horizontal);
+            let (alias, term) = TERMS
+                .iter()
+                .copied()
+                .find(|(word, _)| *word == m.as_str())
+                .unwrap();
+            let verb = VERBS
+                .iter()
+                .copied()
+                .find(|word| prefix.ends_with(word))
+                .unwrap_or("");
+            let leader = &prefix[..prefix.len() - verb.len()];
+            let after = &raw[m.end()..];
+            let literal = commands.strip_literal(leader);
+            let context = literal.unwrap_or(leader);
+            let previous = context
+                .rsplit(|c: char| c.is_whitespace() || "，。！？,!?；;".contains(c))
+                .next()
+                .unwrap_or("");
+            if previous.contains(['/', '\\', '@', '#', '=', '_', ':', '.'])
+                || manual.iter().any(|r| r.from == alias && r.to != term)
+            {
+                continue;
+            }
+            let key = (verb, alias);
+            let repeat = repeated(after, verb, term).filter(|_| {
+                !verb.is_empty()
+                    || context.trim().is_empty()
+                    || after.trim_start_matches(pause).starts_with("不对")
+            });
+            let learned = self.counts.get(&key) == Some(&2) && technical_end(after, alias);
+            if repeat.is_none() && !learned {
+                continue;
+            }
+            if let Some(before) = literal {
+                if before.len() >= cursor {
+                    out.push_str(&raw[cursor..before.len()]);
+                    cursor = leader.len();
+                }
+                continue;
+            }
+
+            out.push_str(&raw[cursor..m.start()]);
+            if out.ends_with(han) {
+                out.push(' ');
+            }
+            out.push_str(term);
+            let rest = repeat.unwrap_or(after);
+            if rest.starts_with(han) {
+                out.push(' ');
+            }
+            cursor = raw.len() - rest.len();
+            result.term = Some(term);
+            if repeat.is_some() && !verb.is_empty() {
+                result.evidence.keys.insert(key);
+            }
+        }
+        if cursor != 0 {
+            out.push_str(&raw[cursor..]);
+            result.text = Cow::Owned(out);
+            result.evidence.generation = self.generation;
+        }
+        result
+    }
+}

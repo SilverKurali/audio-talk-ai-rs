@@ -45,6 +45,20 @@
     <control>pointing</control>
   </recommends>
   <releases>
+    <release version="0.6.0" date="2027-01-02">
+      <description>
+        <p>
+          Use custom spoken commands to preview clipboard items, selected text
+          and local file paths. Revise a word or sentence as you dictate and
+          remember repeated corrections on this device.
+        </p>
+        <p>
+          Pick one of six illustrated companions, drag temporary notes into
+          other apps and check microphone levels locally. The updated desktop
+          app and bundled GNOME Shell extension work together.
+        </p>
+      </description>
+    </release>
     <release version="0.5.0" date="2027-01-02">
       <description>
         <p>

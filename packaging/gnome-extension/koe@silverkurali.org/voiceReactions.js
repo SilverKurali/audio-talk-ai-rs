@@ -1,3 +1,9 @@
+export function correctionLabel({state, detail = ''}) {
+    if (state !== 'recording')
+        return '';
+    return detail.startsWith('已倒带 · ') || detail.startsWith('已纠正 · ') ? detail : '';
+}
+
 // The voice service provides a state, not microphone samples. Do not infer
 // loudness or store a transcript here. Consecutive partials share one clock.
 export function voiceReaction(snapshot, correcting) {

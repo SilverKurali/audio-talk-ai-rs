@@ -10,7 +10,7 @@ Comment=Koe Voice Input
 Exec=koe --background
 Icon=org.silverkurali.Koe
 Terminal=false
-Categories=Utility;Audio;
+Categories=Utility;
 X-GNOME-Autostart-enabled=true
 ";
 

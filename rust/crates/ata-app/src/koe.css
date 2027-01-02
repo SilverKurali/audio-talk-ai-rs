@@ -1,0 +1,97 @@
+/* Scoped to Koe, including the shared search and navigation stack. */
+window.koe {
+    --accent-bg-color: #08786c;
+    --accent-fg-color: white;
+    --accent-color: #096b62;
+    --koe-mute: #506768;
+    --koe-mark: #116b63;
+    --koe-light: #d2f0e9;
+    --koe-line: alpha(#103e3b, .12);
+    --koe-ink: #173c3b;
+    --koe-paper: #ffffff;
+    --window-bg-color: #f8faf9;
+    --sidebar-bg-color: #eff4f2;
+}
+window.koe.night {
+    --accent-bg-color: #69dfc7;
+    --accent-fg-color: #102e2d;
+    --accent-color: #74e4ce;
+    --koe-mute: #b2cbc8;
+    --koe-mark: #8cecd5;
+    --koe-light: #214b46;
+    --koe-line: alpha(white,.13);
+    --koe-ink: #f0f9f7;
+    --koe-paper: #253132;
+    --window-bg-color: #171f20;
+    --sidebar-bg-color: #1e2929;
+}
+.koe .koe-wordmark {font-size: 14pt; font-weight: 900; color: var(--koe-ink);}
+.koe .koe-nav row {border-radius: 12px; margin: 2px 5px; padding: 3px 7px;}
+.koe .koe-nav row:selected {background-color: var(--koe-light); color: var(--koe-mark); font-weight: 700;}
+.koe .koe-nav row:selected:hover {background-color: color-mix(in srgb, var(--koe-light), var(--koe-mark) 10%);}
+.koe .koe-nav image {color: var(--koe-mute);}
+.koe .koe-nav row:selected image {color: var(--koe-mark);}
+.koe .koe-sidebar-quit-btn:hover {
+    background-color: alpha(@destructive_bg_color, .14); color: @destructive_color;
+}
+.koe .koe-update-dot {
+    min-width: 8px; min-height: 8px; border-radius: 999px; background-color: var(--accent-bg-color);
+}
+.koe .koe-hero {
+    background: radial-gradient(circle at 87% 0%, #ffefd1 0%, rgba(255,239,209,0) 56%),
+                linear-gradient(115deg, #d5f4ed, #edfbf5);
+    border: 1px solid var(--koe-line);
+    border-radius: 22px;
+    color: var(--koe-ink);
+}
+.koe.night .koe-hero {
+    background: radial-gradient(circle at 94% 5%, #594632, rgba(89,70,50,0) 55%),
+                linear-gradient(115deg, #143f3a, #223435);
+}
+.koe .koe-state {
+    font-size: 9.5pt;
+    font-weight: 750;
+    color: var(--koe-mark);
+    border-radius: 20px;
+    background: alpha(var(--koe-mark),.095);
+    padding: 3px 10px;
+}
+.koe .koe-headline {font-size: 17.5pt; font-weight: 800;}
+.koe .koe-detail {color: var(--koe-mute); font-size: 10.5pt;}
+.koe button.koe-next {
+    padding: 6px 16px; border-radius: 24px;
+    color: var(--accent-fg-color); background: var(--accent-bg-color);
+    font-size: 10pt; font-weight: 700;
+}
+.koe button.koe-next:hover {background: var(--koe-mark);}
+.koe button.koe-next:active {background: color-mix(in srgb, var(--koe-mark), black 10%);}
+.koe .koe-stats {
+    background-color: var(--koe-paper);
+    border-radius: 15px;
+    border: 1px solid var(--koe-line);
+    padding: 10px 0;
+}
+.koe .koe-stat + .koe-stat { border-left: 1px solid var(--koe-line); }
+.koe .koe-stat-value {font-size: 15pt; font-weight: 750; color: var(--koe-ink);}
+.koe .koe-stat-title {color: var(--koe-mute);}
+.koe .koe-live-text {
+    background: var(--koe-paper); color: var(--koe-ink);
+    font-size: 13pt; padding: 14px 18px;
+    border-left: 3px solid var(--koe-mark); border-radius: 0 12px 12px 0;
+}
+.koe .boxed-list {border-radius: 15px;}
+.koe .boxed-list .subtitle {opacity: .77;}
+window.koe.contrast {--koe-line: currentColor;}
+.koe.contrast .koe-hero, .koe.contrast .koe-stats {
+    background: var(--window-bg-color); color: var(--window-fg-color);
+}
+.koe.contrast .koe-nav row:selected {outline: 2px solid currentColor;}
+.koe.contrast .boxed-list .subtitle {opacity: 1;}
+
+.koe .koe-picker > button {padding: 4px 12px; border-radius: 16px;}
+.koe .koe-picker > button:hover {background: alpha(var(--koe-ink),.045);}
+.koe .koe-picker > button > box {padding: 0;}
+.koe .koe-picker-label {color: var(--koe-ink); font-size: 9.5pt; font-weight: 700;}
+.koe .koe-tiles button {border-radius: 12px; padding: 8px 5px;}
+.koe .koe-tiles .picked {background: var(--koe-light); color: var(--koe-mark);}
+.koe .koe-tiles .picked:hover {outline: 2px solid var(--koe-mark);}

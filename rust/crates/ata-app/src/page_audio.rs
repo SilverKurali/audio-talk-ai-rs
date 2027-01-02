@@ -7,7 +7,9 @@ use ata_core::{AppState, AudioRecorderFactory, Config};
 use gtk4::{glib, prelude::*};
 use libadwaita as adw;
 use libadwaita::prelude::*;
+use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 use crate::BackendCommand;
 use crate::viewmodel::apply_audio_patch;
@@ -43,11 +45,89 @@ pub(crate) fn build_audio_device_choices(
         vals.push(current.to_string());
         labels.push(format!("自定义：{current}"));
     }
-    let selected = vals
-        .iter()
-        .position(|v| v == current)
-        .unwrap_or(0) as u32;
+    let selected = vals.iter().position(|v| v == current).unwrap_or(0) as u32;
     (vals, labels, selected)
+}
+
+const CHECK_PROMPT: &str = "用平常的音量说话。只在本机测音量，不保存或发送录音。";
+
+#[derive(Default)]
+struct LevelCheck {
+    samples: u32,
+    peak: u16,
+    clipped: u32,
+    amplified: u32,
+}
+
+impl LevelCheck {
+    fn add(&mut self, block: &[u8], gain: i32) {
+        // Capture before gain to distinguish a hot device from software clipping.
+        for &bytes in block.as_chunks::<2>().0 {
+            let level = i16::from_le_bytes(bytes).unsigned_abs();
+            self.samples += 1;
+            self.peak = self.peak.max(level);
+            self.clipped += u32::from(level >= 32767);
+            self.amplified += u32::from(u32::from(level) * gain.clamp(1, 10) as u32 >= 32767);
+        }
+    }
+
+    fn advice(&self) -> &'static str {
+        if self.peak == 0 {
+            "没有声音，请检查设备和静音开关"
+        } else if self.clipped > 0 {
+            "原声已到上限，建议调低系统输入音量"
+        } else if self.amplified > 0 {
+            "放大后会触顶，建议调低软件增益"
+        } else if self.peak < 330 {
+            "原声偏小，请靠近麦克风再试"
+        } else {
+            "音量正常，没有检测到削波"
+        }
+    }
+
+    fn report(&self) -> String {
+        if self.peak == 0 {
+            return self.advice().into();
+        }
+        let db = 20.0 * (f64::from(self.peak) / 32768.0).log10();
+        format!("{} · 原声峰值 {db:.1} dBFS", self.advice())
+    }
+}
+
+async fn check_levels(
+    factory: &dyn AudioRecorderFactory,
+    state: &AppState,
+    cancel: &CancellationToken,
+) -> String {
+    let voice = state.current_config().voice;
+    let device = (!voice.device.trim().is_empty()).then_some(voice.device.as_str());
+    if cancel.is_cancelled() || state.current_status().state != ata_core::VoiceState::Idle {
+        return "请先结束当前语音输入".into();
+    }
+    let Ok(mut recorder) = factory.start(device, 1) else {
+        return "无法打开麦克风，请检查输入设备".into();
+    };
+    let mut check = LevelCheck::default();
+    let capture = async {
+        let mut block = [0u8; 640];
+        while check.samples < 32_000 {
+            if state.current_status().state != ata_core::VoiceState::Idle {
+                return "语音输入已开始，试音已停止".into();
+            }
+            let Ok(size @ 1..) = recorder.read_chunk(&mut block).await else {
+                return "未收到音频，请检查设备后再试".into();
+            };
+            check.add(&block[..size], voice.gain);
+        }
+        check.report()
+    };
+    let message = tokio::select! {
+        _ = cancel.cancelled() => CHECK_PROMPT.to_owned(),
+        _ = tokio::time::sleep(Duration::from_secs(4)) => "试音超时，请检查设备后再试".into(),
+        message = capture => message,
+    };
+    drop(recorder.stop().await);
+    message
 }
 
 pub(crate) struct AudioPage {
@@ -141,6 +221,21 @@ impl AudioPage {
             .digits(0)
             .build();
 
+        let check_row = adw::ActionRow::builder()
+            .title("本机试音")
+            .subtitle(CHECK_PROMPT)
+            .build();
+        let check_button = gtk4::Button::builder()
+            .label("试音 2 秒")
+            .valign(gtk4::Align::Center)
+            .css_classes(["pill"])
+            .build();
+        check_row.add_prefix(&gtk4::Image::from_icon_name(
+            "audio-input-microphone-symbolic",
+        ));
+        check_row.add_suffix(&check_button);
+        check_row.set_activatable_widget(Some(&check_button));
+        tuning_group.add(&check_row);
         tuning_group.add(&gain_row);
         tuning_group.add(&stop_delay_row);
         content.append(&tuning_group);
@@ -189,6 +284,63 @@ impl AudioPage {
 
         page.apply_config_to_widgets_inner(&initial_cfg, true);
         page.refresh_devices(false);
+
+        let task = Rc::new(RefCell::new(None::<CancellationToken>));
+        let reset = {
+            let task = task.clone();
+            let row = check_row.downgrade();
+            move || {
+                if let Some(cancel) = task.borrow().as_ref() {
+                    cancel.cancel();
+                }
+                if let Some(row) = row.upgrade() {
+                    row.set_subtitle(CHECK_PROMPT);
+                }
+            }
+        };
+        let unmap = reset.clone();
+        check_row.connect_unmap(move |_| unmap());
+        let gain_changed = reset.clone();
+        page.gain_row.connect_value_notify(move |_| gain_changed());
+        page.device_row.connect_selected_notify(move |_| reset());
+        let weak = Rc::downgrade(&page);
+        let check_row = check_row.downgrade();
+        check_button.connect_clicked(move |button| {
+            let Some(check_row) = check_row.upgrade() else {
+                return;
+            };
+            if let Some(cancel) = task.borrow().as_ref() {
+                cancel.cancel();
+                return;
+            }
+            let Some(page) = weak.upgrade() else {
+                return;
+            };
+            let cancel = CancellationToken::new();
+            task.replace(Some(cancel.clone()));
+            check_row.set_subtitle("正在试音，请说一句话…");
+            button.set_label("停止");
+            let (tx, rx) = async_channel::bounded(1);
+            let factory = page.recorder_factory.clone();
+            let state = page.state.clone();
+            page.tokio_handle.spawn(async move {
+                let _ = tx
+                    .send(check_levels(factory.as_ref(), &state, &cancel).await)
+                    .await;
+            });
+            let row = check_row;
+            let button = button.clone();
+            let task = task.clone();
+            glib::MainContext::default().spawn_local(async move {
+                let result = rx
+                    .recv()
+                    .await
+                    .unwrap_or_else(|_| "试音中断，请重试".into());
+                let cancelled = task.take().is_some_and(|token| token.is_cancelled());
+                row.set_subtitle(if cancelled { CHECK_PROMPT } else { &result });
+                button.set_label("试音 2 秒");
+            });
+        });
 
         // Selecting a detected device updates custom_device_row and persists immediately.
         {
@@ -412,6 +564,29 @@ impl AudioPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mic_probe_separates_silence_hardware_and_software_clipping() {
+        let mut check = LevelCheck::default();
+        check.add(&[0; 320], 4);
+        assert_eq!(check.advice(), "没有声音，请检查设备和静音开关");
+        let mut loud = LevelCheck::default();
+        for sample in [12000_i16, -12000] {
+            loud.add(&sample.to_le_bytes(), 4);
+        }
+        assert!(loud.advice().contains("软件增益"));
+        assert_eq!(loud.clipped, 0);
+        assert_eq!(loud.amplified, 2);
+        let mut raw = LevelCheck::default();
+        for sample in [i16::MIN, i16::MAX] {
+            raw.add(&sample.to_le_bytes(), 1);
+        }
+        assert_eq!(raw.clipped, 2);
+        assert!(raw.advice().contains("系统输入音量"));
+        let mut clear = LevelCheck::default();
+        clear.add(&[1, 32, 0, 12], 0);
+        assert!(clear.advice().contains("正常"));
+    }
 
     #[test]
     fn audio_device_choices_preserve_unknown_custom_device_and_select_default_when_empty() {

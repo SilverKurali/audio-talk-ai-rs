@@ -57,8 +57,17 @@ enum NativeToggleOutcome {
     Fallback { try_position: bool },
 }
 
-fn serialize_native_popup_payload(grouped: &GroupedItems) -> Option<String> {
-    let payload = NativePopupPayload::from_grouped(grouped);
+fn serialize_native_popup_payload(grouped: &GroupedItems, auto_paste: bool) -> Option<String> {
+    #[derive(serde::Serialize)]
+    struct Popup {
+        #[serde(flatten)]
+        items: NativePopupPayload,
+        file_auto_paste: bool,
+    }
+    let payload = Popup {
+        items: NativePopupPayload::from_grouped(grouped),
+        file_auto_paste: auto_paste,
+    };
     match serde_json::to_string(&payload) {
         Ok(json) => Some(json),
         Err(err) => {
@@ -72,6 +81,7 @@ const KNOWN_SUBPAGE_TAGS: &[&str] = &[
     "clipboard-settings",
     "accuracy-context",
     "accuracy-hotwords",
+    "accuracy-commands",
     "accuracy-replacements",
     "system-logs",
 ];
@@ -195,33 +205,6 @@ pub(crate) fn clipboard_sync_cmd_on_config_change(
     Some(ClipboardBridgeCmd::SyncConfig {
         enabled: next.enabled,
     })
-}
-
-fn ensure_sidebar_quit_css() {
-    static INIT: std::sync::Once = std::sync::Once::new();
-    INIT.call_once(|| {
-        let Some(display) = gdk::Display::default() else {
-            return;
-        };
-        let provider = gtk4::CssProvider::new();
-        provider.load_from_string(
-            ".koe-sidebar-quit-btn:hover { \
-                background-color: alpha(@destructive_bg_color, 0.14); \
-                color: @destructive_color; \
-            } \
-            .koe-update-dot { \
-                min-width: 8px; \
-                min-height: 8px; \
-                border-radius: 999px; \
-                background-color: @accent_bg_color; \
-            }",
-        );
-        gtk4::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-    });
 }
 
 impl AppUi {
@@ -362,7 +345,6 @@ fn build_primary_ui(
     start_background: bool,
 ) -> Rc<AppUi> {
     koe_copylite_ui::ensure_css_loaded();
-    ensure_sidebar_quit_css();
 
     let hold_guard = Rc::new(RefCell::new(Some(app.hold())));
     let config_save_lock = Arc::new(tokio::sync::Mutex::new(()));
@@ -371,11 +353,12 @@ fn build_primary_ui(
     let initial_cfg = hooks.state.current_config();
     let initial_status = hooks.state.current_status();
     let initial_partial = hooks.state.current_partial_text();
-    let initial_snapshot = ShellSnapshot::from_parts(
+    let initial_snapshot = ShellSnapshot::from_live(
         initial_doctor.healthy(),
         &initial_status,
         &initial_partial,
         &initial_cfg,
+        &hooks.state,
     );
 
     let (snapshot_tx, snapshot_rx) = watch::channel(initial_snapshot);
@@ -459,6 +442,8 @@ fn build_primary_ui(
         .content(&toast_overlay)
         .build();
 
+    crate::appearance::style(&window);
+
     // Close button hides to background instead of quitting the voice engine.
     window.connect_close_request(|win| {
         win.set_visible(false);
@@ -473,6 +458,7 @@ fn build_primary_ui(
     let popup_toggle_gen: Rc<Cell<u64>> = Rc::new(Cell::new(0));
 
     let refresh_clipboard_views: Rc<dyn Fn()> = {
+        let state = Arc::clone(&hooks.state);
         let store = Arc::clone(&hooks.clipboard_store);
         let handle = hooks.tokio_handle.clone();
         let page_slot = Rc::clone(&clipboard_page_weak_slot);
@@ -485,6 +471,7 @@ fn build_primary_ui(
                 let res = store.list_grouped().map_err(|err| err.to_string());
                 let _ = tx.send_blocking(res);
             });
+            let auto_paste = state.current_config().clipboard.auto_paste;
             let page_slot = Rc::clone(&page_slot);
             let popup_slot = Rc::clone(&popup_slot);
             let clip_tx = clip_tx.clone();
@@ -499,7 +486,9 @@ fn build_primary_ui(
                         {
                             popup.set_items(&grouped);
                         }
-                        if let Some(items_json) = serialize_native_popup_payload(&grouped) {
+                        if let Some(items_json) =
+                            serialize_native_popup_payload(&grouped, auto_paste)
+                        {
                             let _ = clip_tx
                                 .send(ClipboardBridgeCmd::UpdateNativePopup { items_json });
                         }
@@ -631,6 +620,12 @@ fn build_primary_ui(
         .build();
 
     let sidebar_header = adw::HeaderBar::new();
+    let brand = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
+    brand.append(&crate::appearance::mascot(32));
+    let wordmark = gtk4::Label::new(Some("Koe"));
+    wordmark.add_css_class("koe-wordmark");
+    brand.append(&wordmark);
+    sidebar_header.set_title_widget(Some(&brand));
     sidebar_header.pack_start(&search_toggle_btn);
     sidebar_header.pack_end(&menu_btn);
 
@@ -649,11 +644,11 @@ fn build_primary_ui(
         .sync_create()
         .build();
 
-    // 7-item grouped navigation sidebar matching GNOME 51 Settings.
+    // Grouped navigation sidebar matching GNOME 51 Settings.
     let sidebar_list = gtk4::ListBox::builder()
         .selection_mode(gtk4::SelectionMode::Single)
         .activate_on_single_click(true)
-        .css_classes(["navigation-sidebar"])
+        .css_classes(["navigation-sidebar", "koe-nav"])
         .build();
 
     sidebar_list.set_header_func(|row, before| {
@@ -719,7 +714,7 @@ fn build_primary_ui(
     let results_list = gtk4::ListBox::builder()
         .selection_mode(gtk4::SelectionMode::None)
         .activate_on_single_click(true)
-        .css_classes(["navigation-sidebar"])
+        .css_classes(["navigation-sidebar", "koe-nav"])
         .build();
     let results_empty_label = gtk4::Label::builder()
         .label("未找到匹配的设置项")
@@ -820,7 +815,7 @@ fn build_primary_ui(
     // Weak slot for doctor banner callback (zero Rc cycles).
     let ui_weak_slot: Rc<RefCell<Option<Weak<AppUi>>>> = Rc::new(RefCell::new(None));
 
-    // Build all 7 content pages + 4 NavigationView subpages.
+    // Share the navigation stack between search and voice-page shortcuts.
     let open_diag_cb: Rc<dyn Fn()> = {
         let ui_slot = Rc::clone(&ui_weak_slot);
         Rc::new(move || {
@@ -839,6 +834,14 @@ fn build_primary_ui(
         })
     };
 
+    let commands_cb: Rc<dyn Fn()> = {
+        let ui_slot = Rc::clone(&ui_weak_slot);
+        Rc::new(move || {
+            if let Some(ui) = ui_slot.borrow().as_ref().and_then(Weak::upgrade) {
+                ui.navigate_to("accuracy", Some("accuracy-commands"));
+            }
+        })
+    };
     let voice_page = VoicePage::new(
         hooks.state.clone(),
         &initial_doctor,
@@ -851,6 +854,7 @@ fn build_primary_ui(
         hooks.tokio_handle.clone(),
         open_diag_cb,
         open_asr_cb,
+        commands_cb,
     );
 
     let audio_page = AudioPage::new(
@@ -864,6 +868,10 @@ fn build_primary_ui(
         hooks.tokio_handle.clone(),
     );
 
+    let on_open_commands: Rc<dyn Fn()> = {
+        let nav_ref = nav_view.clone();
+        Rc::new(move || push_subpage_by_tag_safe(&nav_ref, "accuracy-commands"))
+    };
     let on_open_context: Rc<dyn Fn()> = {
         let nav_ref = nav_view.clone();
         Rc::new(move || push_subpage_by_tag_safe(&nav_ref, "accuracy-context"))
@@ -884,6 +892,7 @@ fn build_primary_ui(
         window.clone(),
         toast_overlay.clone(),
         hooks.tokio_handle.clone(),
+        on_open_commands,
         on_open_context,
         on_open_hotwords,
         on_open_replacements,
@@ -907,6 +916,7 @@ fn build_primary_ui(
     );
 
     let toggle_clipboard_popup: Rc<dyn Fn(bool)> = {
+        let state = Arc::clone(&hooks.state);
         let store = Arc::clone(&hooks.clipboard_store);
         let handle = hooks.tokio_handle.clone();
         let clip_tx = clip_cmd_tx.clone();
@@ -925,6 +935,7 @@ fn build_primary_ui(
                 return;
             }
 
+            let auto_paste = state.current_config().clipboard.auto_paste;
             let my_gen = gen_ref.get().wrapping_add(1);
             gen_ref.set(my_gen);
             let store = Arc::clone(&store);
@@ -957,7 +968,7 @@ fn build_primary_ui(
                     return;
                 }
 
-                let items_json = serialize_native_popup_payload(&grouped)
+                let items_json = serialize_native_popup_payload(&grouped, auto_paste)
                     .unwrap_or_else(|| "{\"pinned\":[],\"recent\":[]}".to_string());
                 let (reply_tx, reply_rx) = tokio::sync::oneshot::channel();
                 let sent = clip_tx
@@ -1109,7 +1120,7 @@ fn build_primary_ui(
         on_update_badge,
     );
 
-    // Register all 8 static root pages and 5 subpages once with Libadwaita NavigationView
+    // Register all 8 static root pages and 6 subpages once with Libadwaita NavigationView
     // so replace_with_tags / push_by_tag remain reliable even during active pop transitions.
     for page in [
         &voice_page.nav_page,
@@ -1122,6 +1133,7 @@ fn build_primary_ui(
         &about_page.nav_page,
         &clipboard_page.settings_subpage,
         &accuracy_page.context_subpage,
+        &accuracy_page.commands.page,
         &accuracy_page.hotwords_subpage,
         &accuracy_page.replacements_subpage,
         &system_page.logs_subpage,
@@ -1190,7 +1202,18 @@ fn build_primary_ui(
                 return;
             }
             let (name, _) = page_name_and_title_for_index(row.index());
-            ui_ref.navigate_to(name, None);
+            // Leaving search mode re-selects the parent in the sidebar. A
+            // selection notification must not pop the editor we just opened.
+            // An explicit click on that parent still activates it below.
+            let root = ui_ref
+                .nav_view
+                .navigation_stack()
+                .item(0)
+                .and_downcast::<adw::NavigationPage>()
+                .and_then(|page| page.tag());
+            if root.as_deref() != Some(name) {
+                ui_ref.navigate_to(name, None);
+            }
         });
     }
     {
@@ -1747,7 +1770,7 @@ fn spawn_snapshot_aggregator(
                        partial: &str,
                        cfg: &Config,
                        doctor: &DoctorReport| {
-            let next = ShellSnapshot::from_parts(doctor.healthy(), status, partial, cfg);
+            let next = ShellSnapshot::from_live(doctor.healthy(), status, partial, cfg, &state);
             if *snapshot_tx.borrow() != next {
                 snapshot_tx.send_replace(next);
             }
@@ -1910,6 +1933,17 @@ mod tests {
     use crate::viewmodel::{VoiceDoubaoForm, apply_doubao_patch, apply_voice_control_patch};
 
     use super::*;
+
+    #[test]
+    fn popup_payload_carries_the_clipboard_paste_choice() {
+        for auto_paste in [false, true] {
+            let raw = serialize_native_popup_payload(&GroupedItems::default(), auto_paste).unwrap();
+            let value: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            assert_eq!(value["file_auto_paste"], auto_paste);
+            assert_eq!(value["pinned"], serde_json::json!([]));
+            assert_eq!(value["recent"], serde_json::json!([]));
+        }
+    }
 
     #[tokio::test]
     async fn serialized_config_mutations_preserve_both_concurrent_toggles() {
@@ -2109,6 +2143,18 @@ mod tests {
         assert!(should_bubble_escape_close_search(gdk::Key::Escape, true));
         assert!(!should_bubble_escape_close_search(gdk::Key::Escape, false));
         assert!(!should_bubble_escape_close_search(gdk::Key::Return, true));
+    }
+
+    #[test]
+    fn command_search_targets_the_editor_including_common_transcriptions() {
+        for query in ["猫猫", "帮我戴上", "自定义称呼", "commands"] {
+            let hit = resolve_search_activate_target(query).expect("command settings");
+            assert_eq!(
+                navigation_target_tags(hit.page_id, hit.subpage_tag),
+                ["accuracy", "accuracy-commands"],
+                "{query}"
+            );
+        }
     }
 
     #[test]

@@ -396,6 +396,37 @@ impl AudioRecorderFactory for WaylandRecorderFactory {
 mod tests {
     use super::*;
 
+    // Explicit hardware check only. Consume raw audio in memory, never write,
+    // transcribe, or print the microphone stream.
+    #[tokio::test]
+    #[ignore = "uses the machine's default microphone for one second"]
+    async fn live_microphone_levels() {
+        let mut recorder = WaylandRecorderFactory.start(None, 1).unwrap();
+        let backend = recorder.backend_name().to_string();
+        let mut block = [0_u8; 640];
+        let (mut count, mut squares, mut peak, mut clipped) = (0, 0_u64, 0, 0);
+        let deadline = std::time::Duration::from_secs(4);
+        let captured = tokio::time::timeout(deadline, async {
+            while count < 16_000 {
+                let len = recorder.read_chunk(&mut block).await.unwrap();
+                assert!(len > 0 && len.is_multiple_of(2));
+                for &pair in block[..len].as_chunks::<2>().0 {
+                    let amplitude = i16::from_le_bytes(pair).unsigned_abs();
+                    count += 1;
+                    squares += u64::from(amplitude).pow(2);
+                    peak = peak.max(amplitude);
+                    clipped += u32::from(amplitude >= 32_767);
+                }
+            }
+        })
+        .await;
+        drop(recorder.stop().await.unwrap());
+        captured.expect("no complete second of microphone audio");
+        let rms = (squares as f64 / f64::from(count)).sqrt();
+        eprintln!("{backend}: {count} samples, peak {peak}, RMS {rms:.2}, clipped {clipped}");
+        assert!(peak > 0 && clipped < count, "silent or saturated input");
+    }
+
     #[test]
     fn apply_gain_clamps_extremes_and_handles_odd_length_safely() {
         let mut buf = vec![0x00, 0x40, 0x00, 0xC0, 0x7F];

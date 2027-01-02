@@ -22,9 +22,8 @@ use crate::window::persist_config_mutation_serialized;
 
 pub(crate) struct VoicePage {
     pub nav_page: adw::NavigationPage,
-    doctor_banner: adw::Banner,
-    state_badge: gtk4::Label,
-    detail_label: gtk4::Label,
+    home: crate::voice_home::VoiceHome,
+    healthy: Cell<bool>,
     countdown_label: gtk4::Label,
     partial_label: gtk4::Label,
     cancel_btn: gtk4::Button,
@@ -67,65 +66,28 @@ impl VoicePage {
         tokio_handle: tokio::runtime::Handle,
         on_open_diagnostics: Rc<dyn Fn()>,
         on_open_asr: Rc<dyn Fn()>,
+        on_open_commands: Rc<dyn Fn()>,
     ) -> Rc<Self> {
         let root = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
             .spacing(0)
             .build();
 
-        let doctor_banner = adw::Banner::builder()
-            .title("环境诊断发现必需项未就绪，语音热键已暂停")
-            .button_label("前往环境诊断")
-            .revealed(!initial_doctor.healthy())
-            .build();
-        {
-            let cb = on_open_diagnostics;
-            doctor_banner.connect_button_clicked(move |_| cb());
-        }
-        root.append(&doctor_banner);
-
         let content = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Vertical)
-            .spacing(18)
-            .margin_top(18)
+            .spacing(15)
+            .margin_top(10)
             .margin_bottom(24)
             .margin_start(18)
             .margin_end(18)
             .build();
 
         // ── Live status card ─────────────────────────────────────────────
-        let status_card = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(10)
-            .margin_top(2)
-            .css_classes(["card"])
-            .build();
-
-        let status_inner = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Vertical)
-            .spacing(8)
-            .margin_top(14)
-            .margin_bottom(14)
-            .margin_start(16)
-            .margin_end(16)
-            .build();
-
-        let status_top = gtk4::Box::builder()
-            .orientation(gtk4::Orientation::Horizontal)
-            .spacing(10)
-            .build();
-
-        let state_badge = gtk4::Label::builder()
-            .label("待机")
-            .css_classes(["heading"])
-            .build();
-        let detail_label = gtk4::Label::builder()
-            .label("等待热键")
-            .xalign(0.0)
-            .hexpand(true)
-            .wrap(true)
-            .css_classes(["dim-label"])
-            .build();
+        let home = crate::voice_home::VoiceHome::new(
+            on_open_diagnostics,
+            on_open_asr.clone(),
+            on_open_commands,
+        );
         let countdown_label = gtk4::Label::builder()
             .visible(false)
             .css_classes(["numeric", "dim-label"])
@@ -154,35 +116,32 @@ impl VoicePage {
             });
         }
 
-        status_top.append(&state_badge);
-        status_top.append(&detail_label);
-        status_top.append(&countdown_label);
-        status_top.append(&cancel_btn);
-        status_top.append(&retry_btn);
-        status_inner.append(&status_top);
+        home.controls.append(&countdown_label);
+        home.controls.append(&cancel_btn);
+        home.controls.append(&retry_btn);
+        content.append(&home.card);
 
         let partial_label = gtk4::Label::builder()
             .xalign(0.0)
             .wrap(true)
             .visible(false)
-            .css_classes(["body"])
+            .wrap_mode(gtk4::pango::WrapMode::WordChar)
+            .css_classes(["koe-live-text"])
             .build();
-        status_inner.append(&partial_label);
-
-        status_card.append(&status_inner);
-        content.append(&status_card);
+        content.append(&partial_label);
 
         // ── Usage metrics strip ──────────────────────────────────────────
         let stats_grid = gtk4::Box::builder()
             .orientation(gtk4::Orientation::Horizontal)
-            .spacing(10)
+            .spacing(0)
+            .css_classes(["koe-stats"])
             .homogeneous(true)
             .build();
 
-        let (sessions_box, sessions_value) = build_stat_tile("总次数", "0");
-        let (chars_box, chars_value) = build_stat_tile("总字数", "0");
-        let (avg_box, avg_cpm_value) = build_stat_tile("平均语速", "0 字/分");
-        let (recent_box, recent_cpm_value) = build_stat_tile("最近语速", "0 字/分");
+        let (sessions_box, sessions_value) = build_stat_tile("累计转写", "0");
+        let (chars_box, chars_value) = build_stat_tile("输入字数", "0");
+        let (avg_box, avg_cpm_value) = build_stat_tile("平均字 / 分", "—");
+        let (recent_box, recent_cpm_value) = build_stat_tile("上次字 / 分", "—");
         stats_grid.append(&sessions_box);
         stats_grid.append(&chars_box);
         stats_grid.append(&avg_box);
@@ -196,23 +155,22 @@ impl VoicePage {
             .use_markup(false)
             .activatable(true)
             .build();
+        active_engine_row.add_prefix(&gtk4::Image::from_icon_name("audio-card-symbolic"));
         active_engine_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
         engine_group.add(&active_engine_row);
         content.append(&engine_group);
 
         // ── Voice Control PreferencesGroup (4 clean rows) ────────────────
         let control_group = adw::PreferencesGroup::builder()
-            .title("语音控制")
-            .description("全局唤醒热键、录音模式与自动上屏；设备与词库请在左侧对应分区调整")
+            .title("输入偏好")
             .build();
 
         let enabled_row = adw::SwitchRow::builder()
             .title("启用语音输入")
-            .subtitle("关闭后暂停全局热键监听")
             .build();
         let auto_submit_row = adw::SwitchRow::builder()
             .title("自动上屏")
-            .subtitle("识别完成后通过 /dev/uinput Shift+Insert 自动粘贴到当前输入框")
+            .subtitle("关闭后，识别结果只复制到剪贴板")
             .build();
 
         let hotkey_value = Rc::new(RefCell::new("F9".to_string()));
@@ -222,7 +180,7 @@ impl VoicePage {
             .css_classes(["monospace", "heading"])
             .build();
         let capture_btn = gtk4::Button::builder()
-            .label("按键捕获")
+            .label("更改")
             .valign(gtk4::Align::Center)
             .build();
         let hotkey_suffix = gtk4::Box::builder()
@@ -234,15 +192,15 @@ impl VoicePage {
 
         let hotkey_row = adw::ActionRow::builder()
             .title("语音热键")
-            .subtitle("支持功能键、组合键或修饰键组合（如 F9、Alt+F8、Alt+Super）")
+            .subtitle("可使用功能键或组合键，例如 Alt+F8")
             .build();
         hotkey_row.add_suffix(&hotkey_suffix);
 
         let mode_row = adw::ComboRow::builder()
             .title("录音模式")
             .model(&gtk4::StringList::new(&[
-                "按键切换 (toggle)",
-                "按住说话 (hold)",
+                "按一次开始，再按一次停止",
+                "按住说话，松开停止",
             ]))
             .build();
 
@@ -275,9 +233,8 @@ impl VoicePage {
 
         let page = Rc::new(Self {
             nav_page,
-            doctor_banner,
-            state_badge,
-            detail_label,
+            home,
+            healthy: Cell::new(initial_doctor.healthy()),
             countdown_label,
             partial_label,
             cancel_btn,
@@ -342,20 +299,12 @@ impl VoicePage {
     }
 
     pub fn update_doctor(&self, report: &DoctorReport) {
-        self.doctor_banner.set_revealed(!report.healthy());
+        self.healthy.set(report.healthy());
+        self.home.sync(&self.state.current_config(), &self.state.current_status(), self.healthy.get());
     }
 
     pub fn update_status(&self, status: &VoiceStatus) {
-        let badge = match status.state {
-            VoiceState::Idle => "待机",
-            VoiceState::Connecting => "连接中",
-            VoiceState::Recording => "录音中",
-            VoiceState::StoppingDelayed => "即将停止",
-            VoiceState::Stopping => "识别中",
-            VoiceState::Error => "出错",
-        };
-        self.state_badge.set_text(badge);
-        self.detail_label.set_text(&status.detail);
+        self.home.sync(&self.state.current_config(), status, self.healthy.get());
 
         let show_cancel = matches!(
             status.state,
@@ -378,13 +327,15 @@ impl VoicePage {
     }
 
     pub fn update_partial_text(&self, text: &str) {
-        let (corrected, _) = ata_core::rewind::correct_times(text);
+        let retake = self.state.resay(text);
+        let (corrected, _) =
+            ata_core::rewind::correct_times_with(&retake.text, &self.state.commands());
         let trimmed = corrected.trim();
         if trimmed.is_empty() {
             self.partial_label.set_text("");
             self.partial_label.set_visible(false);
         } else {
-            self.partial_label.set_text(&format!("实时识别：{trimmed}"));
+            self.partial_label.set_text(trimmed);
             self.partial_label.set_visible(true);
         }
     }
@@ -403,13 +354,14 @@ impl VoicePage {
         } else {
             0
         };
-        self.avg_cpm_value.set_text(&format!("{avg_cpm} 字/分"));
-        self.recent_cpm_value
-            .set_text(&format!("{recent_cpm} 字/分"));
+        let rate = |cpm: u64| if cpm == 0 { "—".into() } else { cpm.to_string() };
+        self.avg_cpm_value.set_text(&rate(avg_cpm));
+        self.recent_cpm_value.set_text(&rate(recent_cpm));
     }
 
     pub fn apply_config_to_widgets(&self, cfg: &Config) {
         self.suppress_signals.set(true);
+        self.home.sync(cfg, &self.state.current_status(), self.healthy.get());
         self.active_engine_row
             .set_subtitle(&active_engine_display_subtitle(cfg));
         self.enabled_row.set_active(cfg.voice.enabled);
@@ -532,30 +484,21 @@ impl VoicePage {
 fn build_stat_tile(title: &str, value: &str) -> (gtk4::Box, gtk4::Label) {
     let tile = gtk4::Box::builder()
         .orientation(gtk4::Orientation::Vertical)
-        .spacing(4)
-        .css_classes(["card"])
-        .build();
-    let inner = gtk4::Box::builder()
-        .orientation(gtk4::Orientation::Vertical)
-        .spacing(4)
-        .margin_top(10)
-        .margin_bottom(10)
-        .margin_start(12)
-        .margin_end(12)
+        .spacing(2)
+        .css_classes(["koe-stat"])
         .build();
     let val_lbl = gtk4::Label::builder()
         .label(value)
-        .xalign(0.0)
-        .css_classes(["title-3", "numeric"])
+        .xalign(0.5)
+        .css_classes(["numeric", "koe-stat-value"])
         .build();
     let title_lbl = gtk4::Label::builder()
         .label(title)
-        .xalign(0.0)
-        .css_classes(["caption", "dim-label"])
+        .xalign(0.5)
+        .css_classes(["caption", "koe-stat-title"])
         .build();
-    inner.append(&val_lbl);
-    inner.append(&title_lbl);
-    tile.append(&inner);
+    tile.append(&val_lbl);
+    tile.append(&title_lbl);
     (tile, val_lbl)
 }
 

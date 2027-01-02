@@ -10,11 +10,11 @@ if [[ ! -f "${SPEC_FILE}" ]]; then
     exit 1
 fi
 
-for cmd in rpmbuild tar cargo rustc; do
+for cmd in rpmbuild tar cargo rustc magick; do
     if ! command -v "${cmd}" >/dev/null 2>&1; then
         echo "Error: required tool '${cmd}' is not installed." >&2
         echo "On Fedora 44-45, install build dependencies with:" >&2
-        echo "  sudo dnf install -y rpm-build cargo rust gtk4-devel libadwaita-devel" >&2
+        echo "  sudo dnf install -y rpm-build cargo rust gtk4-devel libadwaita-devel ImageMagick" >&2
         exit 1
     fi
 done

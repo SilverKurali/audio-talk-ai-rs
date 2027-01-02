@@ -9,8 +9,12 @@ export const companions = [
     {id: 'grok', name: 'Grok', action: '一锤定音'},
 ];
 
-export const companionFor = id => companions.find(c => c.id === id) ?? companions[0];
-export const animationSlot = commands => commands.findIndex(c => c.startsWith('猫'));
+export const selectableCompanion = id => companions.find(c => c.id === id);
+export const companionFor = id => selectableCompanion(id) ?? companions[0];
+// New clients send the intent separately, regardless of nickname or wording.
+export const animationSlot = (commands, animated) => Array.isArray(animated)
+    ? commands.findIndex((_, i) => animated[i] === true)
+    : commands.findIndex(c => c.startsWith('猫'));
 
 const mix = (from, to, s) => from + (to - from) * s;
 const smooth = u => u <= 0 ? 0 : u >= 1 ? 1 : u * u * (3 - 2 * u);

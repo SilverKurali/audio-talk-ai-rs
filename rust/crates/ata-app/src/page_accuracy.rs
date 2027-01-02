@@ -8,6 +8,7 @@ use gtk4::{gio, glib, prelude::*};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use crate::page_commands::CommandEditor;
 use crate::viewmodel::{
     MAX_HOTWORDS, VIBE_CODING_HOTWORDS, VIBE_CODING_REPLACEMENTS, apply_accuracy_patch,
     apply_context_prompt_patch, apply_hotwords_patch, apply_replacements_patch,
@@ -21,11 +22,14 @@ pub(crate) const HOTWORDS_PRESET_BTN_LABEL: &str = "+ Vibe Coding 词库";
 
 pub(crate) struct AccuracyPage {
     pub nav_page: adw::NavigationPage,
+    pub commands: Rc<CommandEditor>,
     pub context_subpage: adw::NavigationPage,
     pub hotwords_subpage: adw::NavigationPage,
     pub replacements_subpage: adw::NavigationPage,
     enable_ddc_row: adw::SwitchRow,
     tidy_text_row: adw::SwitchRow,
+    resay_row: adw::SwitchRow,
+    remember_row: adw::SwitchRow,
     recent_context_row: adw::SpinRow,
     context_nav_row: adw::ActionRow,
     hotwords_nav_row: adw::ActionRow,
@@ -58,6 +62,7 @@ impl AccuracyPage {
         parent_window: adw::ApplicationWindow,
         toast_overlay: adw::ToastOverlay,
         tokio_handle: tokio::runtime::Handle,
+        on_open_commands: Rc<dyn Fn()>,
         on_open_context: Rc<dyn Fn()>,
         on_open_hotwords: Rc<dyn Fn()>,
         on_open_replacements: Rc<dyn Fn()>,
@@ -87,6 +92,21 @@ impl AccuracyPage {
             .title("本地句子整洁与术语校正")
             .subtitle("零延迟清理句首残留口水词、修正中英标点空格，并按热词表规范英文大小写")
             .build();
+        let resay_row = adw::SwitchRow::builder()
+            .title("重说纠错")
+            .subtitle("说「切换到微蓝，Wayland」，就能修正刚才的词。成功纠正两次后，相同用法会自动改正。")
+            .build();
+        let remember_row = adw::SwitchRow::builder()
+            .title("长期记住纠错")
+            .subtitle("只在本机保存内置词对、用法和次数。关闭后清空记录，只记到退出。")
+            .build();
+        let forget_resay = gtk4::Button::builder()
+            .label("清空纠错记忆")
+            .tooltip_text("只清除重说学到的词，不影响手动替换表和语音上文")
+            .valign(gtk4::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        resay_row.add_suffix(&forget_resay);
         let recent_context_row = adw::SpinRow::builder()
             .title("上下文记忆轮数（dialog_ctx）")
             .subtitle("自动附带最近 N 条转写作为豆包 2.0 上文（0=关闭，推荐 5）")
@@ -109,13 +129,21 @@ impl AccuracyPage {
 
         opt_group.add(&enable_ddc_row);
         opt_group.add(&tidy_text_row);
+        opt_group.add(&resay_row);
+        opt_group.add(&remember_row);
         opt_group.add(&recent_context_row);
         root_content.append(&opt_group);
 
-        let editor_group = adw::PreferencesGroup::builder()
-            .title("语境与热词")
-            .description("点按进入独立编辑器维护领域提示词和自定义专业术语词库")
+        let commands = CommandEditor::new(&initial_cfg.voice.commands);
+        let editor_group = adw::PreferencesGroup::builder().title("口令与词库").build();
+        let commands_nav_row = adw::ActionRow::builder()
+            .title("自定义语音口令")
+            .subtitle("改搭档称呼和整句口令，试试看会触发什么")
+            .activatable(true)
             .build();
+        commands_nav_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+        commands_nav_row.connect_activated(move |_| on_open_commands());
+        editor_group.add(&commands_nav_row);
 
         let context_nav_row = adw::ActionRow::builder()
             .title("领域提示词")
@@ -404,11 +432,14 @@ impl AccuracyPage {
             format_replacements_text(&initial_cfg.voice.replacements);
         let page = Rc::new(Self {
             nav_page,
+            commands,
             context_subpage,
             hotwords_subpage,
             replacements_subpage,
             enable_ddc_row,
             tidy_text_row,
+            resay_row,
+            remember_row,
             recent_context_row,
             context_nav_row,
             hotwords_nav_row,
@@ -441,6 +472,21 @@ impl AccuracyPage {
             .set_text(&initial_replacements_text);
         page.apply_config_to_widgets(&initial_cfg);
 
+        let weak = Rc::downgrade(&page);
+        page.commands.save.connect_clicked(move |_| {
+            let Some(page) = weak.upgrade() else { return };
+            let commands = page.commands.values();
+            page.persist_mutation(
+                move |current| {
+                    commands.compile()?;
+                    let mut next = current.clone();
+                    next.voice.commands = commands;
+                    Ok(next)
+                },
+                Some("语音口令已保存，下次录音生效".into()),
+            );
+        });
+
         // Navigation row triggers.
         page.context_nav_row.connect_activated(move |_| {
             (on_open_context)();
@@ -467,6 +513,59 @@ impl AccuracyPage {
                 if !p.suppress_signals.get() {
                     p.persist_accuracy_toggles();
                 }
+            });
+        }
+        {
+            let p = Rc::clone(&page);
+            page.resay_row.connect_active_notify(move |row| {
+                if !p.suppress_signals.get() {
+                    let active = row.is_active();
+                    p.persist_mutation(
+                        move |current| {
+                            let mut next = current.clone();
+                            next.voice.resay = active;
+                            Ok(next)
+                        },
+                        None,
+                    );
+                }
+            });
+        }
+        {
+            let p = Rc::clone(&page);
+            page.remember_row.connect_active_notify(move |row| {
+                if !p.suppress_signals.get() {
+                    let active = row.is_active();
+                    p.persist_mutation(
+                        move |current| {
+                            let mut next = current.clone();
+                            next.voice.remember_resay = active;
+                            Ok(next)
+                        },
+                        None,
+                    );
+                }
+            });
+        }
+        {
+            let state = page.state.clone();
+            let toast = page.toast_overlay.clone();
+            let runtime = page.tokio_handle.clone();
+            forget_resay.connect_clicked(move |button| {
+                let state = state.clone();
+                let toast = toast.clone();
+                let button = button.clone();
+                button.set_sensitive(false);
+                let result = runtime.spawn_blocking(move || state.clear_resay());
+                glib::MainContext::default().spawn_local(async move {
+                    let message = if matches!(result.await, Ok(true)) {
+                        "已清空重说纠错记忆"
+                    } else {
+                        "无法清除本地记录，请检查状态目录权限"
+                    };
+                    toast.add_toast(adw::Toast::new(message));
+                    button.set_sensitive(true);
+                });
             });
         }
         {
@@ -618,8 +717,12 @@ impl AccuracyPage {
 
     pub fn apply_config_to_widgets(&self, cfg: &Config) {
         self.suppress_signals.set(true);
+        self.commands.apply_saved(&cfg.voice.commands);
         self.enable_ddc_row.set_active(cfg.voice.enable_ddc);
         self.tidy_text_row.set_active(cfg.voice.tidy_text);
+        self.resay_row.set_active(cfg.voice.resay);
+        self.remember_row.set_sensitive(cfg.voice.resay);
+        self.remember_row.set_active(cfg.voice.remember_resay);
         let turns = f64::from(
             cfg.voice
                 .recent_context_turns

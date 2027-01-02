@@ -3,6 +3,7 @@ import Pango from 'gi://Pango';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {NativeNote} from './voiceNativeNote.js';
 import {NoteDeck, label} from './voiceClip.js';
 import {motionReduced, portrait} from './voiceDelivery.js';
 
@@ -16,7 +17,8 @@ function action(text, style, clicked) {
 }
 
 // One non-modal card for all held thoughts. Only its header is a drag handle.
-// The stack never leaves this extension instance, even on lock or logout.
+// The stack stays in the extension. A private GTK client displays the current
+// note for drag-and-drop. Keep a Shell fallback if no native surface maps.
 export class VoiceNotes {
     constructor(recall, buddy) {
         this._buddy = buddy;
@@ -81,7 +83,63 @@ export class VoiceNotes {
         });
     }
 
+    _nativeEvent(action, area) {
+        const deck = this.deck;
+        switch (action) {
+        case 'ready':
+        case 'shown':
+            this._buddy.hold(area, this.companion);
+            break;
+        case 'moved':
+            this._buddy.noteMoved(area);
+            break;
+        case 'pet':
+            this._buddy.pet(area, this.companion);
+            break;
+        case 'use':
+            this._recall(deck.current);
+            break;
+        case 'remove':
+            deck.remove();
+            this._show(false);
+            break;
+        case 'cycle':
+            deck.cycle();
+            this._show(false);
+            break;
+        case 'join':
+            if (deck.join())
+                this._show(true);
+            else
+                Main.notify('Koe · 合并未完成', '请留一张空位，并检查内容和长度。原纸条已保留。');
+            break;
+        }
+    }
+
     _show(animate) {
+        if (!this.deck.count)
+            return this.clear();
+        if (this.card)
+            return this._showFallback(animate);
+        try {
+            if (!this._native) {
+                this._native = new NativeNote((action, area) => this._nativeEvent(action, area), () => {
+                    this._native = null;
+                    this._showFallback(true);
+                });
+                this._native.start();
+            }
+            if (!animate)
+                this._buddy.forgetNote();
+            this._native.update(this.deck, this.companion, animate);
+        } catch {
+            this._native?.close();
+            this._native = null;
+            this._showFallback(animate);
+        }
+    }
+
+    _showFallback(animate) {
         const deck = this.deck;
         if (!deck.count)
             return this.clear();
@@ -156,6 +214,8 @@ export class VoiceNotes {
     clear() {
         this._buddy.forgetNote();
         this.deck.clear();
+        this._native?.close();
+        this._native = null;
         if (!this.card)
             return;
         Main.layoutManager.disconnect(this._screenId);

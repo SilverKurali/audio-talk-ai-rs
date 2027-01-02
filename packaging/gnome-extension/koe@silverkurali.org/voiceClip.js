@@ -15,10 +15,10 @@ export function choices(live, history) {
 // Anchored markers distinguish diagnostics from calls such as log::error!().
 // Keep matching bounded on the Shell thread. Never modify the source text.
 const kinds = [
-    {hint: /网址|链接|网站|\burl\b/i, patterns: [/^https?:\/\/\S+$/i]},
-    {hint: /文件|路径|目录/, patterns: [/^(?:\/(?!\/)|\.{1,2}\/|~\/)[^\n\r]+$/]},
+    {kind: 'url', hint: /网址|链接|网站|\burl\b/i, patterns: [/^https?:\/\/\S+$/i]},
+    {kind: 'path', hint: /文件|路径|目录/, patterns: [/^(?:\/(?!\/)|\.{1,2}\/|~\/)[^\n\r]+$/]},
     {
-        hint: /报错|日志|错误信息|异常信息|堆栈/,
+        kind: 'log', hint: /报错|日志|错误信息|异常信息|堆栈/,
         patterns: [
             /^[ \t]*(?:\w*(?:error|exception)|fatal|panic|报错|错误)(?:\[\w+\])?[:： ]/im,
             /^[ \t]*(?:traceback \(most recent call last\)|thread .+ panicked at)/im,
@@ -26,7 +26,7 @@ const kinds = [
         ],
     },
     {
-        hint: /代码|源码|函数|脚本/,
+        kind: 'code', hint: /代码|源码|函数|脚本/,
         patterns: [
             /^[ \t]*(?:(?:pub|async|export|public|static) +)*(?:fn|def|function|class|const|let|var|import|return|struct) +\S/m,
             /^[ \t]*(?:\x60{3}|#!\/|#include\b|[\w.]+[ \t]*=(?!=)\s*\S|[\w.]+\([^\n]*\)[ \t]*$)/m,
@@ -38,6 +38,11 @@ const kinds = [
 function classify(text) {
     const start = text.slice(0, 4096);
     return kinds.find(k => k.patterns.some(pattern => pattern.test(start)));
+}
+
+// Only classify the preview already supplied to the UI. Keep its exact contents.
+export function previewKind(preview) {
+    return classify(String(preview ?? ''))?.kind ?? 'text';
 }
 
 // One shared cue ("比较两个文件") can govern all slots. With mixed cues
@@ -62,21 +67,24 @@ export function alternatives(draft, items, slot) {
     return [...matches, ...others];
 }
 
-export function initialSelection(draft, items, liveAvailable) {
-    const count = draft.commands.length;
-    const selected = Array(count).fill(null);
-    if (!liveAvailable || !items.length)
+export function initialSelection(draft, items, liveAvailable, selection = null) {
+    const slots = [];
+    const selected = draft.commands.map((_, i) => {
+        if (draft.sources?.[i] === 'selection')
+            return selection;
+        slots.push(i);
+        return null;
+    });
+    if (!liveAvailable || !items.length || !slots.length)
         return selected;
-    if (count === 1)
-        return [items[0]];
 
-    const hints = slotHints(draft);
+    const hints = slots.length === 1 ? null : slotHints(draft);
     if (!hints) {
-        selected[count - 1] = items[0];
+        selected[slots.at(-1)] = items[0];
         return selected;
     }
     const remaining = items.map(text => ({text, kind: classify(text)}));
-    for (let i = count - 1; i >= 0; i--) {
+    for (const i of slots.reverse()) {
         if (!hints[i])
             continue;
         const index = remaining.findIndex(item => item.kind === hints[i]);
@@ -142,7 +150,7 @@ export function textMime(formats) {
 // Auto-paste temporarily takes ownership. Only do that if we can restore the
 // prior selection or return to an empty clipboard.
 export function canRestore(formats) {
-    if (formats.some(m => /passwordmanagerhint|sensitive|secret|copied-files|^text\/uri-list/i.test(m)))
+    if (formats.some(m => /passwordmanagerhint|sensitive|secret|copied-files|cutselection|^text\/uri-list/i.test(m)))
         return false;
     return !formats.length || !!textMime(formats) || formats.some(m => m.startsWith('image/'));
 }

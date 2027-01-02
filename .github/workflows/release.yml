@@ -118,7 +118,7 @@ jobs:
             bash -euo pipefail -c '
               dnf install -y --setopt=install_weak_deps=False \
                 cargo rust gcc pkgconf-pkg-config \
-                gtk4-devel libadwaita-devel \
+                gtk4-devel libadwaita-devel ImageMagick \
                 rpm-build redhat-rpm-config \
                 tar gzip findutils gawk binutils
 

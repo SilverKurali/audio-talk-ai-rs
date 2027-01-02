@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -139,6 +140,7 @@ fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
         ));
         match OpenOptions::new()
             .create_new(true)
+            .mode(0o600)
             .write(true)
             .open(&candidate)
         {
@@ -181,6 +183,8 @@ pub struct AppState {
     log_tx: broadcast::Sender<String>,
     log_buf: Mutex<VecDeque<String>>,
     recent_transcriptions: Mutex<VecDeque<String>>,
+    resay: Mutex<crate::resay::Memory>,
+    resay_io: Mutex<()>,
     transcription_tx: broadcast::Sender<TranscriptionEvent>,
     stats_path: PathBuf,
 }
@@ -188,6 +192,15 @@ pub struct AppState {
 impl AppState {
     pub fn new(initial_cfg: Config, stats_path: PathBuf) -> Arc<Self> {
         let initial_stats = load_persisted_stats(&stats_path);
+        let resay_path = stats_path.with_file_name("resay.json");
+        let learned = if initial_cfg.voice.resay && initial_cfg.voice.remember_resay {
+            crate::resay::Memory::load(&resay_path)
+        } else {
+            if let Err(e) = crate::resay::Memory::forget_file(&resay_path) {
+                tracing::warn!(%e, "could not erase disabled resay memory");
+            }
+            Default::default()
+        };
         let (status_tx, _) = watch::channel(VoiceStatus::default());
         let (partial_text_tx, _) = watch::channel(String::new());
         let (stats_tx, _) = watch::channel(initial_stats);
@@ -202,6 +215,8 @@ impl AppState {
             log_tx,
             log_buf: Mutex::new(VecDeque::with_capacity(MAX_LOG_LINES)),
             recent_transcriptions: Mutex::new(VecDeque::with_capacity(MAX_RECENT_TRANSCRIPTIONS)),
+            resay: Mutex::new(learned),
+            resay_io: Mutex::default(),
             transcription_tx,
             stats_path,
         })
@@ -275,7 +290,79 @@ impl AppState {
     }
 
     pub fn publish_config(&self, cfg: Config) {
-        self.config_tx.send_replace(cfg);
+        let old = self.config_tx.send_replace(cfg);
+        let now = self.config_tx.borrow();
+        let reset = old.voice.resay != now.voice.resay
+            || old.voice.remember_resay != now.voice.remember_resay
+            || old.voice.replacements != now.voice.replacements;
+        let paused = old.voice.enabled && !now.voice.enabled;
+        drop(now);
+        if reset {
+            self.clear_resay();
+        } else if paused {
+            self.resay.lock().unwrap().invalidate_pending();
+        }
+    }
+
+    pub fn commands(&self) -> std::borrow::Cow<'static, crate::voice_commands::CommandSet> {
+        self.config_tx.borrow().voice.commands.active()
+    }
+
+    pub fn resay<'a>(&self, raw: &'a str) -> crate::resay::Retake<'a> {
+        self.resay_with(raw, &self.commands())
+    }
+
+    /// Reading a streaming hypothesis never contributes a learning sample.
+    pub(crate) fn resay_with<'a>(
+        &self,
+        raw: &'a str,
+        commands: &crate::voice_commands::CommandSet,
+    ) -> crate::resay::Retake<'a> {
+        let cfg = self.config_tx.borrow();
+        if !cfg.voice.enabled || !cfg.voice.resay {
+            return crate::resay::Retake::unchanged(raw);
+        }
+        self.resay
+            .lock()
+            .unwrap()
+            .rewrite(raw, &cfg.voice.replacements, commands)
+    }
+
+    pub(crate) fn accept_resay(&self, evidence: crate::resay::Evidence) {
+        let changed = self.resay.lock().unwrap().accept(evidence);
+        if changed && self.config_tx.borrow().voice.remember_resay {
+            self.save_resay();
+        }
+    }
+
+    // Read the latest snapshot *after* obtaining the writer lock, so a slow
+    // output cannot resurrect cleared pairs. No disk I/O under the live lock.
+    fn save_resay(&self) -> bool {
+        let _writer = self.resay_io.lock().unwrap();
+        let path = self.stats_path.with_file_name("resay.json");
+        let bytes = {
+            let cfg = self.config_tx.borrow();
+            if cfg.voice.resay && cfg.voice.remember_resay {
+                self.resay.lock().unwrap().encoded()
+            } else {
+                None
+            }
+        };
+        let result = match bytes {
+            Some(raw) => write_file_atomic(&path, &raw),
+            None => crate::resay::Memory::forget_file(&path),
+        };
+        if let Err(error) = result {
+            tracing::warn!(%error, "could not update local resay memory");
+            self.push_log("无法更新本地纠错记忆，请检查状态目录的写入权限。".into());
+            return false;
+        }
+        true
+    }
+
+    pub fn clear_resay(&self) -> bool {
+        self.resay.lock().unwrap().clear();
+        self.save_resay()
     }
 
     pub fn log_rx(&self) -> broadcast::Receiver<String> {
@@ -580,5 +667,91 @@ mod tests {
 
         state.clear_recent_transcriptions();
         assert!(state.recent_transcriptions(5).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod resay_storage_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    const FULL: &str = "备忘不要存，切换到微蓝，Wayland。";
+    const SHORT: &str = "切换到微蓝。";
+
+    #[test]
+    fn resay_counts_survive_restarts_without_raw_transcripts_and_can_be_erased() {
+        let dir = tempfile::tempdir().unwrap();
+        let stats = dir.path().join("stats.json");
+        let path = dir.path().join("resay.json");
+        let open = || AppState::new(Config::default(), stats.clone());
+        for _ in 0..2 {
+            let session = open();
+            assert_eq!(session.resay(SHORT).text, SHORT);
+            session.accept_resay(session.resay(FULL).evidence);
+        }
+        let restored = open();
+        assert_eq!(restored.resay(SHORT).text, "切换到 Wayland。");
+        assert_eq!(restored.resay("使用微蓝。").text, "使用微蓝。");
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(!fs::read_to_string(&path).unwrap().contains("备忘不要存"));
+        let stale = restored.resay(FULL).evidence;
+        restored.clear_resay();
+        restored.accept_resay(stale);
+        assert!(!path.exists());
+        assert_eq!(open().resay(SHORT).text, SHORT);
+    }
+
+    #[test]
+    fn resay_short_term_mode_never_reuses_old_disk_data() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("stats.json");
+        let mut cfg = Config::default();
+        let state = AppState::new(cfg.clone(), path.clone());
+        assert!(cfg.voice.remember_resay);
+        for _ in 0..2 {
+            state.accept_resay(state.resay(FULL).evidence);
+        }
+        let stale = state.resay(FULL).evidence;
+        cfg.voice.remember_resay = false;
+        state.publish_config(cfg.clone());
+        state.accept_resay(stale);
+        assert_eq!(state.resay(SHORT).text, SHORT);
+        for _ in 0..2 {
+            state.accept_resay(state.resay(FULL).evidence);
+        }
+        assert_eq!(state.resay(SHORT).text, "切换到 Wayland。");
+        assert!(!dir.path().join("resay.json").exists());
+        cfg.voice.remember_resay = true;
+        state.publish_config(cfg.clone());
+        assert_eq!(state.resay(SHORT).text, SHORT);
+        for _ in 0..2 {
+            state.accept_resay(state.resay(FULL).evidence);
+        }
+        cfg.voice.resay = false;
+        state.publish_config(cfg.clone());
+        assert!(!dir.path().join("resay.json").exists());
+        cfg.voice.resay = true;
+        assert_eq!(AppState::new(cfg, path).resay(SHORT).text, SHORT);
+    }
+
+    #[test]
+    fn resay_rejects_malformed_unknown_or_oversized_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("resay.json");
+        for bad in [
+            "{".to_owned(),
+            "x".repeat(65_537),
+            r#"{"version":1,"pairs":[["随便","微蓝",2],["切换到","微蓝",2]]}"#.to_owned(),
+            r#"{"version":2,"pairs":[["切换到","微蓝",2]]}"#.to_owned(),
+            r#"{"version":1,"pairs":[["切换到","微蓝",3]]}"#.to_owned(),
+        ] {
+            fs::write(&path, bad).unwrap();
+            let state = AppState::new(Config::default(), dir.path().join("stats.json"));
+            assert_eq!(state.resay(SHORT).text, SHORT);
+            state.accept_resay(state.resay(FULL).evidence);
+            assert_eq!(state.resay(SHORT).text, SHORT);
+        }
     }
 }

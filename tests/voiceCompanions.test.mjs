@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {readFileSync} from 'node:fs';
 import {sheets, spritePose} from '../packaging/gnome-extension/koe@silverkurali.org/voiceActors.js';
-import {companions, companionFor, companionMotion, animationSlot} from '../packaging/gnome-extension/koe@silverkurali.org/voiceCompanions.js';
+import {companions, companionFor, selectableCompanion, companionMotion, animationSlot} from '../packaging/gnome-extension/koe@silverkurali.org/voiceCompanions.js';
 import {deliveryMotion} from '../packaging/gnome-extension/koe@silverkurali.org/voiceCatMotion.js';
 
 const cast = ['cat', 'gemini', 'chatgpt', 'deepseek', 'claude', 'grok'];
@@ -19,6 +19,9 @@ test('KOE Cat remains the default, even with a stale preference', () => {
 test('plain dictation never summons a character, mixed slots use the first cat command', () => {
     assert.equal(animationSlot(['插入刚才那条']), -1);
     assert.equal(animationSlot(['插入刚才那条', '猫猫，叼过来', '猫猫叼过来']), 1);
+    assert.equal(animationSlot(['猫猫安静贴', '小白，快递到'], [false, true]), 1);
+    assert.equal(animationSlot(['猫猫安静贴'], [false]), -1);
+    assert.equal(animationSlot(['帮我带上这段'], [true]), 0);
 });
 
 test('all five deliver to either edge or the middle without teleporting', () => {
@@ -176,4 +179,56 @@ test('action atlases have 9 measured, unclipped RGBA frames per character', asyn
             assert.ok(Math.abs(p.top + floor * p.scaleY - 174) < .01);
         }
     }
+});
+
+test('only live time and term corrections get a temporary caption', async () => {
+    const {correctionLabel} = await reactions();
+    for (const detail of ['已纠正 · Wayland', '已倒带 · 四点']) {
+        assert.equal(correctionLabel({state: 'recording', detail}), detail);
+        assert.equal(correctionLabel({state: 'error', detail}), '');
+        assert.equal(correctionLabel({state: 'stopping', detail}), '');
+    }
+    assert.equal(correctionLabel({state: 'recording', detail: '录音中'}), '');
+    assert.equal(correctionLabel({state: 'recording'}), '');
+});
+
+test('native note drag support ships its GTK client, host and KOE cat in both RPM targets', () => {
+    const root = new URL('../packaging/gnome-extension/koe@silverkurali.org/', import.meta.url);
+    const spec = readFileSync(new URL('../packaging/rpm/koe.spec', import.meta.url), 'utf8');
+    const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+    for (const file of ['voiceNativeNote.js', 'noteWindow.js']) {
+        assert.ok(readFileSync(new URL(file, root)).length > 0);
+        assert.ok(spec.includes('packaging/gnome-extension/koe@silverkurali.org/' + file));
+        assert.ok(spec.includes('%{_datadir}/gnome-shell/extensions/koe@silverkurali.org/' + file));
+        assert.ok(ci.includes('/usr/share/gnome-shell/extensions/koe@silverkurali.org/' + file));
+    }
+    assert.ok(readFileSync(new URL('companions/koe.png', root)).length > 10000);
+    assert.match(spec, /^Requires:\s+gjs$/m);
+});
+
+test('voice page and Shell agree on the six first frames, only registered IDs can be selected', () => {
+    const rust = readFileSync(new URL('../rust/crates/ata-app/src/companions.rs', import.meta.url), 'utf8');
+    for (const {id, name} of companions) {
+        const width = sheets[id]?.columns[1] ?? 0;
+        const height = sheets[id]?.rows[1] ?? 0;
+        assert.ok(rust.includes(`("${id}", "${name}", ${width}, ${height})`), id);
+        assert.equal(selectableCompanion(id)?.id, id);
+    }
+    for (const id of ['../cat', 'not-a-role', '', null])
+        assert.equal(selectableCompanion(id), undefined);
+});
+
+test('Koe packages native launcher artwork and a compact symbolic waveform', () => {
+    const root = new URL('../packaging/rpm/', import.meta.url);
+    const spec = readFileSync(new URL('koe.spec', root), 'utf8');
+    const ci = readFileSync(new URL('../.github/workflows/ci.yml', import.meta.url), 'utf8');
+    for (const size of [128, 512]) {
+        const path = `/icons/hicolor/${size}x${size}/apps/org.silverkurali.Koe.png`;
+        assert.ok(spec.includes(path));
+        assert.ok(ci.includes(path));
+    }
+    assert.ok(spec.includes('companions/koe.png'));
+    const symbolic = readFileSync(new URL('org.silverkurali.Koe-symbolic.svg', root),'utf8');
+    assert.match(symbolic,/viewBox="0 0 16 16"/);
+    assert.match(symbolic,/koe-wave/);
 });

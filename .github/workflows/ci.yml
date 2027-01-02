@@ -42,16 +42,21 @@ jobs:
           node --check packaging/gnome-extension/koe@silverkurali.org/clipboardBridge.js
           node --check packaging/gnome-extension/koe@silverkurali.org/clipboardPopup.js
           node --check packaging/gnome-extension/koe@silverkurali.org/voiceClip.js
+          node --check packaging/gnome-extension/koe@silverkurali.org/fileSummary.js
+          node --check packaging/gnome-extension/koe@silverkurali.org/voiceFiles.js
+          node --check packaging/gnome-extension/koe@silverkurali.org/voiceSources.js
           node --check packaging/gnome-extension/koe@silverkurali.org/voiceCat.js
           node --check packaging/gnome-extension/koe@silverkurali.org/voiceCatMotion.js
           node --check packaging/gnome-extension/koe@silverkurali.org/voiceActors.js
           node --check packaging/gnome-extension/koe@silverkurali.org/voiceCompanions.js
           node --check packaging/gnome-extension/koe@silverkurali.org/voiceDelivery.js
           node --check packaging/gnome-extension/koe@silverkurali.org/voiceNotes.js
+          node --check packaging/gnome-extension/koe@silverkurali.org/voiceNativeNote.js
+          node --check packaging/gnome-extension/koe@silverkurali.org/noteWindow.js
           node --check packaging/gnome-extension/koe@silverkurali.org/voiceReactions.js
           node --check packaging/gnome-extension/koe@silverkurali.org/voiceBuddy.js
           node --check packaging/gnome-extension/koe@silverkurali.org/voicePreview.js
-          node --test tests/voiceClip.test.mjs tests/voiceCatMotion.test.mjs tests/voiceCompanions.test.mjs
+          node --test tests/voiceClip.test.mjs tests/voiceFiles.test.mjs tests/voiceSources.test.mjs tests/voiceCatMotion.test.mjs tests/voiceCompanions.test.mjs
           jq -e '.uuid == "koe@silverkurali.org" and (."shell-version" | index("50") != null and index("51") != null)' \
             packaging/gnome-extension/koe@silverkurali.org/metadata.json
           ! rg -q 'async\s+disable\b' packaging/gnome-extension/koe@silverkurali.org/
@@ -75,7 +80,6 @@ jobs:
 
           for xml_path in [
               "packaging/rpm/org.silverkurali.Koe.metainfo.xml",
-              "packaging/rpm/org.silverkurali.Koe.svg",
               "packaging/rpm/org.silverkurali.Koe-symbolic.svg",
           ]:
               ET.parse(xml_path)
@@ -130,7 +134,7 @@ jobs:
               echo "==> Installing Fedora build dependencies"
               dnf install -y --setopt=install_weak_deps=False \
                 cargo rust clippy gcc pkgconf-pkg-config \
-                gtk4-devel libadwaita-devel \
+                gtk4-devel libadwaita-devel ImageMagick \
                 rpm-build redhat-rpm-config \
                 tar gzip findutils gawk binutils
 
@@ -174,10 +178,16 @@ jobs:
 
               echo "==> Verifying installed system assets"
               for f in \
+                /usr/share/icons/hicolor/128x128/apps/org.silverkurali.Koe.png \
+                /usr/share/icons/hicolor/512x512/apps/org.silverkurali.Koe.png \
+                /usr/share/icons/hicolor/symbolic/apps/org.silverkurali.Koe-symbolic.svg \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/metadata.json \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/extension.js \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/clipboardBridge.js \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/clipboardPopup.js \
+                /usr/share/gnome-shell/extensions/koe@silverkurali.org/voiceNativeNote.js \
+                /usr/share/gnome-shell/extensions/koe@silverkurali.org/noteWindow.js \
+                /usr/share/gnome-shell/extensions/koe@silverkurali.org/companions/koe.png \
                 /usr/share/gnome-shell/extensions/koe@silverkurali.org/stylesheet.css \
                 /usr/lib/udev/rules.d/70-koe-uinput.rules \
                 /usr/lib/modules-load.d/koe-uinput.conf \

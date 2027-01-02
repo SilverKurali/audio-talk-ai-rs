@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {compose, choices, initialSelection, label, safeText, canConfirm} from '../packaging/gnome-extension/koe@silverkurali.org/voiceClip.js';
+import {previewKind, compose, choices, initialSelection, label, safeText, canConfirm} from '../packaging/gnome-extension/koe@silverkurali.org/voiceClip.js';
 
 const path = '/home/silver/下载/work/work2/HANDOFF.md';
 const draft = {parts: ['交接文档放在', '，里面有下一步计划。'], commands: ['猫猫，叼过来']};
@@ -133,4 +133,12 @@ test('temporary notes can cycle, join in order, and delete without overwriting o
     notes.clear();
     assert.equal(notes.current, undefined);
     assert.equal(notes.join(), false);
+});
+
+test('clipboard visuals use the same bounded classification as voice suggestions', () => {
+    for (const [text, kind] of [
+        ['https://example.com/path?q=Koe', 'url'], ['/tmp/Koe 项目/main.rs', 'path'],
+        ['fn run() {}', 'code'], ['error[E0425]: missing name', 'log'],
+        ['这是一句话。', 'text'], [undefined, 'text'],
+    ]) assert.equal(previewKind(text), kind);
 });
