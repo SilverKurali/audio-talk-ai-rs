@@ -31,10 +31,35 @@ pub const OPENAI_REALTIME_DEFAULT_MODEL: &str = "gpt-4o-mini-transcribe";
 
 const OPENAI_BETA_VALUE: &str = "realtime=v1";
 const PROBE_EVENT_TIMEOUT: Duration = Duration::from_millis(600);
+const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const WS_CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
 const MAX_PROMPT_HOTWORDS: usize = 64;
 const MAX_PROMPT_CHARS: usize = 240;
 const MAX_ERROR_SNIPPET_CHARS: usize = 240;
+
+fn strip_url_query(raw: &str) -> String {
+    if let Ok(mut parsed) = Url::parse(raw) {
+        parsed.set_query(None);
+        parsed.set_fragment(None);
+        return parsed.to_string();
+    }
+    raw.split(['?', '#']).next().unwrap_or(raw).to_string()
+}
+
+async fn send_ws_text_bounded(
+    sink: &mut SplitSink<WsStream, Message>,
+    context: &str,
+    payload: String,
+) -> Result<(), AsrError> {
+    tokio::time::timeout(WS_WRITE_TIMEOUT, sink.send(Message::Text(payload.into())))
+        .await
+        .map_err(|_| {
+            AsrError::Timeout(format!(
+                "{context} timed out after {WS_WRITE_TIMEOUT:?}"
+            ))
+        })?
+        .map_err(|e| AsrError::Network(format!("{context}: {e}")))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionInitMode {
@@ -185,11 +210,11 @@ pub async fn test_openai_realtime_connection(
         &AsrCommon::default(),
         &resolved.fallback_lang,
     );
-    if let Err(err) = sink.send(Message::Text(init_payload.into())).await {
+    if let Err(err) =
+        send_ws_text_bounded(&mut sink, "openai-realtime send session init", init_payload).await
+    {
         close_ws_sink(&mut sink).await;
-        return Err(AsrError::Network(format!(
-            "openai-realtime send session init: {err}"
-        )));
+        return Err(err);
     }
 
     let probe_res = tokio::time::timeout(PROBE_EVENT_TIMEOUT, async {
@@ -250,7 +275,8 @@ pub async fn test_openai_realtime_connection(
     match probe_res {
         Ok(Ok(())) | Err(_) => Ok(format!(
             "连接成功 ({latency_ms} ms，模型：{}，端点：{})",
-            resolved.model, resolved.url
+            resolved.model,
+            strip_url_query(&resolved.url)
         )),
         Ok(Err(err)) => Err(err),
     }
@@ -581,7 +607,7 @@ impl AsrClient for OpenAiRealtimeClient {
             return Err(AsrError::Closed);
         }
         info!(
-            url = %self.cfg.url,
+            url = %strip_url_query(&self.cfg.url),
             model = %self.cfg.model,
             init_event = self.cfg.session_init_mode.event_type(),
             "connecting to OpenAI Realtime ASR"
@@ -595,19 +621,23 @@ impl AsrClient for OpenAiRealtimeClient {
             &self.common,
             &self.cfg.fallback_lang,
         );
-        if let Err(err) = sink.send(Message::Text(init_payload.into())).await {
+        if let Err(err) =
+            send_ws_text_bounded(&mut sink, "openai-realtime send session init", init_payload)
+                .await
+        {
             close_ws_sink(&mut sink).await;
-            return Err(AsrError::Network(format!(
-                "openai-realtime send session init: {err}"
-            )));
+            return Err(err);
         }
 
-        if self.cancel.is_cancelled() {
-            close_ws_sink(&mut sink).await;
-            return Err(AsrError::Closed);
+        {
+            let mut guard = self.sink.lock().await;
+            if self.cancel.is_cancelled() {
+                drop(guard);
+                close_ws_sink(&mut sink).await;
+                return Err(AsrError::Closed);
+            }
+            *guard = Some(sink);
         }
-
-        *self.sink.lock().await = Some(sink);
 
         let last_text = self.last_text.clone();
         let last_err = self.last_err.clone();
@@ -669,17 +699,13 @@ impl AsrClient for OpenAiRealtimeClient {
                     "audio": BASE64_STANDARD.encode(&resampled),
                 })
                 .to_string();
-                sink.send(Message::Text(append_payload.into()))
-                    .await
-                    .map_err(|e| AsrError::Network(format!("openai-realtime send audio: {e}")))?;
+                send_ws_text_bounded(sink, "openai-realtime send audio", append_payload).await?;
             }
         }
 
         if is_last {
             let commit_payload = json!({ "type": "input_audio_buffer.commit" }).to_string();
-            sink.send(Message::Text(commit_payload.into()))
-                .await
-                .map_err(|e| AsrError::Network(format!("openai-realtime send commit: {e}")))?;
+            send_ws_text_bounded(sink, "openai-realtime send commit", commit_payload).await?;
         }
 
         Ok(())

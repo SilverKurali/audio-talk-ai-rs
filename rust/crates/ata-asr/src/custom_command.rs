@@ -699,11 +699,10 @@ async fn read_stdout_capped(
         pending.extend_from_slice(&chunk[..n]);
         while let Some(pos) = pending.iter().position(|&b| b == b'\n') {
             let line_bytes: Vec<u8> = pending.drain(..=pos).collect();
-            let trimmed_bytes = line_bytes
-                .strip_suffix(b"\n")
-                .unwrap_or(&line_bytes)
+            let trimmed_bytes = line_bytes.strip_suffix(b"\n").unwrap_or(&line_bytes);
+            let trimmed_bytes = trimmed_bytes
                 .strip_suffix(b"\r")
-                .unwrap_or_else(|| line_bytes.strip_suffix(b"\n").unwrap_or(&line_bytes));
+                .unwrap_or(trimmed_bytes);
             process_line(trimmed_bytes)?;
         }
     }

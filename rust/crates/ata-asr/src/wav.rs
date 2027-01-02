@@ -208,7 +208,7 @@ fn consume_time_token(s: &str) -> Option<&str> {
     }
     if let Some(after_colon) = rest.strip_prefix(':') {
         let (mid, r) = consume_digits(after_colon)?;
-        if mid.is_empty() || mid.len() > 2 {
+        if mid.len() != 2 {
             return None;
         }
         rest = r;
@@ -416,6 +416,10 @@ mod tests {
         assert_eq!(
             strip_diarization_and_timestamps("[0.5 to 1.5] 英文时间范围"),
             "英文时间范围"
+        );
+        assert_eq!(
+            strip_diarization_and_timestamps("比例 [16:9] 和 [4:3] 保留"),
+            "比例 [16:9] 和 [4:3] 保留"
         );
     }
 

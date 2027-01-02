@@ -24,9 +24,19 @@ use crate::wav::{
 pub const MIMO_DEFAULT_URL: &str = "https://api.xiaomimimo.com/v1/chat/completions";
 pub const MIMO_TOKEN_PLAN_URL: &str = "https://token-plan-cn.xiaomimimo.com/v1/chat/completions";
 pub const MIMO_DEFAULT_MODEL: &str = "mimo-v2.5-asr";
+pub const DASHSCOPE_QWEN_ASR_DEFAULT_URL: &str =
+    "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions";
+pub const DASHSCOPE_QWEN_ASR_DEFAULT_MODEL: &str = "qwen3-asr-flash";
+pub const GEMINI_ASR_DEFAULT_URL: &str =
+    "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+pub const GEMINI_ASR_DEFAULT_MODEL: &str = "gemini-2.5-flash";
 
 const PROVIDER_MIMO: &str = "xiaomi-mimo-asr";
 const PROVIDER_MIMO_TOKEN_PLAN: &str = "xiaomi-mimo-asr-TokenPlan";
+const PROVIDER_DASHSCOPE_QWEN: &str = "dashscope-qwen-asr";
+const PROVIDER_GEMINI: &str = "gemini-asr";
+const GEMINI_TRANSCRIBE_PROMPT: &str =
+    "Transcribe the speech accurately in its original language. Output only the transcript text without commentary.";
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const MIN_TIMEOUT_MS: u64 = 3_000;
 const MAX_TIMEOUT_MS: u64 = 120_000;
@@ -34,53 +44,145 @@ const TEST_CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ERROR_SNIPPET_CHARS: usize = 240;
 
-fn mimo_fields(default_url: &str, url_help: &str) -> Vec<FieldDef> {
-    vec![
-        FieldDef {
-            key: "api_key".to_string(),
-            label: "API Key".to_string(),
-            help: "小米 MiMo API Key（本地回环兼容网关可留空）".to_string(),
-            field_type: FieldType::Secret,
-            default: String::new(),
-            options: Vec::new(),
-            labels: Vec::new(),
-            secret: true,
-        },
-        FieldDef {
-            key: "base_url".to_string(),
-            label: "接口地址（Base URL）".to_string(),
-            help: url_help.to_string(),
-            field_type: FieldType::Text,
-            default: default_url.to_string(),
-            options: Vec::new(),
-            labels: Vec::new(),
-            secret: false,
-        },
-        FieldDef {
-            key: "model".to_string(),
-            label: "模型名".to_string(),
-            help: "当前默认 mimo-v2.5-asr".to_string(),
-            field_type: FieldType::Text,
-            default: MIMO_DEFAULT_MODEL.to_string(),
-            options: Vec::new(),
-            labels: Vec::new(),
-            secret: false,
-        },
-    ]
+#[derive(Clone, Copy)]
+struct ChatAsrPreset {
+    provider_type: &'static str,
+    display_name: &'static str,
+    verification_badge: &'static str,
+    category: ProviderCategory,
+    console_url: &'static str,
+    default_url: &'static str,
+    default_model: &'static str,
+    default_auth_header: &'static str,
+    default_auth_prefix: &'static str,
+    key_help: &'static str,
+    url_help: &'static str,
+    model_help: &'static str,
+    send_asr_options: bool,
+    include_text_prompt: bool,
+}
+
+const PRESET_MIMO: ChatAsrPreset = ChatAsrPreset {
+    provider_type: PROVIDER_MIMO,
+    display_name: "小米 MiMo ASR",
+    verification_badge: "按已验证客户端协议实现 · 录完转写",
+    category: ProviderCategory::ChinaCloud,
+    console_url: "https://platform.xiaomimimo.com/console",
+    default_url: MIMO_DEFAULT_URL,
+    default_model: MIMO_DEFAULT_MODEL,
+    default_auth_header: "api-key",
+    default_auth_prefix: "",
+    key_help: "小米 MiMo API Key（本地回环兼容网关可留空）",
+    url_help: "默认使用小米 MiMo 标准节点；填 /v1 结尾会自动补全 /chat/completions",
+    model_help: "当前默认 mimo-v2.5-asr",
+    send_asr_options: true,
+    include_text_prompt: false,
+};
+
+const PRESET_MIMO_TOKEN_PLAN: ChatAsrPreset = ChatAsrPreset {
+    provider_type: PROVIDER_MIMO_TOKEN_PLAN,
+    display_name: "小米 MiMo ASR（Token Plan）",
+    verification_badge: "按已验证客户端协议实现 · 录完转写",
+    category: ProviderCategory::ChinaCloud,
+    console_url: "https://platform.xiaomimimo.com/console",
+    default_url: MIMO_TOKEN_PLAN_URL,
+    default_model: MIMO_DEFAULT_MODEL,
+    default_auth_header: "api-key",
+    default_auth_prefix: "",
+    key_help: "小米 MiMo API Key（本地回环兼容网关可留空）",
+    url_help: "默认使用 Token Plan 国内节点；填 /v1 结尾会自动补全 /chat/completions",
+    model_help: "当前默认 mimo-v2.5-asr",
+    send_asr_options: true,
+    include_text_prompt: false,
+};
+
+const PRESET_DASHSCOPE_QWEN: ChatAsrPreset = ChatAsrPreset {
+    provider_type: PROVIDER_DASHSCOPE_QWEN,
+    display_name: "阿里云百炼 Qwen3-ASR",
+    verification_badge: "按官方协议实现 · 录完转写",
+    category: ProviderCategory::ChinaCloud,
+    console_url: "https://bailian.console.aliyun.com/",
+    default_url: DASHSCOPE_QWEN_ASR_DEFAULT_URL,
+    default_model: DASHSCOPE_QWEN_ASR_DEFAULT_MODEL,
+    default_auth_header: "Authorization",
+    default_auth_prefix: "Bearer ",
+    key_help: "阿里云百炼 DashScope API Key（使用 Authorization: Bearer 认证）",
+    url_help: "默认使用百炼 OpenAI 兼容端点；填 /v1 结尾会自动补全 /chat/completions",
+    model_help: "当前默认 qwen3-asr-flash",
+    send_asr_options: true,
+    include_text_prompt: false,
+};
+
+const PRESET_GEMINI: ChatAsrPreset = ChatAsrPreset {
+    provider_type: PROVIDER_GEMINI,
+    display_name: "Google Gemini 语音转写",
+    verification_badge: "按官方协议实现 · 录完转写",
+    category: ProviderCategory::GlobalCloud,
+    console_url: "https://aistudio.google.com/apikey",
+    default_url: GEMINI_ASR_DEFAULT_URL,
+    default_model: GEMINI_ASR_DEFAULT_MODEL,
+    default_auth_header: "Authorization",
+    default_auth_prefix: "Bearer ",
+    key_help: "Google AI Studio Gemini API Key（使用 Authorization: Bearer 认证）",
+    url_help: "默认使用 Gemini OpenAI 兼容端点",
+    model_help: "当前默认 gemini-2.5-flash",
+    send_asr_options: false,
+    include_text_prompt: true,
+};
+
+fn preset_for(provider_type: &str) -> &'static ChatAsrPreset {
+    match provider_type {
+        PROVIDER_MIMO_TOKEN_PLAN => &PRESET_MIMO_TOKEN_PLAN,
+        PROVIDER_DASHSCOPE_QWEN => &PRESET_DASHSCOPE_QWEN,
+        PROVIDER_GEMINI => &PRESET_GEMINI,
+        _ => &PRESET_MIMO,
+    }
+}
+
+fn build_preset_meta(preset: &ChatAsrPreset) -> ProviderMeta {
+    ProviderMeta {
+        display_name: preset.display_name.to_string(),
+        is_streaming: false,
+        verification_badge: preset.verification_badge.to_string(),
+        category: preset.category,
+        console_url: preset.console_url.to_string(),
+        fields: vec![
+            FieldDef {
+                key: "api_key".to_string(),
+                label: "API Key".to_string(),
+                help: preset.key_help.to_string(),
+                field_type: FieldType::Secret,
+                default: String::new(),
+                options: Vec::new(),
+                labels: Vec::new(),
+                secret: true,
+            },
+            FieldDef {
+                key: "base_url".to_string(),
+                label: "接口地址（Base URL）".to_string(),
+                help: preset.url_help.to_string(),
+                field_type: FieldType::Text,
+                default: preset.default_url.to_string(),
+                options: Vec::new(),
+                labels: Vec::new(),
+                secret: false,
+            },
+            FieldDef {
+                key: "model".to_string(),
+                label: "模型名".to_string(),
+                help: preset.model_help.to_string(),
+                field_type: FieldType::Text,
+                default: preset.default_model.to_string(),
+                options: Vec::new(),
+                labels: Vec::new(),
+                secret: false,
+            },
+        ],
+    }
 }
 
 pub fn meta_mimo() -> ProviderMeta {
-    ProviderMeta {
-        display_name: "小米 MiMo ASR".to_string(),
-        is_streaming: false,
-        verification_badge: "按已验证客户端协议实现 · 录完转写".to_string(),
-        category: ProviderCategory::ChinaCloud,
-        console_url: "https://platform.xiaomimimo.com/console".to_string(),
-        fields: mimo_fields(
-            MIMO_DEFAULT_URL,
-            "默认使用小米 MiMo 标准节点；填 /v1 结尾会自动补全 /chat/completions",
-        ),
-    }
+    build_preset_meta(&PRESET_MIMO)
 }
 
 pub fn create_mimo(
@@ -91,17 +193,7 @@ pub fn create_mimo(
 }
 
 pub fn meta_mimo_token_plan() -> ProviderMeta {
-    ProviderMeta {
-        display_name: "小米 MiMo ASR（Token Plan）".to_string(),
-        is_streaming: false,
-        verification_badge: "按已验证客户端协议实现 · 录完转写".to_string(),
-        category: ProviderCategory::ChinaCloud,
-        console_url: "https://platform.xiaomimimo.com/console".to_string(),
-        fields: mimo_fields(
-            MIMO_TOKEN_PLAN_URL,
-            "默认使用 Token Plan 国内节点；填 /v1 结尾会自动补全 /chat/completions",
-        ),
-    }
+    build_preset_meta(&PRESET_MIMO_TOKEN_PLAN)
 }
 
 pub fn create_mimo_token_plan(
@@ -109,6 +201,28 @@ pub fn create_mimo_token_plan(
     cfg: BTreeMap<String, String>,
 ) -> Result<Arc<dyn AsrClient>, AsrError> {
     create_client(PROVIDER_MIMO_TOKEN_PLAN, common, cfg)
+}
+
+pub fn meta_dashscope_qwen_asr() -> ProviderMeta {
+    build_preset_meta(&PRESET_DASHSCOPE_QWEN)
+}
+
+pub fn create_dashscope_qwen_asr(
+    common: AsrCommon,
+    cfg: BTreeMap<String, String>,
+) -> Result<Arc<dyn AsrClient>, AsrError> {
+    create_client(PROVIDER_DASHSCOPE_QWEN, common, cfg)
+}
+
+pub fn meta_gemini_asr() -> ProviderMeta {
+    build_preset_meta(&PRESET_GEMINI)
+}
+
+pub fn create_gemini_asr(
+    common: AsrCommon,
+    cfg: BTreeMap<String, String>,
+) -> Result<Arc<dyn AsrClient>, AsrError> {
+    create_client(PROVIDER_GEMINI, common, cfg)
 }
 
 /// Sends a 0.5-second 16 kHz silent WAV probe to verify endpoint reachability and auth.
@@ -157,23 +271,22 @@ struct ResolvedConfig {
     auth: Option<(HeaderName, HeaderValue)>,
     timeout: Duration,
     fallback_lang: String,
+    send_asr_options: bool,
+    include_text_prompt: bool,
 }
 
 impl ResolvedConfig {
     fn from_cfg(provider_type: &str, cfg: &BTreeMap<String, String>) -> Result<Self, AsrError> {
-        let (provider_label, default_url) = if provider_type == PROVIDER_MIMO_TOKEN_PLAN {
-            (PROVIDER_MIMO_TOKEN_PLAN, MIMO_TOKEN_PLAN_URL)
-        } else {
-            (PROVIDER_MIMO, MIMO_DEFAULT_URL)
-        };
+        let preset = preset_for(provider_type);
+        let provider_label = preset.provider_type;
 
         let raw_url = non_empty_trimmed(cfg, "base_url")
             .or_else(|| non_empty_trimmed(cfg, "endpoint"))
-            .unwrap_or(default_url);
+            .unwrap_or(preset.default_url);
         let endpoint = normalize_chat_completions_url(raw_url)?;
 
         let model = non_empty_trimmed(cfg, "model")
-            .unwrap_or(MIMO_DEFAULT_MODEL)
+            .unwrap_or(preset.default_model)
             .to_string();
 
         let api_key = cfg
@@ -193,8 +306,8 @@ impl ResolvedConfig {
         let auth = if api_key.is_empty() {
             None
         } else {
-            // Native MiMo authenticates via raw `api-key: <key>` (no prefix).
-            let header_name_raw = non_empty_trimmed(cfg, "auth_header").unwrap_or("api-key");
+            let header_name_raw =
+                non_empty_trimmed(cfg, "auth_header").unwrap_or(preset.default_auth_header);
             let header_name = HeaderName::from_bytes(header_name_raw.as_bytes()).map_err(|e| {
                 AsrError::Config(format!(
                     "{provider_label}: invalid auth_header {header_name_raw:?}: {e}"
@@ -203,6 +316,9 @@ impl ResolvedConfig {
             // Preserve explicit `Some("")` prefix from `to_cfg_map()` so raw tokens work verbatim.
             let prefix = match cfg.get("auth_prefix") {
                 Some(explicit) => explicit.as_str(),
+                None if header_name_raw.eq_ignore_ascii_case(preset.default_auth_header) => {
+                    preset.default_auth_prefix
+                }
                 None if header_name_raw.eq_ignore_ascii_case("authorization") => "Bearer ",
                 None => "",
             };
@@ -234,6 +350,8 @@ impl ResolvedConfig {
             auth,
             timeout: Duration::from_millis(timeout_ms),
             fallback_lang,
+            send_asr_options: preset.send_asr_options,
+            include_text_prompt: preset.include_text_prompt,
         })
     }
 }
@@ -263,40 +381,70 @@ fn build_http_client(timeout: Duration) -> Result<reqwest::Client, AsrError> {
 
 fn build_request_body(cfg: &ResolvedConfig, common: &AsrCommon, wav_bytes: &[u8]) -> Value {
     let b64 = BASE64_STANDARD.encode(wav_bytes);
-    let raw_lang = if !common.language.trim().is_empty() {
-        common.language.as_str()
-    } else {
-        cfg.fallback_lang.as_str()
-    };
-    let lang = normalize_mimo_lang(raw_lang);
-
-    let mut asr_options = Map::new();
-    asr_options.insert("language".to_string(), Value::String(lang.to_string()));
-    let hotwords: Vec<Value> = common
+    let hotwords: Vec<&str> = common
         .hotwords
         .iter()
         .map(|w| w.trim())
         .filter(|w| !w.is_empty())
-        .map(|w| Value::String(w.to_string()))
         .collect();
-    if !hotwords.is_empty() {
-        asr_options.insert("hotwords".to_string(), Value::Array(hotwords));
+
+    let mut content = Vec::with_capacity(if cfg.include_text_prompt { 2 } else { 1 });
+    if cfg.include_text_prompt {
+        let prompt_text = if hotwords.is_empty() {
+            GEMINI_TRANSCRIBE_PROMPT.to_string()
+        } else {
+            format!(
+                "{GEMINI_TRANSCRIBE_PROMPT} Vocabulary hints: {}.",
+                hotwords.join(", ")
+            )
+        };
+        content.push(json!({
+            "type": "text",
+            "text": prompt_text
+        }));
+    }
+    content.push(json!({
+        "type": "input_audio",
+        "input_audio": {
+            "data": format!("data:audio/wav;base64,{b64}"),
+            "format": "wav"
+        }
+    }));
+
+    let mut body = Map::new();
+    body.insert("model".to_string(), Value::String(cfg.model.clone()));
+    body.insert(
+        "messages".to_string(),
+        json!([{
+            "role": "user",
+            "content": content
+        }]),
+    );
+
+    if cfg.send_asr_options {
+        let raw_lang = if !common.language.trim().is_empty() {
+            common.language.as_str()
+        } else {
+            cfg.fallback_lang.as_str()
+        };
+        let lang = normalize_mimo_lang(raw_lang);
+        let mut asr_options = Map::new();
+        asr_options.insert("language".to_string(), Value::String(lang.to_string()));
+        if !hotwords.is_empty() {
+            asr_options.insert(
+                "hotwords".to_string(),
+                Value::Array(
+                    hotwords
+                        .into_iter()
+                        .map(|w| Value::String(w.to_string()))
+                        .collect(),
+                ),
+            );
+        }
+        body.insert("asr_options".to_string(), Value::Object(asr_options));
     }
 
-    json!({
-        "model": cfg.model,
-        "messages": [{
-            "role": "user",
-            "content": [{
-                "type": "input_audio",
-                "input_audio": {
-                    "data": format!("data:audio/wav;base64,{b64}"),
-                    "format": "wav"
-                }
-            }]
-        }],
-        "asr_options": Value::Object(asr_options)
-    })
+    Value::Object(body)
 }
 
 async fn send_mimo_request(
@@ -306,6 +454,7 @@ async fn send_mimo_request(
     wav_bytes: Vec<u8>,
 ) -> Result<String, AsrError> {
     let payload = build_request_body(cfg, common, &wav_bytes);
+    drop(wav_bytes);
     let mut req = http.post(&cfg.endpoint).json(&payload);
     if let Some((ref name, ref value)) = cfg.auth {
         req = req.header(name.clone(), value.clone());
@@ -404,10 +553,23 @@ fn parse_mimo_response(
         .and_then(Value::as_array)
         .filter(|c| !c.is_empty())
         .ok_or_else(|| {
-            AsrError::Protocol(format!("{provider_label}: empty choices in response"))
+            let snippet = truncate_utf8(&trimmed.replace(['\r', '\n'], " "), MAX_ERROR_SNIPPET_CHARS);
+            AsrError::Protocol(format!(
+                "{provider_label}: empty choices in response: {snippet}"
+            ))
         })?;
 
-    match choices[0].get("message").and_then(|m| m.get("content")) {
+    let message = choices[0]
+        .get("message")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            let snippet = truncate_utf8(&trimmed.replace(['\r', '\n'], " "), MAX_ERROR_SNIPPET_CHARS);
+            AsrError::Protocol(format!(
+                "{provider_label}: missing message object in response: {snippet}"
+            ))
+        })?;
+
+    match message.get("content") {
         Some(Value::String(s)) => Ok(s.trim().to_string()),
         Some(Value::Null) | None => Ok(String::new()),
         Some(other) => {
@@ -549,7 +711,11 @@ impl AsrClient for MimoClient {
                     None
                 }
                 res = async {
-                    let wav = pcm16_to_wav(&pcm_all, 16_000, 1)?;
+                    let wav = {
+                        let w = pcm16_to_wav(&pcm_all, 16_000, 1)?;
+                        drop(pcm_all);
+                        w
+                    };
                     send_mimo_request(&http, &cfg, &common, wav).await
                 } => Some(res),
             };
@@ -1040,5 +1206,108 @@ mod tests {
             .await
             .expect("wait_final() must unblock after close()")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn dashscope_and_gemini_presets_send_expected_auth_and_payloads() {
+        // 1) DashScope Qwen3-ASR: Authorization: Bearer, qwen3-asr-flash, includes asr_options.
+        let ds_resp = r#"{"choices":[{"message":{"content":"你好百炼"}}]}"#.as_bytes();
+        let (ds_base, ds_server) =
+            spawn_mock_http_server("200 OK", "application/json", ds_resp).await;
+        let ds_cfg = BTreeMap::from([
+            (
+                "base_url".to_string(),
+                format!("{ds_base}/compatible-mode/v1"),
+            ),
+            ("api_key".to_string(), "sk-ds-test".to_string()),
+        ]);
+        let ds_common = AsrCommon {
+            language: "zh-CN".to_string(),
+            hotwords: vec!["Koe".to_string()],
+            ..Default::default()
+        };
+        let ds_client = create_dashscope_qwen_asr(ds_common, ds_cfg).unwrap();
+        ds_client.connect().await.unwrap();
+        ds_client.send_audio(&[0u8; 320], true).await.unwrap();
+        ds_client.wait_final().await.unwrap();
+        let ds_req = ds_server.await.unwrap();
+        assert_eq!(
+            ds_req.method_path,
+            "POST /compatible-mode/v1/chat/completions HTTP/1.1"
+        );
+        assert_eq!(
+            ds_req.headers.get("authorization").map(String::as_str),
+            Some("Bearer sk-ds-test")
+        );
+        assert!(!ds_req.headers.contains_key("api-key"));
+        let ds_payload: Value = serde_json::from_slice(&ds_req.body).unwrap();
+        assert_eq!(ds_payload["model"], DASHSCOPE_QWEN_ASR_DEFAULT_MODEL);
+        assert_eq!(ds_payload["asr_options"]["language"], "zh");
+        assert_eq!(ds_payload["asr_options"]["hotwords"], json!(["Koe"]));
+        assert_eq!(ds_client.last_text(), "你好百炼");
+
+        // 2) Gemini ASR: Authorization: Bearer, gemini-2.5-flash, text + input_audio, NO asr_options.
+        let gm_resp = br#"{"choices":[{"message":{"content":"Hello Gemini"}}]}"#;
+        let (gm_base, gm_server) =
+            spawn_mock_http_server("200 OK", "application/json", gm_resp).await;
+        let gm_cfg = BTreeMap::from([
+            (
+                "base_url".to_string(),
+                format!("{gm_base}/v1beta/openai/chat/completions"),
+            ),
+            ("api_key".to_string(), "gm-test-key".to_string()),
+        ]);
+        let gm_common = AsrCommon {
+            language: "en-US".to_string(),
+            hotwords: vec!["Rust".to_string(), "GNOME".to_string()],
+            ..Default::default()
+        };
+        let gm_client = create_gemini_asr(gm_common, gm_cfg).unwrap();
+        gm_client.connect().await.unwrap();
+        gm_client.send_audio(&[0u8; 320], true).await.unwrap();
+        gm_client.wait_final().await.unwrap();
+        let gm_req = gm_server.await.unwrap();
+        assert_eq!(
+            gm_req.method_path,
+            "POST /v1beta/openai/chat/completions HTTP/1.1"
+        );
+        assert_eq!(
+            gm_req.headers.get("authorization").map(String::as_str),
+            Some("Bearer gm-test-key")
+        );
+        assert!(!gm_req.headers.contains_key("api-key"));
+        let gm_payload: Value = serde_json::from_slice(&gm_req.body).unwrap();
+        assert_eq!(gm_payload["model"], GEMINI_ASR_DEFAULT_MODEL);
+        assert!(
+            gm_payload.get("asr_options").is_none(),
+            "Gemini OpenAI-compat must omit top-level asr_options"
+        );
+        let content = gm_payload["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "text");
+        let prompt_text = content[0]["text"].as_str().unwrap();
+        assert!(prompt_text.contains(GEMINI_TRANSCRIBE_PROMPT));
+        assert!(prompt_text.contains("Rust, GNOME"));
+        assert_eq!(content[1]["type"], "input_audio");
+        assert_eq!(content[1]["input_audio"]["format"], "wav");
+        assert_eq!(gm_client.last_text(), "Hello Gemini");
+
+        // 3) Missing message object and empty choices must return Protocol error with snippet.
+        let err_empty = parse_mimo_response("test", br#"{"choices":[]}"#, "application/json")
+            .expect_err("empty choices");
+        assert!(
+            matches!(err_empty, AsrError::Protocol(ref m) if m.contains("\"choices\":[]")),
+            "expected snippet in {err_empty:?}"
+        );
+        let err_msg = parse_mimo_response(
+            "test",
+            br#"{"choices":[{"delta":"oops"}]}"#,
+            "application/json",
+        )
+        .expect_err("missing message object");
+        assert!(
+            matches!(err_msg, AsrError::Protocol(ref m) if m.contains("message object")),
+            "expected message object error in {err_msg:?}"
+        );
     }
 }

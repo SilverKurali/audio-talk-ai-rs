@@ -23,8 +23,225 @@ use crate::wav::{
 
 pub const MOSS_DEFAULT_URL: &str = "https://api.mosi.cn/v1/audio/transcriptions";
 pub const MOSS_DEFAULT_MODEL: &str = "moss-transcribe-diarize-pro";
+pub const SILICONFLOW_DEFAULT_URL: &str = "https://api.siliconflow.cn/v1/audio/transcriptions";
+pub const SILICONFLOW_DEFAULT_MODEL: &str = "FunAudioLLM/SenseVoiceSmall";
 pub const OPENAI_WHISPER_DEFAULT_URL: &str = "https://api.openai.com/v1/audio/transcriptions";
 pub const OPENAI_WHISPER_DEFAULT_MODEL: &str = "whisper-1";
+pub const GROQ_DEFAULT_URL: &str = "https://api.groq.com/openai/v1/audio/transcriptions";
+pub const GROQ_DEFAULT_MODEL: &str = "whisper-large-v3-turbo";
+pub const MISTRAL_VOXTRAL_DEFAULT_URL: &str = "https://api.mistral.ai/v1/audio/transcriptions";
+pub const MISTRAL_VOXTRAL_DEFAULT_MODEL: &str = "voxtral-mini-transcribe-3-0";
+pub const LOCAL_WHISPER_DEFAULT_URL: &str = "http://127.0.0.1:8000/v1/audio/transcriptions";
+pub const LOCAL_WHISPER_DEFAULT_MODEL: &str = "whisper-1";
+
+#[derive(Clone, Copy)]
+struct AudioPreset {
+    provider_type: &'static str,
+    display_name: &'static str,
+    verification_badge: &'static str,
+    category: ProviderCategory,
+    console_url: &'static str,
+    default_url: &'static str,
+    default_model: &'static str,
+    key_help: &'static str,
+    url_help: &'static str,
+    model_help: &'static str,
+    default_strip_diarization: bool,
+    default_allow_empty_key: bool,
+}
+
+const PRESET_MOSS: AudioPreset = AudioPreset {
+    provider_type: "moss",
+    display_name: "MOSS 语音转写",
+    verification_badge: "按官方协议实现 · 录完转写",
+    category: ProviderCategory::ChinaCloud,
+    console_url: "https://platform.moss.cn",
+    default_url: MOSS_DEFAULT_URL,
+    default_model: MOSS_DEFAULT_MODEL,
+    key_help: "MOSI.AI API Key（本地回环自建 vLLM 可留空）",
+    url_help: "默认使用 MOSI.AI 云端；填 /v1 结尾会自动补全 /audio/transcriptions",
+    model_help: "默认 moss-transcribe-diarize-pro",
+    default_strip_diarization: true,
+    default_allow_empty_key: false,
+};
+
+const PRESET_SILICONFLOW: AudioPreset = AudioPreset {
+    provider_type: "siliconflow",
+    display_name: "硅基流动 SiliconFlow",
+    verification_badge: "按官方协议实现 · 录完转写",
+    category: ProviderCategory::ChinaCloud,
+    console_url: "https://cloud.siliconflow.cn/account/ak",
+    default_url: SILICONFLOW_DEFAULT_URL,
+    default_model: SILICONFLOW_DEFAULT_MODEL,
+    key_help: "硅基流动 API Key（本地回环兼容网关可留空）",
+    url_help: "默认 https://api.siliconflow.cn/v1/audio/transcriptions；填 /v1 会自动补全路径",
+    model_help: "默认 FunAudioLLM/SenseVoiceSmall；也支持 TeleAI/TeleSpeechASR",
+    default_strip_diarization: false,
+    default_allow_empty_key: false,
+};
+
+const PRESET_OPENAI_WHISPER: AudioPreset = AudioPreset {
+    provider_type: "openai-whisper",
+    display_name: "OpenAI 音频接口",
+    verification_badge: "按官方协议实现 · 录完转写",
+    category: ProviderCategory::GlobalCloud,
+    console_url: "https://platform.openai.com/api-keys",
+    default_url: OPENAI_WHISPER_DEFAULT_URL,
+    default_model: OPENAI_WHISPER_DEFAULT_MODEL,
+    key_help: "OpenAI 或兼容服务 API Key（localhost / 127.0.0.1 可留空）",
+    url_help: "默认 https://api.openai.com/v1/audio/transcriptions；填 /v1 会自动补全路径",
+    model_help: "默认 whisper-1",
+    default_strip_diarization: false,
+    default_allow_empty_key: false,
+};
+
+const PRESET_GROQ: AudioPreset = AudioPreset {
+    provider_type: "groq",
+    display_name: "Groq Whisper",
+    verification_badge: "按官方协议实现 · 录完转写",
+    category: ProviderCategory::GlobalCloud,
+    console_url: "https://console.groq.com/keys",
+    default_url: GROQ_DEFAULT_URL,
+    default_model: GROQ_DEFAULT_MODEL,
+    key_help: "Groq API Key（本地回环兼容网关可留空）",
+    url_help: "默认 https://api.groq.com/openai/v1/audio/transcriptions；填 /v1 会自动补全路径",
+    model_help: "默认 whisper-large-v3-turbo",
+    default_strip_diarization: false,
+    default_allow_empty_key: false,
+};
+
+const PRESET_MISTRAL_VOXTRAL: AudioPreset = AudioPreset {
+    provider_type: "mistral-voxtral",
+    display_name: "Mistral Voxtral",
+    verification_badge: "按官方协议实现 · 录完转写",
+    category: ProviderCategory::GlobalCloud,
+    console_url: "https://console.mistral.ai/api-keys",
+    default_url: MISTRAL_VOXTRAL_DEFAULT_URL,
+    default_model: MISTRAL_VOXTRAL_DEFAULT_MODEL,
+    key_help: "Mistral API Key（本地回环兼容网关可留空）",
+    url_help: "默认 https://api.mistral.ai/v1/audio/transcriptions；填 /v1 会自动补全路径",
+    model_help: "默认 voxtral-mini-transcribe-3-0",
+    default_strip_diarization: false,
+    default_allow_empty_key: false,
+};
+
+const PRESET_LOCAL_WHISPER: AudioPreset = AudioPreset {
+    provider_type: "local-whisper",
+    display_name: "本地离线服务（whisper.cpp / vLLM）",
+    verification_badge: "按兼容协议实现 · 本地离线",
+    category: ProviderCategory::LocalAndCustom,
+    console_url: "",
+    default_url: LOCAL_WHISPER_DEFAULT_URL,
+    default_model: LOCAL_WHISPER_DEFAULT_MODEL,
+    key_help: "本地离线服务默认可留空（如服务启用鉴权再填写）",
+    url_help: "支持 whisper.cpp、faster-whisper-server、Speaches、vLLM；填 /v1 会自动补全路径",
+    model_help: "默认 whisper-1（按本地服务实际加载的模型名修改）",
+    default_strip_diarization: false,
+    default_allow_empty_key: true,
+};
+
+fn preset_for(provider_type: &str) -> &'static AudioPreset {
+    match provider_type {
+        "moss" => &PRESET_MOSS,
+        "siliconflow" => &PRESET_SILICONFLOW,
+        "groq" => &PRESET_GROQ,
+        "mistral-voxtral" => &PRESET_MISTRAL_VOXTRAL,
+        "local-whisper" => &PRESET_LOCAL_WHISPER,
+        _ => &PRESET_OPENAI_WHISPER,
+    }
+}
+
+fn build_preset_meta(preset: &AudioPreset) -> ProviderMeta {
+    let mut fields = vec![
+        FieldDef {
+            key: "api_key".to_string(),
+            label: "API Key".to_string(),
+            help: preset.key_help.to_string(),
+            field_type: FieldType::Secret,
+            default: String::new(),
+            options: Vec::new(),
+            labels: Vec::new(),
+            secret: true,
+        },
+        FieldDef {
+            key: "base_url".to_string(),
+            label: "接口地址（Base URL）".to_string(),
+            help: preset.url_help.to_string(),
+            field_type: FieldType::Text,
+            default: preset.default_url.to_string(),
+            options: Vec::new(),
+            labels: Vec::new(),
+            secret: false,
+        },
+        FieldDef {
+            key: "model".to_string(),
+            label: "模型名".to_string(),
+            help: preset.model_help.to_string(),
+            field_type: FieldType::Text,
+            default: preset.default_model.to_string(),
+            options: Vec::new(),
+            labels: Vec::new(),
+            secret: false,
+        },
+    ];
+
+    if preset.default_strip_diarization {
+        fields.push(FieldDef {
+            key: "strip_diarization_tags".to_string(),
+            label: "自动清理说话人与时间戳标记".to_string(),
+            help: "去除 [S01]、[0.11] 等转写标记，保留代码方括号".to_string(),
+            field_type: FieldType::Select,
+            default: "true".to_string(),
+            options: vec!["true".to_string(), "false".to_string()],
+            labels: vec!["开启".to_string(), "关闭".to_string()],
+            secret: false,
+        });
+    } else {
+        fields.push(FieldDef {
+            key: "auth_header".to_string(),
+            label: "自定义认证头（可选）".to_string(),
+            help: "留空使用 Authorization".to_string(),
+            field_type: FieldType::Text,
+            default: String::new(),
+            options: Vec::new(),
+            labels: Vec::new(),
+            secret: false,
+        });
+        fields.push(FieldDef {
+            key: "auth_prefix".to_string(),
+            label: "认证头前缀（可选）".to_string(),
+            help: "默认 Authorization 使用 \"Bearer \"；自定义认证头默认无前缀".to_string(),
+            field_type: FieldType::Text,
+            default: String::new(),
+            options: Vec::new(),
+            labels: Vec::new(),
+            secret: false,
+        });
+        fields.push(FieldDef {
+            key: "allow_empty_key".to_string(),
+            label: "允许非回环地址留空 API Key".to_string(),
+            help: "仅在无鉴权的内网兼容网关下开启".to_string(),
+            field_type: FieldType::Select,
+            default: if preset.default_allow_empty_key {
+                "true".to_string()
+            } else {
+                "false".to_string()
+            },
+            options: vec!["false".to_string(), "true".to_string()],
+            labels: vec!["关闭".to_string(), "开启".to_string()],
+            secret: false,
+        });
+    }
+
+    ProviderMeta {
+        display_name: preset.display_name.to_string(),
+        is_streaming: false,
+        verification_badge: preset.verification_badge.to_string(),
+        category: preset.category,
+        console_url: preset.console_url.to_string(),
+        fields,
+    }
+}
 
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 const MIN_TIMEOUT_MS: u64 = 3_000;
@@ -36,56 +253,7 @@ const MAX_PROMPT_CHARS: usize = 240;
 const MAX_ERROR_SNIPPET_CHARS: usize = 240;
 
 pub fn meta_moss() -> ProviderMeta {
-    ProviderMeta {
-        display_name: "MOSS 语音转写".to_string(),
-        is_streaming: false,
-        verification_badge: "按官方协议实现 · 录完转写".to_string(),
-        category: ProviderCategory::ChinaCloud,
-        console_url: "https://platform.moss.cn".to_string(),
-        fields: vec![
-            FieldDef {
-                key: "api_key".to_string(),
-                label: "API Key".to_string(),
-                help: "MOSI.AI API Key（本地回环自建 vLLM 可留空）".to_string(),
-                field_type: FieldType::Secret,
-                default: String::new(),
-                options: Vec::new(),
-                labels: Vec::new(),
-                secret: true,
-            },
-            FieldDef {
-                key: "base_url".to_string(),
-                label: "接口地址（Base URL）".to_string(),
-                help: "默认使用 MOSI.AI 云端；填 /v1 结尾会自动补全 /audio/transcriptions"
-                    .to_string(),
-                field_type: FieldType::Text,
-                default: MOSS_DEFAULT_URL.to_string(),
-                options: Vec::new(),
-                labels: Vec::new(),
-                secret: false,
-            },
-            FieldDef {
-                key: "model".to_string(),
-                label: "模型名".to_string(),
-                help: "默认 moss-transcribe-diarize-pro".to_string(),
-                field_type: FieldType::Text,
-                default: MOSS_DEFAULT_MODEL.to_string(),
-                options: Vec::new(),
-                labels: Vec::new(),
-                secret: false,
-            },
-            FieldDef {
-                key: "strip_diarization_tags".to_string(),
-                label: "自动清理说话人与时间戳标记".to_string(),
-                help: "去除 [S01]、[0.11] 等转写标记，保留代码方括号".to_string(),
-                field_type: FieldType::Select,
-                default: "true".to_string(),
-                options: vec!["true".to_string(), "false".to_string()],
-                labels: vec!["开启".to_string(), "关闭".to_string()],
-                secret: false,
-            },
-        ],
-    }
+    build_preset_meta(&PRESET_MOSS)
 }
 
 pub fn create_moss(
@@ -95,77 +263,19 @@ pub fn create_moss(
     create_client("moss", common, cfg)
 }
 
+pub fn meta_siliconflow() -> ProviderMeta {
+    build_preset_meta(&PRESET_SILICONFLOW)
+}
+
+pub fn create_siliconflow(
+    common: AsrCommon,
+    cfg: BTreeMap<String, String>,
+) -> Result<Arc<dyn AsrClient>, AsrError> {
+    create_client("siliconflow", common, cfg)
+}
+
 pub fn meta_openai_whisper() -> ProviderMeta {
-    ProviderMeta {
-        display_name: "OpenAI 音频接口".to_string(),
-        is_streaming: false,
-        verification_badge: "按官方协议实现 · 录完转写".to_string(),
-        category: ProviderCategory::GlobalCloud,
-        console_url: "https://platform.openai.com/api-keys".to_string(),
-        fields: vec![
-            FieldDef {
-                key: "api_key".to_string(),
-                label: "API Key".to_string(),
-                help: "OpenAI 或兼容服务 API Key（localhost / 127.0.0.1 可留空）".to_string(),
-                field_type: FieldType::Secret,
-                default: String::new(),
-                options: Vec::new(),
-                labels: Vec::new(),
-                secret: true,
-            },
-            FieldDef {
-                key: "base_url".to_string(),
-                label: "接口地址（Base URL）".to_string(),
-                help: "默认 https://api.openai.com/v1/audio/transcriptions；填 /v1 会自动补全路径"
-                    .to_string(),
-                field_type: FieldType::Text,
-                default: OPENAI_WHISPER_DEFAULT_URL.to_string(),
-                options: Vec::new(),
-                labels: Vec::new(),
-                secret: false,
-            },
-            FieldDef {
-                key: "model".to_string(),
-                label: "模型名".to_string(),
-                help: "默认 whisper-1".to_string(),
-                field_type: FieldType::Text,
-                default: OPENAI_WHISPER_DEFAULT_MODEL.to_string(),
-                options: Vec::new(),
-                labels: Vec::new(),
-                secret: false,
-            },
-            FieldDef {
-                key: "auth_header".to_string(),
-                label: "自定义认证头（可选）".to_string(),
-                help: "留空使用 Authorization".to_string(),
-                field_type: FieldType::Text,
-                default: String::new(),
-                options: Vec::new(),
-                labels: Vec::new(),
-                secret: false,
-            },
-            FieldDef {
-                key: "auth_prefix".to_string(),
-                label: "认证头前缀（可选）".to_string(),
-                help: "默认 Authorization 使用 \"Bearer \"；自定义认证头默认无前缀".to_string(),
-                field_type: FieldType::Text,
-                default: String::new(),
-                options: Vec::new(),
-                labels: Vec::new(),
-                secret: false,
-            },
-            FieldDef {
-                key: "allow_empty_key".to_string(),
-                label: "允许非回环地址留空 API Key".to_string(),
-                help: "仅在无鉴权的内网兼容网关下开启".to_string(),
-                field_type: FieldType::Select,
-                default: "false".to_string(),
-                options: vec!["false".to_string(), "true".to_string()],
-                labels: vec!["关闭".to_string(), "开启".to_string()],
-                secret: false,
-            },
-        ],
-    }
+    build_preset_meta(&PRESET_OPENAI_WHISPER)
 }
 
 pub fn create_openai_whisper(
@@ -173,6 +283,39 @@ pub fn create_openai_whisper(
     cfg: BTreeMap<String, String>,
 ) -> Result<Arc<dyn AsrClient>, AsrError> {
     create_client("openai-whisper", common, cfg)
+}
+
+pub fn meta_groq() -> ProviderMeta {
+    build_preset_meta(&PRESET_GROQ)
+}
+
+pub fn create_groq(
+    common: AsrCommon,
+    cfg: BTreeMap<String, String>,
+) -> Result<Arc<dyn AsrClient>, AsrError> {
+    create_client("groq", common, cfg)
+}
+
+pub fn meta_mistral_voxtral() -> ProviderMeta {
+    build_preset_meta(&PRESET_MISTRAL_VOXTRAL)
+}
+
+pub fn create_mistral_voxtral(
+    common: AsrCommon,
+    cfg: BTreeMap<String, String>,
+) -> Result<Arc<dyn AsrClient>, AsrError> {
+    create_client("mistral-voxtral", common, cfg)
+}
+
+pub fn meta_local_whisper() -> ProviderMeta {
+    build_preset_meta(&PRESET_LOCAL_WHISPER)
+}
+
+pub fn create_local_whisper(
+    common: AsrCommon,
+    cfg: BTreeMap<String, String>,
+) -> Result<Arc<dyn AsrClient>, AsrError> {
+    create_client("local-whisper", common, cfg)
 }
 
 /// Sends a 0.5-second 16 kHz silent WAV probe to verify endpoint reachability and auth.
@@ -207,33 +350,26 @@ struct ResolvedConfig {
 
 impl ResolvedConfig {
     fn from_cfg(provider_type: &str, cfg: &BTreeMap<String, String>) -> Result<Self, AsrError> {
-        let is_moss = provider_type == "moss";
-        let (provider_label, default_url, default_model) = if is_moss {
-            ("moss", MOSS_DEFAULT_URL, MOSS_DEFAULT_MODEL)
-        } else {
-            (
-                "openai-whisper",
-                OPENAI_WHISPER_DEFAULT_URL,
-                OPENAI_WHISPER_DEFAULT_MODEL,
-            )
-        };
+        let preset = preset_for(provider_type);
+        let provider_label = preset.provider_type;
 
         let raw_url = non_empty_trimmed(cfg, "base_url")
             .or_else(|| non_empty_trimmed(cfg, "endpoint"))
-            .unwrap_or(default_url);
+            .unwrap_or(preset.default_url);
         let endpoint = normalize_audio_transcriptions_url(raw_url)?;
 
         let model = non_empty_trimmed(cfg, "model")
-            .unwrap_or(default_model)
+            .unwrap_or(preset.default_model)
             .to_string();
 
         let api_key = cfg
             .get("api_key")
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
-        let allow_empty_key = cfg
-            .get("allow_empty_key")
-            .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+        let allow_empty_key = match non_empty_trimmed(cfg, "allow_empty_key") {
+            Some(v) => v.eq_ignore_ascii_case("true") || v == "1",
+            None => preset.default_allow_empty_key,
+        };
 
         if api_key.is_empty() && !is_loopback_url(&endpoint) && !allow_empty_key {
             return Err(AsrError::Config(format!(
@@ -267,7 +403,7 @@ impl ResolvedConfig {
 
         let strip_diarization_tags = match non_empty_trimmed(cfg, "strip_diarization_tags") {
             Some(v) => v.eq_ignore_ascii_case("true") || v == "1",
-            None => is_moss,
+            None => preset.default_strip_diarization,
         };
 
         let timeout_ms = cfg
@@ -999,5 +1135,64 @@ mod tests {
             .await
             .expect("wait_final() must unblock after close()")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn curated_presets_use_expected_defaults_and_send_multipart() {
+        let cases = [
+            (
+                "siliconflow",
+                SILICONFLOW_DEFAULT_URL,
+                SILICONFLOW_DEFAULT_MODEL,
+                false,
+            ),
+            ("groq", GROQ_DEFAULT_URL, GROQ_DEFAULT_MODEL, false),
+            (
+                "mistral-voxtral",
+                MISTRAL_VOXTRAL_DEFAULT_URL,
+                MISTRAL_VOXTRAL_DEFAULT_MODEL,
+                false,
+            ),
+            (
+                "local-whisper",
+                LOCAL_WHISPER_DEFAULT_URL,
+                LOCAL_WHISPER_DEFAULT_MODEL,
+                true,
+            ),
+        ];
+        for (ptype, expected_url, expected_model, allow_empty) in cases {
+            let resolved = ResolvedConfig::from_cfg(
+                ptype,
+                &if allow_empty {
+                    BTreeMap::new()
+                } else {
+                    BTreeMap::from([("api_key".to_string(), "sk-test".to_string())])
+                },
+            )
+            .unwrap_or_else(|e| panic!("{ptype} defaults should resolve: {e}"));
+            assert_eq!(resolved.endpoint, expected_url, "{ptype} default URL");
+            assert_eq!(resolved.model, expected_model, "{ptype} default model");
+            assert!(!resolved.strip_diarization_tags, "{ptype} strip default");
+        }
+
+        // Verify a curated preset posts its default model via loopback.
+        let resp = br#"{"text":"ok-groq"}"#;
+        let (base, server) = spawn_mock_http_server("200 OK", "application/json", resp).await;
+        let cfg = BTreeMap::from([
+            ("base_url".to_string(), format!("{base}/openai/v1")),
+            ("api_key".to_string(), "gsk-test".to_string()),
+        ]);
+        let client = create_groq(AsrCommon::default(), cfg).unwrap();
+        client.connect().await.unwrap();
+        client.send_audio(&[0u8; 320], true).await.unwrap();
+        client.wait_final().await.unwrap();
+        let req = server.await.unwrap();
+        assert_eq!(
+            req.method_path,
+            "POST /openai/v1/audio/transcriptions HTTP/1.1"
+        );
+        let body = String::from_utf8_lossy(&req.body);
+        assert!(body.contains(GROQ_DEFAULT_MODEL));
+        assert_eq!(client.last_text(), "ok-groq");
     }
 }

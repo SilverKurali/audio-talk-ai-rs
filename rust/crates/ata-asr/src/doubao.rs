@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -545,6 +546,7 @@ pub fn create(
         sink: AsyncMutex::new(None),
         last_text: Arc::new(Mutex::new(String::new())),
         last_err: Arc::new(Mutex::new(None)),
+        final_received: Arc::new(AtomicBool::new(false)),
         results_tx,
         latch: CompletionLatch::new(),
         bg_task: BackgroundTask::new(),
@@ -555,6 +557,7 @@ fn handle_server_frame(
     data: &[u8],
     last_text: &Mutex<String>,
     last_err: &Mutex<Option<AsrError>>,
+    final_received: &AtomicBool,
     results_tx: &broadcast::Sender<AsrResult>,
     latch: &CompletionLatch,
 ) -> bool {
@@ -567,12 +570,14 @@ fn handle_server_frame(
                 error: None,
             });
             if is_final {
+                final_received.store(true, Ordering::SeqCst);
                 latch.mark_done();
             }
             false
         }
         Some(ServerFrame::EmptyFinal) => {
             debug!("doubao received empty final packet; completing wait_final");
+            final_received.store(true, Ordering::SeqCst);
             latch.mark_done();
             false
         }
@@ -599,6 +604,7 @@ struct DoubaoClient {
     sink: AsyncMutex<Option<SplitSink<WsStream, Message>>>,
     last_text: Arc<Mutex<String>>,
     last_err: Arc<Mutex<Option<AsrError>>>,
+    final_received: Arc<AtomicBool>,
     results_tx: broadcast::Sender<AsrResult>,
     latch: CompletionLatch,
     bg_task: BackgroundTask,
@@ -631,6 +637,7 @@ impl AsrClient for DoubaoClient {
 
         let last_text = self.last_text.clone();
         let last_err = self.last_err.clone();
+        let final_received = self.final_received.clone();
         let results_tx = self.results_tx.clone();
         let latch = self.latch.clone();
 
@@ -639,17 +646,27 @@ impl AsrClient for DoubaoClient {
                 let msg = match msg_res {
                     Ok(m) => m,
                     Err(err) => {
-                        warn!("doubao ws read error: {err}");
-                        let mut err_guard = last_err.lock().unwrap();
-                        if err_guard.is_none() {
-                            *err_guard = Some(AsrError::Network(format!("doubao ws read: {err}")));
+                        if !final_received.load(Ordering::SeqCst) {
+                            warn!("doubao ws read error: {err}");
+                            let mut err_guard = last_err.lock().unwrap();
+                            if err_guard.is_none() {
+                                *err_guard =
+                                    Some(AsrError::Network(format!("doubao ws read: {err}")));
+                            }
                         }
                         break;
                     }
                 };
                 match msg {
                     Message::Binary(data) => {
-                        if handle_server_frame(&data, &last_text, &last_err, &results_tx, &latch) {
+                        if handle_server_frame(
+                            &data,
+                            &last_text,
+                            &last_err,
+                            &final_received,
+                            &results_tx,
+                            &latch,
+                        ) {
                             break;
                         }
                     }
@@ -930,6 +947,7 @@ mod tests {
         let (results_tx, mut results_rx) = broadcast::channel(8);
         let last_text = Arc::new(Mutex::new(String::new()));
         let last_err = Arc::new(Mutex::new(None));
+        let final_received = Arc::new(AtomicBool::new(false));
         let latch = CompletionLatch::new();
 
         let client = DoubaoClient {
@@ -939,6 +957,7 @@ mod tests {
             sink: AsyncMutex::new(None),
             last_text: last_text.clone(),
             last_err: last_err.clone(),
+            final_received: final_received.clone(),
             results_tx: results_tx.clone(),
             latch: latch.clone(),
             bg_task: BackgroundTask::new(),
@@ -950,8 +969,14 @@ mod tests {
         err_frame.extend_from_slice(&(err_json.len() as u32).to_be_bytes());
         err_frame.extend_from_slice(err_json);
 
-        let should_break =
-            handle_server_frame(&err_frame, &last_text, &last_err, &results_tx, &latch);
+        let should_break = handle_server_frame(
+            &err_frame,
+            &last_text,
+            &last_err,
+            &final_received,
+            &results_tx,
+            &latch,
+        );
         assert!(should_break, "server error frame must stop reader loop");
 
         let res = results_rx.try_recv().expect("should emit error AsrResult");
