@@ -62,21 +62,24 @@ export function alternatives(draft, items, slot) {
     return [...matches, ...others];
 }
 
-export function initialSelection(draft, items, liveAvailable) {
-    const count = draft.commands.length;
-    const selected = Array(count).fill(null);
-    if (!liveAvailable || !items.length)
+export function initialSelection(draft, items, liveAvailable, selection = null) {
+    const slots = [];
+    const selected = draft.commands.map((_, i) => {
+        if (draft.sources?.[i] === 'selection')
+            return selection;
+        slots.push(i);
+        return null;
+    });
+    if (!liveAvailable || !items.length || !slots.length)
         return selected;
-    if (count === 1)
-        return [items[0]];
 
-    const hints = slotHints(draft);
+    const hints = slots.length === 1 ? null : slotHints(draft);
     if (!hints) {
-        selected[count - 1] = items[0];
+        selected[slots.at(-1)] = items[0];
         return selected;
     }
     const remaining = items.map(text => ({text, kind: classify(text)}));
-    for (let i = count - 1; i >= 0; i--) {
+    for (const i of slots.reverse()) {
         if (!hints[i])
             continue;
         const index = remaining.findIndex(item => item.kind === hints[i]);

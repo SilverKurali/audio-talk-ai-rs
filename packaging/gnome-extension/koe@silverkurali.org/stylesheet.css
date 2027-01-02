@@ -404,6 +404,7 @@
 .koe-voice-hint { font-size: 10pt; color: #c2cbd5; }
 .koe-voice-ok { background-color: #8ee4cb; color: #122e29; font-weight: bold; }
 .koe-voice-ok:hover { background-color: #bbf9e8; }
+.koe-voice-transfer { spacing: 8px; padding: 10px 12px; border-radius: 18px; }
 
 .koe-note {
     background-color: #fff9eb;

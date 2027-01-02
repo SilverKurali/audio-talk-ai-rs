@@ -5,10 +5,8 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {
-    alternatives, choices, initialSelection, safeText, canConfirm, canRestore, compose,
-    label, previewParts, textMime,
-} from './voiceClip.js';
+import {canConfirm, canRestore, compose, label, previewParts} from './voiceClip.js';
+import {captureSources, sourceSlots, slotMenu, canPasteSelection} from './voiceSources.js';
 import {animationSlot} from './voiceCompanions.js';
 import {deliverNote, motionReduced, stageHeight} from './voiceDelivery.js';
 
@@ -36,6 +34,8 @@ export class VoicePreview {
             this.draft.parts.length !== this.draft.commands.length + 1 ||
             !Array.isArray(this.history) || this.history.length > 12)
             throw new Error('Invalid dictation');
+        this.sources = sourceSlots(this.draft);
+        this.selectionRequest = this.sources.includes('selection');
         this.reply = reply;
         this.companion = bridge.picker.selected.id;
         this.deliverySlot = motionReduced() ? -1 : animationSlot(this.draft.commands);
@@ -69,10 +69,25 @@ export class VoicePreview {
         if (this.hold && !this.draft.commands.length)
             return this.close(this.bridge.notes.add(this.draft.parts[0], this.companion));
         this._after(90000, () => this.close(false));
-        this._watch(Main.overview, 'showing', () => this.close(false));
+        this._watch(Main.overview, 'showing', () => {
+            if (this.handoff && !this.submitting)
+                this.card?.hide();
+            else
+                this.close(false);
+        });
+        this._watch(Main.overview, 'hidden', () => {
+            if (this.handoff && !this.submitting) {
+                this.card?.show();
+                this._updateHandoff();
+            }
+        });
         this._watch(Main.layoutManager, 'monitors-changed', () => this.close(false));
         this._watch(global.display, 'notify::focus-window', () => {
             const win = global.display.get_focus_window();
+            if (this.handoff) {
+                this._updateHandoff();
+                return;
+            }
             if (win && win !== this.target)
                 this.close(false);
         });
@@ -80,51 +95,13 @@ export class VoicePreview {
             this.values = [];
             return this._open();
         }
-        this.serial = this.bridge.clipSerial;
-        const changed = this.bridge.clipChangedUs > this.options.stopped_us;
-        const live = changed ? null : await this._readText();
+        this.model = await captureSources(this.draft, this.bridge, this.history, this.options.stopped_us);
         if (!this.reply)
             return;
-        const stale = changed || this.serial !== this.bridge.clipSerial;
-        if (stale)
-            this.reason = '停录后剪贴板已更改，请选一条';
-        this.items = choices(stale ? null : live, this.history);
         this.history = null;
-        this.values = initialSelection(this.draft, this.items, !stale && safeText(live));
+        this.values = this.model.values;
         this.slot = Math.max(0, this.values.indexOf(null));
         this._open();
-    }
-
-    async _readText() {
-        const formats = this.bridge.getClipboardFormats();
-        this.reason = '剪贴板没有文本';
-        if (formats.some(m => /passwordmanagerhint|sensitive|secret/i.test(m))) {
-            this.reason = '已跳过受保护内容';
-            return null;
-        }
-        if (formats.some(m => m.startsWith('image/') || /copied-files|^text\/uri-list/i.test(m))) {
-            this.reason = '图片或文件暂不支持，请选文本';
-            return null;
-        }
-        const mime = textMime(formats);
-        if (!mime)
-            return null;
-        try {
-            const bytes = await this.bridge.readClipboard(mime);
-            if (bytes.length > 1024 * 1024) {
-                this.reason = '文本超过 1 MiB，请换一条';
-                return null;
-            }
-            const text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
-            if (text.trim() && !safeText(text))
-                this.reason = '已隐藏可能敏感的文本';
-            else if (text.trim())
-                this.reason = null;
-            return text;
-        } catch {
-            this.reason = '读取失败，请重新选择';
-            return null;
-        }
     }
 
     _open() {
@@ -190,8 +167,9 @@ export class VoicePreview {
             used += width + 6 * this.scale;
         };
         previewParts(this.draft).forEach(({spoken: text, suffix}, i) => {
+            const separate = text.endsWith('\n') && this.sources[i] === 'selection';
             if (text) {
-                const part = new St.Label({text, y_align: Clutter.ActorAlign.CENTER});
+                const part = new St.Label({text: separate ? text.trimEnd() : text, y_align: Clutter.ActorAlign.CENTER});
                 part.clutter_text.line_wrap = true;
                 part.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
                 part.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
@@ -200,7 +178,13 @@ export class VoicePreview {
             }
             if (i >= this.values.length)
                 return;
-            const chip = button(this.values[i] ? label(this.values[i], 40) + '  ▾' : '选择文本  ▾',
+            if (separate)
+                row = null;
+            const primary = this.sources[i] === 'selection';
+            const value = this.values[i];
+            const prefix = primary && value === this.model.selection ? '选区 · ' : '';
+            const caption = value ? prefix + label(value, 40) : primary ? '未获取选区' : '选择文本';
+            const chip = button(caption + '  ▾',
                 'koe-voice-chip' + (this.slot === i ? ' active' : ''), () => this._pick(i));
             this.chips.push(chip);
             const group = new St.BoxLayout();
@@ -242,17 +226,21 @@ export class VoicePreview {
         const ready = this.recall || canConfirm(this.values);
         this.paste = !this.hold && this.options.auto_submit && !!this.target && !this.copyFallback &&
             canRestore(this.bridge.getClipboardFormats());
+        this.move = this.paste && this.selectionRequest;
         const hint = selecting ? `${this.index + 1} / ${this.menu.length}    ↑ ↓ 选择  ·  Enter 选中` :
-            !ready ? this.reason ?? '请补全未选择的文本' :
+            !ready ? this.model.reasons[this.values.indexOf(null)] ?? '请补全未选择的文本' :
             this.hold ? '暂存到灵感纸条  ·  Tab 换一条' :
             this.options.auto_submit && !this.paste ? '无法安全上屏，复制将替换剪贴板' :
+            this.move ? '保留原文，切换窗口后再粘贴' :
             this.recall ? '灵感纸条  ·  使用后保留' : 'Tab 换一条';
         footer.add_child(new St.Label({text: hint, style_class: 'koe-voice-hint',
             x_expand: true, y_align: Clutter.ActorAlign.CENTER}));
         footer.add_child(button(selecting ? '返回  Esc' : '取消  Esc', 'koe-voice-cancel',
             () => this._key(Clutter.KEY_Escape)));
+        if (!selecting && ready && this.move)
+            footer.add_child(button('复制', 'koe-voice-cancel', () => this._confirm(true)));
         const action = button(selecting ? '选中' : this.hold ? '暂存  Enter' :
-            this.paste ? '上屏  Enter' : '复制  Enter',
+            this.move ? '换窗口  Enter' : this.paste ? '上屏  Enter' : '复制  Enter',
             'koe-voice-ok', () => this._key(Clutter.KEY_Return));
         action.reactive = selecting || ready;
         action.opacity = action.reactive ? 255 : 100;
@@ -269,7 +257,7 @@ export class VoicePreview {
         if (this.recall)
             return;
         this.slot = slot;
-        this.menu = [...alternatives(this.draft, this.items, slot), this.draft.commands[slot]];
+        this.menu = slotMenu(this.draft, this.model, slot);
         this.index = Math.max(0, this.menu.indexOf(this.values[slot]));
         this._render();
     }
@@ -316,26 +304,78 @@ export class VoicePreview {
         this.card = null;
     }
 
-    _confirm() {
-        if (this.submitting)
+    _confirm(copyOnly = false) {
+        if (this.submitting || this.handoff || !this.reply)
             return;
-        this.submitting = true;
         const text = this.recall ? this.draft.parts[0] : compose(this.draft, this.values);
         if (this.hold)
             return this.close(this.bridge.notes.add(text, this.companion));
+        if (this.move && !copyOnly)
+            return this._chooseWindow(text);
+        this._submit(text, this.target, !copyOnly && this.paste);
+    }
+
+    // Release the modal grab for Alt+Tab. Focusing another app only changes
+    // the button label. Pasting always requires an explicit click there.
+    _chooseWindow(text) {
+        this.handoff = true;
+        this._dismiss();
+        const bar = new St.BoxLayout({style_class: 'koe-voice-card koe-voice-transfer', reactive: true});
+        this.card = bar;
+        this.destination = button('', 'koe-voice-ok', () => {
+            const target = global.display.get_focus_window();
+            if (target && target === this.destinationWindow && this._allowed(target))
+                this._submit(text, target, true);
+            else
+                this._updateHandoff();
+        });
+        bar.add_child(this.destination);
+        bar.add_child(button('复制', 'koe-voice-cancel', () => this._submit(text, this.target, false)));
+        bar.add_child(button('取消', 'koe-voice-cancel', () => this.close(false)));
+        Main.layoutManager.addChrome(bar, {affectsStruts: false, trackFullscreen: true});
+        this._updateHandoff();
+    }
+
+    _allowed(win) {
+        return !Main.overview.visible && canPasteSelection(this.target, win, this.bridge.isTerminal(win),
+            this.bridge.getClipboardFormats());
+    }
+
+    _updateHandoff() {
+        if (!this.card || !this.destination || this.submitting)
+            return;
+        const win = global.display.get_focus_window();
+        const ready = this._allowed(win);
+        this.destinationWindow = ready ? win : null;
+        const name = ready ? Shell.WindowTracker.get_default().get_window_app(win)?.get_name() : null;
+        const caption = ready ? '粘贴到 ' + label(name || '当前窗口', 20) :
+            !win || win === this.target ? '请先切到目标窗口' :
+            this.bridge.isTerminal(win) ? '终端请手动粘贴' : '剪贴板无法还原，请手动复制';
+        this.destination.get_child().text = caption;
+        this.destination.reactive = ready;
+        this.destination.opacity = ready ? 255 : 160;
+        const width = this.card.get_preferred_width(-1)[1];
+        this.card.set_position(Math.round(this.area.x + (this.area.width - width) / 2),
+            this.area.y + 14 * this.scale);
+    }
+
+    _submit(text, target, paste) {
+        if (!this.reply || this.submitting)
+            return;
+        this.submitting = true;
         this._dismiss();
         this._after(45, () => {
-            if (this.options.auto_submit && (!this.recall || this.target) &&
-                (!this.target || global.display.get_focus_window() !== this.target))
+            if (paste && (!target || global.display.get_focus_window() !== target))
                 return this.close(false);
-            this.bridge.commitVoiceText(text, this.target, this.paste)
+            if (this.handoff && paste && !this._allowed(target))
+                return this.close(false);
+            this.bridge.commitVoiceText(text, target, paste)
                 .catch(() => false)
                 .then(ok => {
                     if (!this.reply)
                         return;
-                    if (ok || !this.paste || global.display.get_focus_window() !== this.target)
+                    if (ok || !paste || this.handoff || global.display.get_focus_window() !== target)
                         return this.close(ok);
-                    // Preserve the draft if the original offer could not be saved.
                     // Changing to copy-only requires a new, explicit confirmation.
                     this.copyFallback = true;
                     this.submitting = false;

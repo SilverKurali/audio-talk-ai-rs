@@ -49,6 +49,10 @@ function buildInterfaceXml(interfaceName) {
     return `
 <node>
   <interface name="${interfaceName}">
+    <method name="PreviewSelection">
+      <arg type="s" direction="in" name="payload"/>
+      <arg type="b" direction="out" name="accepted"/>
+    </method>
     <method name="HoldDictation">
       <arg type="s" direction="in" name="payload"/>
       <arg type="b" direction="out" name="accepted"/>
@@ -176,6 +180,8 @@ export class ClipboardBridge {
 
         this.clipSerial = 0;
         this.clipChangedUs = GLib.get_real_time();
+        this.primarySerial = 0;
+        this.primaryChangedUs = this.clipChangedUs;
         this.focusChangedUs = 0;
         this.lastRecordingUs = 0;
         this.recording = false;
@@ -256,15 +262,17 @@ export class ClipboardBridge {
         this._selection = null;
     }
 
-    getClipboardFormats() {
+    getClipboardFormats(source = 'clipboard') {
         if (this._destroyed)
             return [];
         if (!this._selection)
             this._selection = global.display.get_selection();
-        return this._selection.get_mimetypes(Meta.SelectionType.SELECTION_CLIPBOARD) ?? [];
+        const type = source === 'selection'
+            ? Meta.SelectionType.SELECTION_PRIMARY : Meta.SelectionType.SELECTION_CLIPBOARD;
+        return this._selection.get_mimetypes(type) ?? [];
     }
 
-    readClipboard(mime) {
+    readClipboard(mime, source = 'clipboard') {
         return new Promise((resolve, reject) => {
             this._readClipboardBytes(mime, (err, gbytes) => {
                 if (err) {
@@ -272,8 +280,12 @@ export class ClipboardBridge {
                     return;
                 }
                 resolve(gbytes.toArray());
-            });
+            }, source);
         });
+    }
+
+    isTerminal(win) {
+        return isTerminalWmClass(win?.get_wm_class());
     }
 
     setClipboard(mime, bytes) {
@@ -522,7 +534,15 @@ export class ClipboardBridge {
         this._selectionChangedId = this._selection.connect(
             'owner-changed',
             (_selection, selectionType, source) => {
-                if (this._destroyed || selectionType !== Meta.SelectionType.SELECTION_CLIPBOARD)
+                if (this._destroyed)
+                    return;
+                if (selectionType === Meta.SelectionType.SELECTION_PRIMARY) {
+                    // Track freshness only. Never forward or read primary content here.
+                    this.primarySerial++;
+                    this.primaryChangedUs = GLib.get_real_time();
+                    return;
+                }
+                if (selectionType !== Meta.SelectionType.SELECTION_CLIPBOARD)
                     return;
                 this.clipSerial++;
                 this.clipChangedUs = GLib.get_real_time();
@@ -667,12 +687,12 @@ export class ClipboardBridge {
         this._windowWatchers.clear();
     }
 
-    _readClipboardBytes(mime, done) {
+    _readClipboardBytes(mime, done, source = 'clipboard') {
         if (this._destroyed) {
             done(new Error('bridge destroyed'), null);
             return;
         }
-        const formats = this.getClipboardFormats();
+        const formats = this.getClipboardFormats(source);
         if (!formats.includes(mime)) {
             done(new Error(`MIME type not offered: ${mime}`), null);
             return;
@@ -683,9 +703,9 @@ export class ClipboardBridge {
         this._cancellables.add(cancellable);
 
         this._selection.transfer_async(
-            Meta.SelectionType.SELECTION_CLIPBOARD,
+            source === 'selection' ? Meta.SelectionType.SELECTION_PRIMARY : Meta.SelectionType.SELECTION_CLIPBOARD,
             mime,
-            MAX_READ_BYTES,
+            source === 'selection' ? 1024 * 1024 + 1 : MAX_READ_BYTES,
             outStream,
             cancellable,
             (sel, res) => {
@@ -767,7 +787,7 @@ export class ClipboardBridge {
 
     // The preview client and the existing Shell service are different connections
     // in one Koe process. Do not display prompts from other desktop clients.
-    async _previewDictation(json, invocation, hold = false) {
+    async _previewDictation(json, invocation, hold = false, selection = false) {
         const processId = async name => {
             const result = await Gio.DBus.session.call(
                 'org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
@@ -785,6 +805,10 @@ export class ClipboardBridge {
         }
         this.picker.dismiss();
         const payload = JSON.parse(json);
+        if (selection !== Boolean(payload[0].sources?.includes('selection')))
+            throw new Error('Mismatched selection request');
+        if (selection)
+            hold = payload[0].hold === true;
         const preview = new VoicePreview(this, payload, accepted => {
             this.preview = null;
             invocation.return_value(new GLib.Variant('(b)', [accepted]));
@@ -815,6 +839,10 @@ export class ClipboardBridge {
     _exportDbus() {
         const self = this;
         const handler = {
+            PreviewSelectionAsync([json], invocation) {
+                self._previewDictation(json, invocation, false, true).catch(() =>
+                    invocation.return_value(new GLib.Variant('(b)', [false])));
+            },
             HoldDictationAsync([json], invocation) {
                 self._previewDictation(json, invocation, true).catch(() =>
                     invocation.return_value(new GLib.Variant('(b)', [false])));

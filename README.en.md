@@ -43,6 +43,14 @@ If the transcript shows “切换到微蓝”, keep recording and say “Wayland
 - **Set a thought aside** by saying “明天记得补测试，猫猫，先帮我拿着。” A note appears at the upper right after recording. Drag its header to move, click the counter to cycle, or choose “合并上一张” to combine the previous and current notes on separate lines while keeping both originals. Use “使用纸条” to review before pasting or copying, Esc to return and × to remove the current note.
 - **Temporary storage** holds up to five notes of 4,096 characters each. Keeping plain speech leaves the clipboard untouched. If the dictation also includes an insertion command, confirm the note in the preview. Speech uses the configured ASR service. Held notes stay out of transcript history and subsequent recognition context. Use them before quitting Koe, locking the screen (disabling the extension), or ending the session, as those actions clear the stack.
 
+## Dictate with a selection (development build)
+
+Select code in the editor and say “猫猫，带上这段，帮我检查并发问题。” The preview places your request on the first line and the unchanged selection below. “猫猫，带上这段” also works at the end. Say “插入选中内容” to insert the selection inline.
+
+- **Move to another window.** With automatic paste enabled, press Enter to switch windows. Focus a different window and click “粘贴到…” at the top. Switching windows alone does nothing. Koe never presses Enter to send the result. The original window and terminals are excluded. You can also click “复制” to copy or press Esc to cancel the preview.
+- **Read locally.** The source application must support the Wayland primary selection (PRIMARY). Changed, sensitive, unreadable or oversized selections (over 1 MiB) are never silently replaced with clipboard data. You can copy the text and say “猫猫，叼过来” instead. Prefix commands with “原样输入” to keep them literal.
+- **Protect content.** The GNOME extension only reads the selection after detecting a selection command. Selection and clipboard commands may occur in the same sentence. Transcription history and subsequent ASR context contain only the corresponding placeholders. Update the extension together with Koe.
+
 ## Voice clipboard insertion (development build)
 
 Copy a **plain-text path** and say “交接文档放在，猫猫，叼过来，里面有下一步计划。” After recording, Koe replaces the command locally with a selectable path chip. “猫猫，叼过来” brings out the selected companion (KOE Cat by default). “插入刚才那条” opens the same preview without the animation. Ordinary dictation keeps its usual output behavior.

@@ -36,6 +36,18 @@ fn recent_text(store: &ClipboardStore, enabled: bool, stopped_us: u64) -> Vec<St
         .collect()
 }
 
+// Older extensions only know clipboard slots. Never let them substitute
+// unrelated clipboard text for a selection or paste a note automatically.
+fn preview_method(draft: &Draft) -> &'static str {
+    if draft.needs_selection() {
+        "PreviewSelection"
+    } else if draft.hold {
+        "HoldDictation"
+    } else {
+        "PreviewDictation"
+    }
+}
+
 pub(super) async fn submit(
     store: Option<Arc<ClipboardStore>>,
     draft: &Draft,
@@ -44,17 +56,16 @@ pub(super) async fn submit(
     if draft.is_empty() || !draft.requires_shell() || draft.commands.len() > 16 {
         return Err("口令数量不在支持范围内".into());
     }
-    let history = if let Some(store) =
-        store.filter(|_| options.history_enabled && !draft.commands.is_empty())
-    {
-        tokio::task::spawn_blocking(move || {
-            recent_text(&store, options.history_enabled, options.stopped_us)
-        })
-        .await
-        .map_err(|_| "无法读取剪贴板历史")?
-    } else {
-        Vec::new()
-    };
+    let history =
+        if let Some(store) = store.filter(|_| options.history_enabled && draft.needs_clipboard()) {
+            tokio::task::spawn_blocking(move || {
+                recent_text(&store, options.history_enabled, options.stopped_us)
+            })
+            .await
+            .map_err(|_| "无法读取剪贴板历史")?
+        } else {
+            Vec::new()
+        };
     // Unicast to the Shell process. Never broadcast clipboard data or return it to ASR.
     let request = serde_json::to_string(&(draft, options, history)).map_err(|_| "无法创建预览")?;
     tokio::time::timeout(Duration::from_secs(100), async {
@@ -66,12 +77,7 @@ pub(super) async fn submit(
                 Some("org.gnome.Shell"),
                 BRIDGE_OBJECT_PATH,
                 Some(BRIDGE_INTERFACE),
-                // A previous Shell version must never paste a note by mistake.
-                if draft.hold {
-                    "HoldDictation"
-                } else {
-                    "PreviewDictation"
-                },
+                preview_method(draft),
                 &(request,),
             )
             .await
@@ -88,6 +94,22 @@ pub(super) async fn submit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_needs_new_shell_even_when_mixed_or_held() {
+        for (text, method, history) in [
+            ("插入选中内容", "PreviewSelection", false),
+            ("猫猫带上这段，猫猫先帮我拿着。", "PreviewSelection", false),
+            ("比较插入选中内容和猫猫叼过来", "PreviewSelection", true),
+            ("插入刚才那条", "PreviewDictation", true),
+            ("明天，猫猫先帮我拿着", "HoldDictation", false),
+        ] {
+            let draft = Draft::parse(text, str::to_owned);
+            assert_eq!(preview_method(&draft), method);
+            assert_eq!(draft.needs_clipboard(), history);
+        }
+    }
+
     #[test]
     fn voice_clip_history_is_bounded_ordered_and_opt_in() {
         let dir = tempfile::tempdir().unwrap();

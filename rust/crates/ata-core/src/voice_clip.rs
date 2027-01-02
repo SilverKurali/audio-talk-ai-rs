@@ -1,11 +1,18 @@
 //! Only final ASR output passes through this parser. Clipboard data never enters it.
 use serde::Serialize;
 
+#[derive(Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Source {
+    Clipboard,
+    Selection,
+}
+
 #[derive(Default, Serialize)]
 pub struct Draft {
     pub parts: Vec<String>,
     pub commands: Vec<String>,
-    #[serde(skip)]
+    sources: Vec<Source>,
     pub hold: bool,
 }
 
@@ -62,16 +69,32 @@ impl Draft {
                     .chars()
                     .all(|ch| pause(ch) || matches!(ch, '。' | '！' | '!' | '.'))
             });
-            let words = if c == '猫' {
-                "猫猫叼过来"
+            let selection = if c == '猫' {
+                phrase(tail, "猫猫带上这段")
             } else {
-                "插入刚才那条"
+                phrase(tail, "插入选中内容").or_else(|| phrase(tail, "插入选中的内容"))
             };
-            let Some(len) = hold.or_else(|| phrase(tail, words)) else {
+            let Some(len) = hold.or(selection).or_else(|| {
+                phrase(
+                    tail,
+                    if c == '猫' {
+                        "猫猫叼过来"
+                    } else {
+                        "插入刚才那条"
+                    },
+                )
+            }) else {
                 continue;
             };
             let before = raw[start..i].trim_end_matches(pause);
             let command = &raw[i..i + len];
+            if before.ends_with(['“', '‘', '"', '「', '『', '`'])
+                && tail[len..]
+                    .trim_start()
+                    .starts_with(['”', '’', '"', '」', '』', '`'])
+            {
+                continue;
+            }
             let escape_prefix = before.trim_end_matches(|c: char| {
                 pause(c) || c.is_ascii_punctuation() || "。！？：；".contains(c)
             });
@@ -87,16 +110,65 @@ impl Draft {
                 spoken.push_str(&segment(before, start > 0));
                 result.parts.push(std::mem::take(&mut spoken));
                 result.commands.push(command.to_owned());
+                result.sources.push(if selection.is_some() {
+                    Source::Selection
+                } else {
+                    Source::Clipboard
+                });
             }
             start = i + len;
         }
         spoken.push_str(&segment(&raw[start..], start > 0));
         result.parts.push(spoken);
+        if result.sources == [Source::Selection] && result.commands[0].starts_with('猫') {
+            result.arrange_excerpt();
+        }
         result
     }
 
+    // For “猫猫带上这段” at either end, put the request above the untouched
+    // excerpt. ASR's final period belongs to the request, never to the code.
+    fn arrange_excerpt(&mut self) {
+        let [before, after] = self.parts.as_mut_slice() else {
+            return;
+        };
+        let stop = |c| matches!(c, '。' | '！' | '？' | '.' | '!' | '?');
+        let rest = after.trim_start_matches(|c| pause(c) || stop(c));
+        if before.trim().is_empty() {
+            *before = rest.to_owned();
+        } else if !rest.is_empty() {
+            return;
+        } else if !before.ends_with(stop)
+            && let Some(mark) = after.chars().find(|&c| stop(c))
+        {
+            before.push(mark);
+        }
+        after.clear();
+        if !before.is_empty() {
+            before.push('\n');
+        }
+    }
+
     pub fn history(&self) -> String {
-        self.parts.join("〔剪贴板内容〕")
+        let mut text = String::new();
+        for (i, part) in self.parts.iter().enumerate() {
+            text.push_str(part);
+            if let Some(source) = self.sources.get(i) {
+                text.push_str(match source {
+                    Source::Clipboard => "〔剪贴板内容〕",
+                    Source::Selection => "〔选中内容〕",
+                });
+            }
+        }
+        text
+    }
+
+    pub fn needs_selection(&self) -> bool {
+        self.sources.contains(&Source::Selection)
+    }
+
+    pub fn needs_clipboard(&self) -> bool {
+        self.sources.contains(&Source::Clipboard)
     }
 
     pub fn requires_shell(&self) -> bool {
@@ -111,6 +183,55 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_is_distinct_from_clipboard_and_never_enters_the_history() {
+        for text in [
+            "猫猫，带上这段，检查并发问题。",
+            "检查并发问题，猫猫，带上这段。",
+            "检查并发问题。猫猫带上这段！",
+        ] {
+            let draft = Draft::parse(text, str::to_owned);
+            assert_eq!(draft.parts, ["检查并发问题。\n", ""], "{text}");
+            assert_eq!(draft.history(), "检查并发问题。\n〔选中内容〕");
+            assert!(draft.needs_selection());
+            assert!(!draft.needs_clipboard());
+            assert!(draft.requires_shell());
+            assert_eq!(
+                serde_json::to_value(&draft).unwrap()["sources"][0],
+                "selection"
+            );
+        }
+        let standalone = Draft::parse("猫猫带上这段。", str::to_owned);
+        assert_eq!(standalone.parts, ["", ""]);
+        assert!(!standalone.is_empty());
+        let both = Draft::parse("比较，插入选中的内容，和，猫猫叼过来。", str::to_owned);
+        assert!(both.needs_selection() && both.needs_clipboard());
+        assert_eq!(both.history(), "比较〔选中内容〕，和〔剪贴板内容〕。");
+        let held = Draft::parse("示例，插入，选中内容，猫猫先帮我拿着。", str::to_owned);
+        assert!(held.hold && held.needs_selection());
+        assert_eq!(held.history(), "示例〔选中内容〕");
+    }
+
+    #[test]
+    fn selection_requires_an_explicit_unescaped_command() {
+        for plain in [
+            "选中内容",
+            "带上这段",
+            "猫猫带上这",
+            "插入选中",
+            "介绍“猫猫，带上这段”",
+        ] {
+            let d = Draft::parse(plain, str::to_owned);
+            assert!(!d.requires_shell(), "{plain}");
+            assert_eq!(d.history(), plain);
+        }
+        for cmd in ["猫猫，带上这段", "插入选中内容", "插入选中的内容"] {
+            let draft = Draft::parse(&format!("原样输入，{cmd}"), str::to_owned);
+            assert!(!draft.requires_shell());
+            assert_eq!(draft.history(), cmd);
+        }
+    }
 
     #[test]
     fn notes_only_activate_as_an_unescaped_suffix() {

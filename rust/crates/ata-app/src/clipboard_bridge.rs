@@ -37,6 +37,10 @@ type PlacementSnapshotTuple = (i32, i32, i32, i32, bool, i32, i32, i32, i32, i32
 pub const BRIDGE_INTROSPECT_XML: &str = r#"
 <node>
   <interface name="org.silverkurali.Koe.ClipboardBridge">
+    <method name="PreviewSelection">
+      <arg type="s" direction="in" name="payload"/>
+      <arg type="b" direction="out" name="accepted"/>
+    </method>
     <method name="HoldDictation">
       <arg type="s" direction="in" name="payload"/>
       <arg type="b" direction="out" name="accepted"/>
@@ -1234,6 +1238,9 @@ mod tests {
         assert!(BRIDGE_INTROSPECT_XML.contains(&format!(r#"name="{KOE_CLIPBOARD_BRIDGE_INTERFACE}""#)));
 
         for method in [
+            "PreviewSelection",
+            "HoldDictation",
+            "PreviewDictation",
             "GetClipboardFormats",
             "ReadClipboard",
             "SetClipboard",

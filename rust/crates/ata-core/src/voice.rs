@@ -2443,6 +2443,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn voice_clip_selection_redacts_history_and_does_not_dispatch_partial_or_cancelled_text() {
+        for accepted in [true, false] {
+            let dir = tempdir().unwrap();
+            let state = AppState::new(Config::default(), dir.path().join("stats.json"));
+            let actual = Arc::new(MockOutputDispatcher {
+                accept_preview: accepted,
+                ..Default::default()
+            });
+            let output: Arc<dyn OutputDispatcher> = actual.clone();
+            let ledger = Arc::new(Mutex::new(SessionLedger::default()));
+            let mut rx = state.transcription_rx();
+            let raw = "猫猫，带上这段，检查微蓝，Wayland。";
+            for final_result in [false, true, true] {
+                let (draft, evidence) =
+                    prepare_transcription(&state, raw, final_result, true, &[], &[]);
+                assert_eq!(draft.is_empty(), !final_result);
+                deliver_transcription(
+                    &state,
+                    &output,
+                    &ledger,
+                    1,
+                    Instant::now(),
+                    "test",
+                    true,
+                    Some(now_us()),
+                    draft,
+                    evidence,
+                );
+            }
+            tokio::task::yield_now().await;
+            assert_eq!(actual.preview_calls.load(Ordering::SeqCst), 1);
+            assert!(actual.pasted.lock().unwrap().is_empty());
+            assert!(actual.copied.lock().unwrap().is_empty());
+            if accepted {
+                let event = rx.try_recv().unwrap();
+                assert_eq!(event.text, "检查 Wayland。\n〔选中内容〕");
+                assert_eq!(state.recent_transcriptions(3), [event.text]);
+            } else {
+                assert!(state.recent_transcriptions(3).is_empty());
+            }
+            assert!(rx.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn voice_clip_records_only_redacted_spoken_text_once() {
         let dir = tempdir().unwrap();
         let state = AppState::new(base_config("toggle", 0), dir.path().join("stats.json"));
