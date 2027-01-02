@@ -8,6 +8,7 @@ use gtk4::{gio, glib, prelude::*};
 use libadwaita as adw;
 use libadwaita::prelude::*;
 
+use crate::page_commands::CommandEditor;
 use crate::viewmodel::{
     MAX_HOTWORDS, VIBE_CODING_HOTWORDS, VIBE_CODING_REPLACEMENTS, apply_accuracy_patch,
     apply_context_prompt_patch, apply_hotwords_patch, apply_replacements_patch,
@@ -21,6 +22,7 @@ pub(crate) const HOTWORDS_PRESET_BTN_LABEL: &str = "+ Vibe Coding 词库";
 
 pub(crate) struct AccuracyPage {
     pub nav_page: adw::NavigationPage,
+    pub commands: Rc<CommandEditor>,
     pub context_subpage: adw::NavigationPage,
     pub hotwords_subpage: adw::NavigationPage,
     pub replacements_subpage: adw::NavigationPage,
@@ -59,6 +61,7 @@ impl AccuracyPage {
         parent_window: adw::ApplicationWindow,
         toast_overlay: adw::ToastOverlay,
         tokio_handle: tokio::runtime::Handle,
+        on_open_commands: Rc<dyn Fn()>,
         on_open_context: Rc<dyn Fn()>,
         on_open_hotwords: Rc<dyn Fn()>,
         on_open_replacements: Rc<dyn Fn()>,
@@ -125,10 +128,18 @@ impl AccuracyPage {
         opt_group.add(&recent_context_row);
         root_content.append(&opt_group);
 
+        let commands = CommandEditor::new(&initial_cfg.voice.commands);
         let editor_group = adw::PreferencesGroup::builder()
-            .title("语境与热词")
-            .description("点按进入独立编辑器维护领域提示词和自定义专业术语词库")
+            .title("口令与词库")
             .build();
+        let commands_nav_row = adw::ActionRow::builder()
+            .title("自定义语音口令")
+            .subtitle("改搭档称呼和整句口令，试试看会触发什么")
+            .activatable(true)
+            .build();
+        commands_nav_row.add_suffix(&gtk4::Image::from_icon_name("go-next-symbolic"));
+        commands_nav_row.connect_activated(move |_| on_open_commands());
+        editor_group.add(&commands_nav_row);
 
         let context_nav_row = adw::ActionRow::builder()
             .title("领域提示词")
@@ -417,6 +428,7 @@ impl AccuracyPage {
             format_replacements_text(&initial_cfg.voice.replacements);
         let page = Rc::new(Self {
             nav_page,
+            commands,
             context_subpage,
             hotwords_subpage,
             replacements_subpage,
@@ -454,6 +466,21 @@ impl AccuracyPage {
             .buffer()
             .set_text(&initial_replacements_text);
         page.apply_config_to_widgets(&initial_cfg);
+
+        let weak = Rc::downgrade(&page);
+        page.commands.save.connect_clicked(move |_| {
+            let Some(page) = weak.upgrade() else { return };
+            let commands = page.commands.values();
+            page.persist_mutation(
+                move |current| {
+                    commands.compile()?;
+                    let mut next = current.clone();
+                    next.voice.commands = commands;
+                    Ok(next)
+                },
+                Some("语音口令已保存，下次录音生效".into()),
+            );
+        });
 
         // Navigation row triggers.
         page.context_nav_row.connect_activated(move |_| {
@@ -656,6 +683,7 @@ impl AccuracyPage {
 
     pub fn apply_config_to_widgets(&self, cfg: &Config) {
         self.suppress_signals.set(true);
+        self.commands.apply_saved(&cfg.voice.commands);
         self.enable_ddc_row.set_active(cfg.voice.enable_ddc);
         self.tidy_text_row.set_active(cfg.voice.tidy_text);
         self.resay_row.set_active(cfg.voice.resay);

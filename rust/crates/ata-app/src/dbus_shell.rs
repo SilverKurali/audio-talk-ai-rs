@@ -104,7 +104,8 @@ impl ShellSnapshot {
                 VoiceState::Stopping => "stopping",
                 VoiceState::Error => "error",
             };
-            let (text, correction) = ata_core::rewind::correct_times(partial_text);
+            let (text, correction) =
+                ata_core::rewind::correct_times_with(partial_text, &cfg.voice.commands.active());
             let detail = match (status.state, correction) {
                 (VoiceState::Recording, Some(time)) => format!("已倒带 · {time}"),
                 _ => status.detail.clone(),
@@ -508,6 +509,25 @@ mod tests {
     use zbus::object_server::Interface;
 
     use super::*;
+
+    #[test]
+    fn command_rewind_caption_uses_the_configured_phrase() {
+        let mut cfg = Config::default();
+        cfg.voice.commands.rewind = "重新定时".into();
+        let rec = VoiceStatus {
+            state: VoiceState::Recording,
+            recording: true,
+            ..VoiceStatus::default()
+        };
+        let snap = ShellSnapshot::from_parts(true, &rec, "三点开会，重新，定时，四点。", &cfg);
+        assert_eq!(snap.detail, "已倒带 · 四点");
+        assert_eq!(snap.partial_text, "四点开会。");
+        let old = "三点开会，倒带，四点。";
+        assert_eq!(
+            ShellSnapshot::from_parts(true, &rec, old, &cfg).partial_text,
+            old
+        );
+    }
 
     #[test]
     fn resay_preview_recomputes_revisions_and_keeps_errors_and_time_feedback() {

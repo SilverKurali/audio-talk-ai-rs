@@ -378,7 +378,9 @@ impl VoicePage {
     }
 
     pub fn update_partial_text(&self, text: &str) {
-        let (corrected, _) = ata_core::rewind::correct_times(text);
+        let retake = self.state.resay(text);
+        let (corrected, _) =
+            ata_core::rewind::correct_times_with(&retake.text, &self.state.commands());
         let trimmed = corrected.trim();
         if trimmed.is_empty() {
             self.partial_label.set_text("");

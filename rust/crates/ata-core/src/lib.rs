@@ -9,6 +9,7 @@ pub mod tidy;
 pub mod tracker;
 pub mod voice;
 pub mod voice_clip;
+pub mod voice_commands;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;

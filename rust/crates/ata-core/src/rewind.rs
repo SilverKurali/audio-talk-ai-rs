@@ -4,7 +4,7 @@ use regex::Regex;
 use std::borrow::Cow;
 use std::sync::LazyLock;
 
-const COMMAND: &str = "倒带";
+use crate::voice_commands::{CommandSet, VoiceCommands};
 const PAUSES: &[char] = &['，', ',', '、', ' ', '。', '！', '!', '：', ':', '\t'];
 const NUMBERS: &str = "零〇一二两三四五六七八九十百千万";
 const CLAUSE: &[char] = &['，', ',', '。', '！', '？', '!', '?', ';', '；', '\n'];
@@ -29,7 +29,11 @@ fn number(c: char) -> bool {
 
 // Require one time in a short, adjacent clause. Reject decimals, identifiers,
 // quoted commands and ordinary counts such as “三点建议”.
-fn target(before: &str, replacement: &regex::Captures<'_>) -> Option<std::ops::Range<usize>> {
+fn target(
+    before: &str,
+    replacement: &regex::Captures<'_>,
+    rules: &CommandSet,
+) -> Option<std::ops::Range<usize>> {
     let window = &before[before.ceil_char_boundary(before.len().saturating_sub(256))..];
     let sentence = window
         .rsplit(['。', '！', '？', '!', '?', ';', '；', '\n'])
@@ -40,7 +44,10 @@ fn target(before: &str, replacement: &regex::Captures<'_>) -> Option<std::ops::R
     let clause = sentence.rsplit([',', '，']).next()?;
     if clause.len() > 96
         || TIME.is_match(&sentence[..sentence.len() - clause.len()])
-        || ["猫猫", "插入刚才那条", "倒带", "录像", "磁带", "录音带"]
+        || clause.char_indices().any(|(i, _)| {
+            rules.at(clause, i, false).is_some() || rules.at(clause, i, true).is_some()
+        })
+        || ["录像", "磁带", "录音带"]
             .iter()
             .any(|s| clause.contains(s))
     {
@@ -82,19 +89,31 @@ fn target(before: &str, replacement: &regex::Captures<'_>) -> Option<std::ops::R
 /// Return corrected speech and the last replacement for the live capsule.
 /// Re-evaluate each streaming hypothesis independently, including ASR revisions.
 pub fn correct_times(raw: &str) -> (Cow<'_, str>, Option<&str>) {
-    if !raw.contains(COMMAND) {
+    correct_times_with(raw, &VoiceCommands::default().active())
+}
+
+pub fn correct_times_with<'a>(raw: &'a str, rules: &CommandSet) -> (Cow<'a, str>, Option<&'a str>) {
+    let mut matches = raw
+        .char_indices()
+        .filter_map(|(i, _)| rules.at(raw, i, true).map(|(_, end)| (i, end)))
+        .peekable();
+    if matches.peek().is_none() {
         return (Cow::Borrowed(raw), None);
     }
     let mut spoken = String::with_capacity(raw.len());
     let mut last = None;
     let mut cursor = 0;
-    for (pos, _) in raw.match_indices(COMMAND) {
+    for (pos, end) in matches {
+        if pos < cursor {
+            continue;
+        }
+        let command = &raw[pos..end];
         spoken.push_str(&raw[cursor..pos]);
-        cursor = pos + COMMAND.len();
+        cursor = end;
         let before = spoken.trim_end_matches(PAUSES);
-        if let Some(literal) = before.strip_suffix("原样输入") {
+        if let Some(literal) = rules.strip_literal(before) {
             spoken.truncate(literal.len());
-            spoken.push_str(COMMAND);
+            spoken.push_str(command);
             continue;
         }
         let after = raw[cursor..].trim_start_matches(PAUSES);
@@ -103,20 +122,20 @@ pub fn correct_times(raw: &str) -> (Cow<'_, str>, Option<&str>) {
             .captures(prefix)
             .filter(|m| m.get(0).is_some_and(|clock| clock.start() == 0))
         else {
-            spoken.push_str(COMMAND);
+            spoken.push_str(command);
             continue;
         };
         let replacement = &after[..new[0].len()];
         let tail = &after[replacement.len()..];
         if (tail.trim_start().is_empty() || tail.trim_start().starts_with(CLAUSE))
-            && let Some(range) = target(before, &new)
+            && let Some(range) = target(before, &new, rules)
         {
             spoken.truncate(before.len());
             spoken.replace_range(range, replacement);
             cursor = raw.len() - tail.len();
             last = Some(replacement);
         } else {
-            spoken.push_str(COMMAND);
+            spoken.push_str(command);
         }
     }
     spoken.push_str(&raw[cursor..]);

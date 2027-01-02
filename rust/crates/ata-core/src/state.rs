@@ -286,8 +286,20 @@ impl AppState {
         }
     }
 
-    /// Reading a streaming hypothesis never contributes a learning sample.
+    pub fn commands(&self) -> std::borrow::Cow<'static, crate::voice_commands::CommandSet> {
+        self.config_tx.borrow().voice.commands.active()
+    }
+
     pub fn resay<'a>(&self, raw: &'a str) -> crate::resay::Retake<'a> {
+        self.resay_with(raw, &self.commands())
+    }
+
+    /// Reading a streaming hypothesis never contributes a learning sample.
+    pub(crate) fn resay_with<'a>(
+        &self,
+        raw: &'a str,
+        commands: &crate::voice_commands::CommandSet,
+    ) -> crate::resay::Retake<'a> {
         let cfg = self.config_tx.borrow();
         if !cfg.voice.enabled || !cfg.voice.resay {
             return crate::resay::Retake::unchanged(raw);
@@ -295,7 +307,7 @@ impl AppState {
         self.resay
             .lock()
             .unwrap()
-            .rewrite(raw, &cfg.voice.replacements)
+            .rewrite(raw, &cfg.voice.replacements, commands)
     }
 
     pub(crate) fn accept_resay(&self, evidence: crate::resay::Evidence) {

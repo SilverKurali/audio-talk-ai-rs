@@ -29,6 +29,14 @@ A native **Fedora Linux 44–45 (GNOME 50 / 51 Wayland)** **voice-to-text input 
 > - **Buffered Automatic Failover** (`voice.backup_provider`): seamlessly retries using already-recorded audio if the primary provider disconnects, times out, or returns an error.
 > - **Custom Correction Replacements** (`voice.replacements`): applies single-pass longest-match text corrections and developer snippet expansions across all 16 engines.
 
+## Customize voice commands (development build)
+
+Open **识别与词库 → 自定义语音口令**. Change “猫猫” to “小鲸鱼” to use “小鲸鱼，叼过来”, “小鲸鱼，带上这段” and “小鲸鱼，先帮我拿着”.
+
+You can replace each phrase entirely. For example, enter **帮我带上这段 | 帮我戴上这段** for “带上选区” to recognize either transcription and still summon the companion. Clear that field to inherit the nickname again. Both plain insertions, rewind and literal input can also be renamed.
+
+Type a sentence into “试一句” to preview the result. Each action supports up to four phrases separated by `|`. Matching ignores spaces, common pause punctuation and ASCII letter case. Conflicts are flagged. Save to apply changes from the next recording, or click “恢复默认” and save to reset. Phrases stay local. The text preview uses neither the microphone nor the clipboard. The examples below use the defaults.
+
 ## Correct a term by repeating it (development build)
 
 If the transcript shows “切换到微蓝”, keep recording and say “Wayland” again. When the engine recognizes the second attempt, Koe combines the two into “切换到 Wayland”. During streaming, the capsule briefly shows “已纠正 · Wayland”.

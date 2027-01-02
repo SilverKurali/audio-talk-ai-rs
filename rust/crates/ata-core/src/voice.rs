@@ -13,6 +13,7 @@ use crate::hotkey::{
 };
 use crate::state::{AppState, TranscriptionEvent, VoiceState};
 use crate::voice_clip::{Draft, PreviewOptions};
+use crate::voice_commands::CommandSet;
 use crate::{
     AsrClient, AsrCommon, AsrError, AsrRegistry, AudioRecorder, AudioRecorderFactory,
     HotkeyRegistrar, OutputDispatcher,
@@ -109,6 +110,7 @@ impl SessionLedger {
 }
 
 struct ActiveSession {
+    commands: Arc<CommandSet>,
     session_id: u64,
     session_gen: u64,
     started_at: Instant,
@@ -129,6 +131,7 @@ struct ActiveSession {
 }
 
 struct DetachedSession {
+    commands: Arc<CommandSet>,
     session_id: u64,
     started_at: Instant,
     provider_name: String,
@@ -476,6 +479,7 @@ impl VoiceCoordinator {
                 self.publish_status().await;
 
                 // Spawn result listener for logs and live partial transcript preview.
+                let commands = self.active.as_ref().unwrap().commands.clone();
                 let mut res_rx = client.results();
                 let state = self.state.clone();
                 let partial_guard = self.partial_guard.clone();
@@ -487,7 +491,9 @@ impl VoiceCoordinator {
                                     state.push_log(format!("❌ ASR 错误: {err}"));
                                 } else if !res.text.is_empty() {
                                     if res.is_final {
-                                        if res.text.contains('猫') && Draft::parse(&res.text, str::to_owned).hold {
+                                        if Draft::parse_with(&res.text, str::to_owned, &commands)
+                                            .hold
+                                        {
                                             state.push_log("🎤 收到纸条口令".to_string());
                                         } else {
                                             state.push_log(format!("🎤 最终: {}", res.text));
@@ -682,6 +688,7 @@ impl VoiceCoordinator {
         };
 
         self.active = Some(ActiveSession {
+            commands: Arc::new(self.cfg.voice.commands.active().into_owned()),
             session_id,
             session_gen,
             started_at: Instant::now(),
@@ -899,6 +906,7 @@ impl VoiceCoordinator {
         self.hold_released = false;
         self.stop_after_connect = false;
         Some(DetachedSession {
+            commands: active.commands,
             session_id: active.session_id,
             started_at: active.started_at,
             provider_name: active.provider_name,
@@ -925,6 +933,7 @@ impl VoiceCoordinator {
         self.publish_status().await;
 
         let ctx = FailoverContext {
+            commands: session.commands,
             state: self.state.clone(),
             registry: self.asr_registry.clone(),
             output: self.output_dispatcher.clone(),
@@ -1137,8 +1146,9 @@ impl VoiceCoordinator {
                     Default::default()
                 } else {
                     let raw_text = client.last_text();
-                    prepare_transcription(
+                    prepare_with_commands(
                         &state,
+                        &session.commands,
                         &raw_text,
                         received_final,
                         tidy_text,
@@ -1176,6 +1186,7 @@ impl VoiceCoordinator {
                         && !recorded_pcm.is_empty()
                     {
                         let ctx = FailoverContext {
+                            commands: session.commands,
                             state: state.clone(),
                             registry,
                             output,
@@ -1417,8 +1428,9 @@ fn now_us() -> u64 {
         .as_micros() as u64
 }
 
-fn prepare_transcription(
+fn prepare_with_commands(
     state: &AppState,
+    commands: &CommandSet,
     raw: &str,
     received_final: bool,
     tidy: bool,
@@ -1428,28 +1440,29 @@ fn prepare_transcription(
     // On a failed wait_final some engines retain a provisional hypothesis.
     // Keep the existing recovery path, without acting on commands or learning.
     if !received_final {
-        let draft = format_transcription(raw, tidy, words, rules);
+        let draft = format_with_commands(raw, tidy, words, rules, commands);
         if draft.requires_shell()
-            || crate::rewind::correct_times(raw).1.is_some()
-            || state.resay(raw).term.is_some()
+            || crate::rewind::correct_times_with(raw, commands).1.is_some()
+            || state.resay_with(raw, commands).term.is_some()
         {
             return Default::default();
         }
         return (draft, Default::default());
     }
-    let corrected = state.resay(raw);
-    let draft = format_transcription(&corrected.text, tidy, words, rules);
+    let corrected = state.resay_with(raw, commands);
+    let draft = format_with_commands(&corrected.text, tidy, words, rules, commands);
     (draft, corrected.evidence)
 }
 
-fn format_transcription(
+fn format_with_commands(
     raw_text: &str,
     tidy_text: bool,
     hotwords: &[String],
     replacements: &[TextReplacement],
+    commands: &CommandSet,
 ) -> Draft {
-    let (spoken_text, _) = crate::rewind::correct_times(raw_text);
-    Draft::parse(&spoken_text, |spoken| {
+    let (spoken_text, _) = crate::rewind::correct_times_with(raw_text, commands);
+    let format = |spoken: &str| {
         let text = if tidy_text {
             crate::tidy_transcription(spoken, hotwords)
         } else {
@@ -1460,7 +1473,8 @@ fn format_transcription(
         } else {
             crate::apply_text_replacements(&text, replacements)
         }
-    })
+    };
+    Draft::parse_with(&spoken_text, format, commands)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1555,6 +1569,7 @@ fn deliver_transcription(
 }
 
 struct FailoverContext {
+    commands: Arc<CommandSet>,
     state: Arc<AppState>,
     registry: Arc<dyn AsrRegistry>,
     output: Arc<dyn OutputDispatcher>,
@@ -1720,8 +1735,9 @@ async fn run_backup_failover(
     }
 
     let raw_text = backup_client.last_text();
-    let (text, evidence) = prepare_transcription(
+    let (text, evidence) = prepare_with_commands(
         &ctx.state,
+        &ctx.commands,
         &raw_text,
         true,
         ctx.tidy_text,
@@ -2117,6 +2133,77 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap();
+        }
+    }
+
+    fn prepare_transcription(
+        state: &AppState,
+        raw: &str,
+        final_result: bool,
+        tidy: bool,
+        words: &[String],
+        rules: &[TextReplacement],
+    ) -> (Draft, crate::resay::Evidence) {
+        prepare_with_commands(
+            state,
+            &state.commands(),
+            raw,
+            final_result,
+            tidy,
+            words,
+            rules,
+        )
+    }
+
+    fn format_transcription(
+        raw: &str,
+        tidy: bool,
+        words: &[String],
+        rules: &[TextReplacement],
+    ) -> Draft {
+        format_with_commands(
+            raw,
+            tidy,
+            words,
+            rules,
+            &crate::voice_commands::VoiceCommands::default().active(),
+        )
+    }
+
+    #[test]
+    fn command_custom_words_reach_final_drafts_and_partial_safety() {
+        let dir = tempdir().unwrap();
+        let mut cfg = Config::default();
+        cfg.voice.commands.nickname = "小白".into();
+        cfg.voice.commands.rewind = "重来一次".into();
+        cfg.voice.commands.literal = "按原话".into();
+        cfg.voice.commands.hold = "记个事".into();
+        let state = AppState::new(cfg, dir.path().join("stats.json"));
+        for (raw, expected) in [
+            (
+                "三点见，重来一次，四点，资料，小白叼过来。",
+                "四点见，资料〔剪贴板内容〕。",
+            ),
+            (
+                "小白带上这段，检查微蓝Wayland。",
+                "检查 Wayland。\n〔选中内容〕",
+            ),
+            ("按原话，重来一次，四点。", "重来一次，四点。"),
+            ("按原话，切换到微蓝，Wayland。", "切换到微蓝，Wayland。"),
+            ("三点见，倒带，四点。", "三点见，倒带，四点。"),
+            ("按原话，记个事。", "记个事。"),
+            ("猫猫，叼过来。", "猫猫，叼过来。"),
+        ] {
+            let (draft, _) = prepare_transcription(&state, raw, true, true, &[], &[]);
+            assert_eq!(draft.history(), expected, "{raw}");
+        }
+        for raw in ["小白叼过来", "明天记个事。", "三点见，重来一次，四点。"]
+        {
+            assert!(
+                prepare_transcription(&state, raw, false, true, &[], &[])
+                    .0
+                    .is_empty()
+            );
         }
     }
 
@@ -3425,7 +3512,8 @@ mod tests {
     #[tokio::test]
     async fn result_log_listener_recovers_from_broadcast_lag_and_logs_final() {
         let dir = tempdir().unwrap();
-        let cfg = base_config("toggle", 10);
+        let mut cfg = base_config("toggle", 10);
+        cfg.voice.commands.hold = "装进口袋".into();
         let state = AppState::new(cfg, dir.path().join("stats.json"));
 
         // Capacity 4 makes overflowing broadcast easy and deterministic.
@@ -3487,7 +3575,7 @@ mod tests {
             "result log listener must continue after RecvError::Lagged and log final text"
         );
         let _ = results_tx.send(AsrResult {
-            text: "纸条测试正文，猫猫，先帮我拿着。".into(),
+            text: "纸条测试正文，装进口袋。".into(),
             is_final: true,
             error: None,
         });

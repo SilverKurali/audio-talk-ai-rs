@@ -198,7 +198,12 @@ impl Memory {
         }
     }
 
-    pub(crate) fn rewrite<'a>(&self, raw: &'a str, manual: &[TextReplacement]) -> Retake<'a> {
+    pub(crate) fn rewrite<'a>(
+        &self,
+        raw: &'a str,
+        manual: &[TextReplacement],
+        commands: &crate::voice_commands::CommandSet,
+    ) -> Retake<'a> {
         let mut result = Retake::unchanged(raw);
         if raw.len() > 8192
             || raw.contains([
@@ -226,9 +231,7 @@ impl Memory {
                 .unwrap_or("");
             let leader = &prefix[..prefix.len() - verb.len()];
             let after = &raw[m.end()..];
-            let literal = leader
-                .trim_end_matches(|c| pause(c) || matches!(c, '：' | ':'))
-                .strip_suffix("原样输入");
+            let literal = commands.strip_literal(leader);
             let context = literal.unwrap_or(leader);
             let previous = context
                 .rsplit(|c: char| c.is_whitespace() || "，。！？,!?；;".contains(c))

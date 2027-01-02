@@ -159,6 +159,14 @@ pub const SEARCH_ENTRIES: &[SearchEntry] = &[
         keywords: "dialog_ctx context memory rounds 上下文 记忆 轮数 清空 上文",
     },
     SearchEntry {
+        id: "accuracy-commands",
+        title: "自定义语音口令",
+        path_label: "识别与词库 → 自定义语音口令",
+        page_id: "accuracy",
+        subpage_tag: Some("accuracy-commands"),
+        keywords: "voice commands 自定义口令 猫猫 称呼 小名 昵称 搭档 唤醒词 叼过来 带上这段 先帮我拿着 选区 倒带 原样输入",
+    },
+    SearchEntry {
         id: "accuracy-context-prompt",
         title: "领域提示词",
         path_label: "识别与词库 → 领域提示词",
@@ -435,6 +443,25 @@ mod tests {
                 .iter()
                 .any(|e| e.page_id == "doubao" && e.id == "asr-backup-provider")
         );
+    }
+
+    #[test]
+    fn voice_command_editor_is_searchable_by_nickname_and_action() {
+        for name in [
+            "猫猫",
+            "自定义口令",
+            "小名",
+            "称呼",
+            "带上这段",
+            "voice commands",
+        ] {
+            assert!(
+                filter_search_entries(name).iter().any(|e| {
+                    e.page_id == "accuracy" && e.subpage_tag == Some("accuracy-commands")
+                }),
+                "{name}"
+            );
+        }
     }
 
     #[test]

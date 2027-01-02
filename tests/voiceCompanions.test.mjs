@@ -19,6 +19,9 @@ test('KOE Cat remains the default, even with a stale preference', () => {
 test('plain dictation never summons a character, mixed slots use the first cat command', () => {
     assert.equal(animationSlot(['插入刚才那条']), -1);
     assert.equal(animationSlot(['插入刚才那条', '猫猫，叼过来', '猫猫叼过来']), 1);
+    assert.equal(animationSlot(['猫猫安静贴', '小白，快递到'], [false, true]), 1);
+    assert.equal(animationSlot(['猫猫安静贴'], [false]), -1);
+    assert.equal(animationSlot(['帮我带上这段'], [true]), 0);
 });
 
 test('all five deliver to either edge or the middle without teleporting', () => {

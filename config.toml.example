@@ -36,6 +36,17 @@ hotwords = ["Koe", "Fedora", "Wayland", "Libadwaita", "PipeWire", "Vibe Coding",
 # from = "箭头函数"
 # to = "=>"
 
+# 可选，口令只在本地解析。整句留空沿用默认说法，前三个动作跟随称呼。
+# [voice.commands]
+# nickname = "小鲸鱼"
+# fetch = ""                         # 小鲸鱼，叼过来
+# excerpt = "帮我带上这段 | 帮我戴上这段"
+# hold = ""                          # 小鲸鱼，先帮我拿着
+# insert = "插入刚才那条"
+# selection = "插入选中内容 | 插入选中的内容"
+# rewind = "倒带"
+# literal = "原样输入"
+
 [clipboard]
 enabled = true                       # 是否启用 KOE-CopyLite 剪贴板历史集成（全局快捷键通过 GNOME GlobalShortcuts v2 Portal 配置）
 auto_paste = true                    # 选中历史条目后自动通过 /dev/uinput 粘贴

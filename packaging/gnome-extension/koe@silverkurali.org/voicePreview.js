@@ -38,7 +38,7 @@ export class VoicePreview {
         this.selectionRequest = this.sources.includes('selection');
         this.reply = reply;
         this.companion = bridge.picker.selected.id;
-        this.deliverySlot = motionReduced() ? -1 : animationSlot(this.draft.commands);
+        this.deliverySlot = motionReduced() ? -1 : animationSlot(this.draft.commands, this.draft.animated);
         this.target = global.display.get_focus_window();
         this.slot = 0;
         this.index = -1;

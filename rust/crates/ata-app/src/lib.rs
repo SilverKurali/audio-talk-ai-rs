@@ -6,6 +6,7 @@ pub mod page_accuracy;
 pub mod page_asr;
 pub mod page_audio;
 pub mod page_clipboard;
+mod page_commands;
 pub mod page_doctor;
 pub mod page_history;
 pub mod page_system;
