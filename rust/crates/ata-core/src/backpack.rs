@@ -71,11 +71,15 @@ struct Index {
 
 // IDs in pending are exclusively uncommitted additions or removals.
 // A successfully committed index retains its original v1 encoding.
-#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pending {
     id: u64,
     ino: u64,
+    // Only removals have a known final checksum. Uncommitted imports can
+    // be interrupted at any position, including the first byte.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checksum: Option<String>,
 }
 
 pub struct Backpack {
@@ -380,15 +384,12 @@ impl Storage {
         Ok(Self(dir))
     }
 
-    fn identity(&self, id: u64) -> Result<Option<Pending>, String> {
+    fn inode(&self, id: u64) -> Result<Option<u64>, String> {
         match statat(&self.0, blob(id).as_str(), AtFlags::SYMLINK_NOFOLLOW) {
             Err(Errno::NOENT) => Ok(None),
             Err(e) => Err(sys_error(e)),
             Ok(stat) if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile => Ok(None),
-            Ok(stat) => Ok(Some(Pending {
-                id,
-                ino: stat.st_ino,
-            })),
+            Ok(stat) => Ok(Some(stat.st_ino)),
         }
     }
 
@@ -396,11 +397,22 @@ impl Storage {
     // If another file took this name after interruption, leave it alone.
     fn erase(&self, pending: &[Pending]) -> Result<(), String> {
         for entry in pending {
-            match self.identity(entry.id)? {
-                None => continue,
-                Some(current) if current == *entry => unlink(&self.0, &blob(entry.id))?,
-                Some(_) => tracing::warn!("backpack copy replaced, preserving the new file"),
+            if self.inode(entry.id)? != Some(entry.ino) {
+                continue;
             }
+            let path = blob(entry.id);
+            if let Some(expected) = &entry.checksum {
+                // A copy can be edited in place while Koe is stopped. Check
+                // the contents when consuming the journal, also on restart.
+                let valid = open_regular(&self.0, Path::new(&path))
+                    .and_then(|file| copy_regular(&file, MAX_BYTES, &mut std::io::sink()))
+                    .is_ok_and(|(_, digest)| digest == *expected);
+                if !valid || self.inode(entry.id)? != Some(entry.ino) {
+                    tracing::warn!("preserving a changed or unreadable backpack copy");
+                    continue;
+                }
+            }
+            unlink(&self.0, &path)?;
         }
         self.0.sync_all().map_err(io_error)
     }
@@ -437,6 +449,7 @@ impl Storage {
                 pending.push(Pending {
                     id,
                     ino: metadata.ino(),
+                    checksum: None,
                 });
                 files.push(file);
             }
@@ -452,14 +465,12 @@ impl Storage {
     fn discard(&self, kept: &[Item], removed: &[Item]) -> Result<(), String> {
         let mut pending = Vec::new();
         for item in removed {
-            if let Some(entry) = self.identity(item.id)? {
-                // A user may have replaced a private copy with another file.
-                // Only delete the same inode whose contents we verified.
-                if self.write_checked(item, &mut std::io::sink()).is_ok() {
-                    pending.push(entry);
-                } else {
-                    tracing::warn!("preserving a changed or unreadable backpack copy");
-                }
+            if let Some(ino) = self.inode(item.id)? {
+                pending.push(Pending {
+                    id: item.id,
+                    ino,
+                    checksum: Some(item.checksum.clone()),
+                });
             }
         }
         if !pending.is_empty() {
@@ -482,18 +493,20 @@ impl Storage {
             .map_err(|_| "背包清单无法读取，已保留原文件。")?;
         let invalid = "背包清单有损坏，已保留原文件。";
         let index: Index = serde_json::from_slice(&data).map_err(|_| invalid)?;
+        let valid_hash = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
         let mut ids = HashSet::new();
         let mut names = HashSet::new();
         if index.version != 1
             || index.items.len() + index.pending.len() > MAX_ITEMS
-            || index.pending.iter().any(|entry| !ids.insert(entry.id))
+            || index.pending.iter().any(|entry| {
+                !ids.insert(entry.id) || entry.checksum.as_ref().is_some_and(|s| !valid_hash(s))
+            })
             || index.items.iter().any(|item| {
                 !safe_name(&item.name)
                     || !ids.insert(item.id)
                     || !names.insert(item.name.to_lowercase())
                     || item.size > MAX_BYTES
-                    || item.checksum.len() != 64
-                    || !item.checksum.bytes().all(|b| b.is_ascii_hexdigit())
+                    || !valid_hash(&item.checksum)
             })
             || index.items.iter().map(|i| i.size).sum::<u64>() > MAX_BYTES
         {
@@ -588,7 +601,7 @@ impl Backpack {
                 items.push(item);
             }
             for entry in &pending {
-                if storage.identity(entry.id)? != Some(*entry) {
+                if storage.inode(entry.id)? != Some(entry.ino) {
                     return Err("写入期间背包副本已变化，请重试。".to_owned());
                 }
             }
@@ -1040,6 +1053,33 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_clear_preserves_a_same_length_edit_to_the_same_inode() {
+        let dir = tempdir().unwrap();
+        let root = dir.path().join("bag");
+        let pack = Backpack::new(&root);
+        let items = pack
+            .add(vec![Source::Text("old".into()), Source::Text("two".into())])
+            .unwrap();
+        let pending: Vec<_> = items
+            .iter()
+            .map(|item| {
+                serde_json::json!({
+                    "id": item.id,
+                    "ino": root.join(blob(item.id)).metadata().unwrap().ino(),
+                    "checksum": item.checksum,
+                })
+            })
+            .collect();
+        let index = serde_json::json!({"version": 1, "items": [], "pending": pending});
+        fs::write(root.join(INDEX), serde_json::to_vec(&index).unwrap()).unwrap();
+        let edited = root.join(blob(items[0].id));
+        fs::write(&edited, "new").unwrap();
+        assert!(Backpack::new(&root).list().unwrap().is_empty());
+        assert_eq!(fs::read(edited).unwrap(), b"new");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    }
+
+    #[test]
     fn interrupted_clear_finishes_removals_but_preserves_foreign_links() {
         let dir = tempdir().unwrap();
         let root = &dir.path().join("bag");
@@ -1054,11 +1094,16 @@ mod tests {
         let storage = Storage::open(root).unwrap();
         let mut pending: Vec<_> = entries
             .iter()
-            .map(|i| storage.identity(i.id).unwrap().unwrap())
+            .map(|i| Pending {
+                id: i.id,
+                ino: storage.inode(i.id).unwrap().unwrap(),
+                checksum: Some(i.checksum.clone()),
+            })
             .collect();
         pending.push(Pending {
             id: 91,
             ino: fs::symlink_metadata(&link).unwrap().ino(),
+            checksum: None,
         });
         storage.save(&[], &pending).unwrap();
         fs::remove_file(root.join(blob(entries[0].id))).unwrap();
