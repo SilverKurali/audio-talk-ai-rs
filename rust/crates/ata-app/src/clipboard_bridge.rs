@@ -229,18 +229,22 @@ pub fn has_sensitive_hint(mimes: &[String]) -> bool {
         .any(|m| m.eq_ignore_ascii_case(SENSITIVE_MIME_HINT))
 }
 
-/// Returns `true` when capture must be skipped: fails closed on hint-read errors
-/// and blocks explicit `secret` password-manager hints.
+/// Even a successful Wayland transfer may contain zero bytes for a private
+/// marker. Require an explicit public value before requesting any payload.
 pub fn should_skip_for_sensitive_hint(hint_read: Result<&[u8], &str>) -> bool {
-    match hint_read {
-        Err(_) => true,
-        Ok(bytes) => ClipboardStore::should_ignore_mimes(&[(SENSITIVE_MIME_HINT, bytes)]),
-    }
+    let Ok(bytes) = hint_read else {
+        return true;
+    };
+    let Some((word, suffix)) = bytes.trim_ascii_start().split_at_checked(b"public".len()) else {
+        return true;
+    };
+    !word.eq_ignore_ascii_case(b"public")
+        || !suffix.iter().all(|b| *b == 0 || b.is_ascii_whitespace())
 }
 
 pub fn select_payload_mime(mimes: &[String]) -> Option<(String, PayloadKind)> {
     // The KDE hint has a value. The caller reads it before fetching a payload
-    // and rejects both "secret" and read failures. Other markers stand alone.
+    // and requires an explicit public value. Other markers stand alone.
     if mimes
         .iter()
         .any(|mime| !mime.eq_ignore_ascii_case(SENSITIVE_MIME_HINT) && protected_format(mime))
@@ -1470,9 +1474,19 @@ mod tests {
         // Explicit secret hint (including trailing NUL/whitespace and mixed case) must skip.
         assert!(should_skip_for_sensitive_hint(Ok(b"secret")));
         assert!(should_skip_for_sensitive_hint(Ok(b" SECRET\0\n")));
-        // Non-secret hint value allows capture.
+        // A successful transfer can still return zero bytes for a private
+        // marker. Only the explicit public value permits a second read.
+        for value in [
+            b"".as_slice(),
+            b"  \0",
+            b"unknown",
+            b"public\0secret",
+            b"\xff",
+        ] {
+            assert!(should_skip_for_sensitive_hint(Ok(value)), "{value:?}");
+        }
         assert!(!should_skip_for_sensitive_hint(Ok(b"public")));
-        assert!(!should_skip_for_sensitive_hint(Ok(b"")));
+        assert!(!should_skip_for_sensitive_hint(Ok(b" PUBLIC\0\n")));
     }
 
     #[test]
